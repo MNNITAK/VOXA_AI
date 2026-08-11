@@ -1,0 +1,277 @@
+/** Typed client for the control-plane API, via the server-side proxy. */
+
+import type {
+  Agent,
+  AgentConfig,
+  AgentTemplate,
+  AnalyticsOverview,
+  BreakerSnapshot,
+  Call,
+  CallDetail,
+  Campaign,
+  ChainTestResult,
+  Contact,
+  ContactDetail,
+  CredentialStatus,
+  EnumOption,
+  Language,
+  LiveCall,
+  Paginated,
+  PhoneNumber,
+  Pipeline,
+  ProviderChain,
+  ProviderInfo,
+  SystemHealth,
+  TimeseriesPoint,
+  Voice,
+} from "./types";
+
+const BASE = "/api/proxy";
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body && !(init.body instanceof FormData)
+        ? { "Content-Type": "application/json" }
+        : {}),
+      ...init?.headers,
+    },
+  });
+
+  if (response.status === 204) return undefined as T;
+
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+
+  if (!response.ok) {
+    // FastAPI puts the human-readable message on `detail`; validation errors
+    // arrive as an array of field errors, which we flatten for display.
+    const detail = (payload as { detail?: unknown })?.detail;
+    let message = `Request failed (${response.status})`;
+    if (typeof detail === "string") {
+      message = detail;
+    } else if (Array.isArray(detail)) {
+      message = detail
+        .map((e: { loc?: string[]; msg?: string }) =>
+          `${(e.loc ?? []).slice(1).join(".") || "field"}: ${e.msg ?? "invalid"}`,
+        )
+        .join("; ");
+    }
+    throw new ApiError(message, response.status, payload);
+  }
+
+  return payload as T;
+}
+
+const get = <T>(path: string) => request<T>(path);
+const post = <T>(path: string, body?: unknown) =>
+  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+const put = <T>(path: string, body: unknown) =>
+  request<T>(path, { method: "PUT", body: JSON.stringify(body) });
+const patch = <T>(path: string, body: unknown) =>
+  request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+const del = (path: string) => request<void>(path, { method: "DELETE" });
+
+function query(params: Record<string, string | number | boolean | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
+  }
+  const str = search.toString();
+  return str ? `?${str}` : "";
+}
+
+export const api = {
+  meta: {
+    enums: () => get<Record<string, EnumOption[]>>("/meta/enums"),
+    languages: () => get<Language[]>("/meta/languages"),
+    defaults: () => get<AgentConfig>("/meta/defaults"),
+    tools: () => get<Array<Record<string, unknown>>>("/meta/tools"),
+    health: () => get<SystemHealth>("/meta/health"),
+  },
+
+  agents: {
+    list: () => get<Agent[]>("/agents"),
+    get: (id: string) => get<Agent>(`/agents/${id}`),
+    create: (name: string, description: string, config: AgentConfig) =>
+      post<Agent>("/agents", { name, description, config }),
+    update: (id: string, body: Partial<{ name: string; description: string; config: AgentConfig; is_active: boolean }>) =>
+      patch<Agent>(`/agents/${id}`, body),
+    remove: (id: string) => del(`/agents/${id}`),
+    duplicate: (id: string) => post<Agent>(`/agents/${id}/duplicate`),
+    previewPrompt: (config: AgentConfig) =>
+      post<{
+        prompt: string;
+        characters: number;
+        estimated_tokens: number;
+        first_message: string;
+        effective_max_tokens: number;
+        unresolved_variables: string[];
+      }>("/agents/preview-prompt", config),
+  },
+
+  credentials: {
+    list: () => get<CredentialStatus[]>("/credentials"),
+    save: (provider: string, secret: string, label = "", settings: Record<string, unknown> = {}) =>
+      put<CredentialStatus>("/credentials", { provider, secret, label, settings }),
+    verify: (provider: string) =>
+      post<{ provider: string; ok: boolean; error: string | null }>(`/credentials/${provider}/verify`),
+    remove: (provider: string) => del(`/credentials/${provider}`),
+  },
+
+  providers: {
+    list: (modality?: string) => get<ProviderInfo[]>(`/providers${query({ modality })}`),
+    health: () =>
+      get<{ breakers: BreakerSnapshot[]; unhealthy: string[]; degraded: string[] }>("/providers/health"),
+    resetBreakers: (key?: string) => post(`/providers/health/reset${query({ key })}`),
+    voices: (provider: string, language?: string) =>
+      get<Voice[]>(`/providers/voices${query({ provider, language })}`),
+    testChain: (modality: string, chain: ProviderChain, sample?: string, language?: string) =>
+      post<ChainTestResult>("/providers/test-chain", { modality, chain, sample, language }),
+    recommended: (language: string) =>
+      get<{
+        language: string;
+        name: string;
+        native_name: string;
+        rtl: boolean;
+        stt: Array<{ provider: string; role: string }>;
+        tts: Array<{ provider: string; role: string }>;
+      }>(`/providers/recommended${query({ language })}`),
+  },
+
+  calls: {
+    list: (params: { agent_id?: string; status?: string; search?: string; limit?: number; offset?: number } = {}) =>
+      get<Paginated<Call>>(`/calls${query(params)}`),
+    get: (id: string) => get<CallDetail>(`/calls/${id}`),
+    create: (body: {
+      agent_id: string;
+      phone_number: string;
+      variables?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+      overrides?: Record<string, unknown>;
+      scheduled_at?: string | null;
+    }) => post<Call>("/calls", body),
+    batch: (body: {
+      agent_id: string;
+      contacts: Array<Record<string, unknown>>;
+      concurrency?: number;
+      overrides?: Record<string, unknown>;
+    }) =>
+      post<{ requested: number; dispatched: number; failed: number; results: Array<Record<string, unknown>> }>(
+        "/calls/batch",
+        body,
+      ),
+    uploadCsv: async (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return request<{
+        filename: string;
+        detected_phone_column: string;
+        variable_columns: string[];
+        contacts: Array<{ phone_number: string; variables: Record<string, string> }>;
+        accepted: number;
+        rejected: Array<{ row: number; reason: string }>;
+      }>("/calls/upload-csv", { method: "POST", body: form });
+    },
+    retry: (id: string) => post<Call>(`/calls/${id}/retry`),
+    retryAllFailed: (agentId?: string) =>
+      post<{ eligible: number; retried: number }>(`/calls/retry-failed${query({ agent_id: agentId })}`),
+    hangup: (id: string) => post<{ call_id: string; status: string }>(`/calls/${id}/hangup`),
+  },
+
+  contacts: {
+    list: (params: { search?: string; stage?: string; needs_follow_up?: boolean; limit?: number; offset?: number } = {}) =>
+      get<Paginated<Contact>>(`/contacts${query(params)}`),
+    get: (id: string) => get<ContactDetail>(`/contacts/${id}`),
+    pipeline: () => get<Pipeline>("/contacts/pipeline"),
+    update: (id: string, body: Partial<Contact>) => patch<Contact>(`/contacts/${id}`, body),
+    remove: (id: string) => del(`/contacts/${id}`),
+  },
+
+  numbers: {
+    list: () => get<PhoneNumber[]>("/numbers"),
+    add: (body: { e164: string; label?: string; agent_id?: string | null }) =>
+      post<PhoneNumber>("/numbers", body),
+    update: (id: string, body: Partial<PhoneNumber>) => patch<PhoneNumber>(`/numbers/${id}`, body),
+    remove: (id: string) => del(`/numbers/${id}`),
+    inboundStatus: () =>
+      get<{ configured: boolean; trunks: Array<{ id: string; name: string; numbers: string[] }>; rules: Array<{ id: string; name: string }>; problem?: string }>(
+        "/numbers/telephony/inbound-status",
+      ),
+  },
+
+  templates: {
+    list: () => get<AgentTemplate[]>("/meta/templates"),
+    build: (id: string, answers: Record<string, string>) =>
+      post<AgentConfig>(`/meta/templates/${id}/build`, answers),
+  },
+
+  campaigns: {
+    list: () => get<Campaign[]>("/campaigns"),
+    get: (id: string) => get<Campaign & Record<string, unknown>>(`/campaigns/${id}`),
+    create: (body: Record<string, unknown>) => post<Campaign>("/campaigns", body),
+    contacts: (id: string, params: { status?: string; limit?: number } = {}) =>
+      get<{ items: Array<Record<string, unknown>> }>(`/campaigns/${id}/contacts${query(params)}`),
+    start: (id: string, batchSize?: number) =>
+      post<{ status: string; dispatched: number }>(`/campaigns/${id}/start${query({ batch_size: batchSize })}`),
+    pause: (id: string) => post<{ status: string }>(`/campaigns/${id}/pause`),
+    resume: (id: string) => post<{ status: string }>(`/campaigns/${id}/resume`),
+    remove: (id: string) => del(`/campaigns/${id}`),
+  },
+
+  analytics: {
+    overview: (days = 7) => get<AnalyticsOverview>(`/analytics/overview${query({ days })}`),
+    timeseries: (days = 14) => get<TimeseriesPoint[]>(`/analytics/timeseries${query({ days })}`),
+    breakdown: (days = 30) =>
+      get<{
+        outcomes: Array<{ outcome: string; count: number }>;
+        sentiment: Array<{ sentiment: string; count: number }>;
+        languages: Array<{ language: string; count: number; avg_duration_s: number }>;
+        agents: Array<{
+          agent_id: string;
+          agent_name: string;
+          calls: number;
+          cost: number;
+          avg_duration_s: number;
+          avg_latency_ms: number;
+          success_rate: number;
+        }>;
+        providers: {
+          usage: Record<string, Array<{ provider: string; calls: number }>>;
+          spend: Record<string, number>;
+        };
+      }>(`/analytics/breakdown${query({ days })}`),
+    latency: (days = 7) =>
+      get<{ samples: number; stages: Record<string, { avg: number; p50: number; p95: number }> }>(
+        `/analytics/latency${query({ days })}`,
+      ),
+    failures: (limit = 20) =>
+      get<Array<{ call_id: string; phone_number: string; agent_id: string; error: string; created_at: string; attempt: number }>>(
+        `/analytics/failures${query({ limit })}`,
+      ),
+  },
+
+  monitor: {
+    active: () => get<{ calls: LiveCall[]; count: number }>("/monitor/active"),
+    call: (id: string) => get<LiveCall>(`/monitor/active/${id}`),
+  },
+};

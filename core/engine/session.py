@@ -1,0 +1,1234 @@
+"""The voice session orchestrator.
+
+This is the engine. It owns the loop that turns caller audio into agent audio:
+
+    audio in ─▶ VAD ─▶ STT ─▶ turn detection ─▶ LLM ─▶ sentences ─▶ TTS ─▶ audio out
+                 │                                                            │
+                 └──────────────── barge-in ──────────────────────────────────┘
+
+Everything above the media transport lives here, and the transport only has to
+push PCM in and pull PCM out.
+
+Concurrency is where voice engines actually break, so three rules are enforced
+throughout:
+
+1. **One response in flight.** Every generation carries a monotonically
+   increasing id. A task that finishes after its generation has been superseded
+   discards its output rather than writing it to the caller - this is what stops
+   a cancelled turn from bleeding audio into the next one.
+2. **The audio path never blocks.** ``push_audio`` does VAD and a non-blocking
+   socket write, nothing more. Provider I/O happens on separate tasks.
+3. **Cancellation is always safe.** Barge-in can arrive at any point - between
+   LLM tokens, mid-TTS, during a tool call - and each of those points either
+   completes or unwinds without corrupting conversation state.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from enum import Enum
+from typing import Any
+
+from core.config import languages
+from core.config.enums import CallStatus, Modality
+from core.config.prompt import build_first_message, build_system_prompt
+from core.config.schemas import AgentConfig
+from core.engine.audio import PlaybackBuffer, convert
+from core.engine.context import ConversationContext
+from core.engine.events import EventBus, EventType
+from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
+from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
+from core.engine.turn import BargeInGate, TurnDetector
+from core.engine.vad import EnergyVAD
+from core.providers import registry
+from core.providers.base import (
+    ENGINE_FORMAT,
+    AudioFormat,
+    LLMDelta,
+    ProviderError,
+    STTStream,
+    ToolCall,
+    Transcript,
+    Usage,
+    VoiceSettings,
+)
+from core.providers.chain import AllProvidersFailed
+from core.telemetry.metrics import CallMetrics
+
+logger = logging.getLogger(__name__)
+
+#: Audio frame the engine works in. 20 ms at 16 kHz mono.
+FRAME_MS = 20.0
+
+#: One queued sentence: its transcript segment, its audio channel, and the
+#: task filling that channel.
+SpeechItem = tuple[dict[str, Any], "asyncio.Queue[tuple[bytes, str] | None]", "asyncio.Task[None]"]
+
+#: Ceiling on consecutive tool round-trips before we force a spoken answer.
+#: Without it a confused model can loop tool calls while the caller waits.
+MAX_TOOL_ITERATIONS = 5
+
+#: How long to wait for the media path before greeting anyway. Long enough for
+#: a carrier to finish setting up RTP, short enough that a caller on a silent
+#: line is not left wondering whether anyone picked up.
+MEDIA_READY_TIMEOUT_S = 2.5
+
+
+class SessionState(str, Enum):
+    IDLE = "idle"
+    LISTENING = "listening"
+    THINKING = "thinking"
+    SPEAKING = "speaking"
+    ENDING = "ending"
+    ENDED = "ended"
+
+
+class VoiceSession:
+    """Orchestrates one call."""
+
+    def __init__(
+        self,
+        call_id: str,
+        config: AgentConfig,
+        credentials: registry.CredentialResolver,
+        *,
+        call_control: CallControl | None = None,
+        phone_number: str | None = None,
+        output_format: AudioFormat | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        self.call_id = call_id
+        self.config = config
+        self.phone_number = phone_number
+        self.metadata = metadata or {}
+
+        self.state = SessionState.IDLE
+        self.status = CallStatus.IN_PROGRESS
+        #: Set once caller audio arrives, proving the media path is up. The
+        #: greeting waits on this - see :meth:`_greet_when_audible`.
+        self._media_ready = False
+        self.events = EventBus(session_id=call_id)
+        self.metrics = CallMetrics(call_id)
+
+        # -- audio ---------------------------------------------------------
+        self.input_format = ENGINE_FORMAT
+        self.output_format = output_format or AudioFormat(
+            sample_rate=config.voice.sample_rate, encoding="pcm_s16le"
+        )
+        self.playback = PlaybackBuffer(self.output_format)
+
+        # -- detection -----------------------------------------------------
+        self.vad = EnergyVAD.from_sensitivity(
+            config.barge_in.sensitivity,
+            sample_rate=self.input_format.sample_rate,
+            frame_ms=FRAME_MS,
+        )
+        self.turn_detector = TurnDetector(config.turn_detection)
+        self.barge_in = BargeInGate(config.barge_in)
+
+        # -- conversation --------------------------------------------------
+        self.context = ConversationContext(build_system_prompt(config))
+        self.context.active_language = config.language.output_language
+
+        self.tools = ToolRegistry(
+            config.tools,
+            ToolExecutionContext(
+                call_id=call_id,
+                phone_number=phone_number,
+                agent_name=config.name,
+                variables=config.variables,
+                call_control=call_control,
+                transfer_number=config.transfer_number,
+                metadata=self.metadata,
+            ),
+        )
+
+        # -- provider chains -----------------------------------------------
+        observer = self._on_chain_event
+        self.credentials = credentials
+        self.stt_chain = registry.build_stt_chain(config.stt, credentials, observer=observer)
+        self.tts_chain = registry.build_tts_chain(config.tts, credentials, observer=observer)
+        self.llm_chain = registry.build_llm_chain(config.llm, credentials, observer=observer)
+
+        # -- runtime state -------------------------------------------------
+        self._stt_stream: STTStream | None = None
+        self._stt_reader: asyncio.Task[None] | None = None
+        self._response_task: asyncio.Task[None] | None = None
+        self._monitor_task: asyncio.Task[None] | None = None
+        #: Incremented on every new response; stale tasks compare against it.
+        self._generation = 0
+        #: Segments of the utterance currently playing, each paired with the
+        #: audio duration it produced. Needed to reconstruct what the caller
+        #: actually heard when a barge-in lands mid-sentence.
+        self._segments: list[dict[str, Any]] = []
+        #: Total audio duration pushed to playback for the current utterance.
+        self._pushed_audio_ms = 0.0
+        #: In-flight synthesis tasks for the current utterance. The queue they
+        #: feed is owned by its writer, not stored here - see _begin_pipeline.
+        self._synth_tasks: list[asyncio.Task[Any]] = []
+        #: Caps concurrent TTS requests so a long reply cannot open a dozen
+        #: sockets at once; three is enough to stay ahead of playback.
+        self._synth_limit = asyncio.Semaphore(3)
+        self._silence_prompts_sent = 0
+        self._pending_hangup = False
+        self._closed = False
+        self._input_frame_bytes = int(
+            self.input_format.bytes_per_second * FRAME_MS / 1000
+        )
+        self._input_residue = bytearray()
+        self._speech_ended_at: float | None = None
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ #
+    #  Lifecycle
+    # ------------------------------------------------------------------ #
+
+    async def start(self) -> None:
+        """Open the STT stream and greet the caller."""
+        if self.state is not SessionState.IDLE:
+            return
+
+        self.events.emit(
+            EventType.SESSION_STARTED,
+            agent=self.config.name,
+            phone_number=self.phone_number,
+            language=self.config.language.output_language,
+        )
+
+        # Refuse to run an agent whose providers have no credentials.
+        #
+        # Without this the call connects, every provider raises
+        # ProviderNotConfigured, the chain exhausts, and even the fallback
+        # apology cannot be spoken - the caller gets a live line with total
+        # silence and the operator gets no explanation. Failing here turns that
+        # into one clear error on the call record and the Logs page.
+        if missing := self._unconfigured_modalities():
+            detail = "; ".join(
+                f"{modality.upper()} has no credential for: {', '.join(providers)}"
+                for modality, providers in missing.items()
+            )
+            logger.error("call %s: agent cannot run - %s", self.call_id, detail)
+            self.events.emit(
+                EventType.SESSION_ERROR,
+                error=f"Agent '{self.config.name}' is not runnable. {detail}",
+                fatal=True,
+                missing_credentials=missing,
+            )
+            self.status = CallStatus.FAILED
+            await self.aclose()
+            return
+
+        # The greeting does not depend on STT, so start synthesising it *now*,
+        # in parallel with opening the transcription socket.
+        #
+        # Doing these in series is what made callers hang up: they answered to
+        # the sum of both setup costs - STT connect, then a cold TLS handshake
+        # to the TTS provider, then synthesis - roughly two seconds of dead air
+        # before the first word. Overlapping them cuts that substantially, and
+        # the caller cannot say anything worth transcribing during the greeting
+        # anyway.
+        greeting = build_first_message(self.config)
+        greet_task: asyncio.Task[None] | None = None
+        if not self.config.wait_for_greeting and greeting:
+            greet_task = asyncio.create_task(
+                self._greet_when_audible(greeting), name=f"greeting-{self.call_id}"
+            )
+
+        try:
+            await self._open_stt()
+        except AllProvidersFailed as exc:
+            # Without STT there is no conversation - fail fast and loudly.
+            if greet_task:
+                greet_task.cancel()
+                await asyncio.gather(greet_task, return_exceptions=True)
+            logger.error("call %s: no STT provider available: %s", self.call_id, exc)
+            self.events.emit(EventType.SESSION_ERROR, error=str(exc), fatal=True)
+            self.status = CallStatus.FAILED
+            await self.aclose()
+            return
+
+        self._monitor_task = asyncio.create_task(self._monitor_loop(), name=f"monitor-{self.call_id}")
+        self.events.emit(EventType.SESSION_READY)
+
+        if greet_task:
+            try:
+                await greet_task
+            except asyncio.CancelledError:
+                # A barge-in during the greeting cancels this task, and that is
+                # entirely normal - the caller interrupted. Letting it propagate
+                # tore the whole call down: CancelledError is a BaseException,
+                # so the worker's `except Exception` never saw it, the call was
+                # recorded as `completed` after ~3 s with no error, and the
+                # caller was left on a dead line. Any interrupted greeting hit
+                # this; on a PSTN leg the agent's own echo triggered it every
+                # single call.
+                #
+                # Only swallow it when the *greeting* was cancelled. If this
+                # coroutine was itself cancelled, that is a real shutdown and
+                # must propagate.
+                if not greet_task.cancelled():
+                    raise
+                logger.info("call %s: greeting interrupted by the caller", self.call_id)
+            if self.state is not SessionState.ENDED:
+                self.state = SessionState.LISTENING
+        elif not self.config.wait_for_greeting:
+            # No scripted greeting: let the model improvise from the prompt.
+            self.state = SessionState.LISTENING
+            await self._respond(user_text=None, reason="greeting")
+        else:
+            self.state = SessionState.LISTENING
+
+    async def _greet_when_audible(self, greeting: str) -> None:
+        """Speak the greeting, but not before the caller can hear it.
+
+        On a SIP leg the RTP path is not necessarily up the moment the agent
+        joins the room: the carrier is still completing the INVITE. Audio sent
+        into that window is simply discarded, and on live inbound calls the
+        entire greeting vanished - the caller answered to silence and the first
+        thing they heard was the "Are you still there?" prompt several seconds
+        later.
+
+        Inbound audio arriving is proof the media path is established in at
+        least one direction, which in practice means both. The timeout is a
+        backstop: a caller on a perfectly silent line still gets greeted.
+        """
+        deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
+        while not self._media_ready and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+
+        if not self._media_ready:
+            logger.warning(
+                "call %s: no inbound audio after %.1fs - greeting anyway",
+                self.call_id,
+                MEDIA_READY_TIMEOUT_S,
+            )
+        await self.say(greeting, interruptible=True)
+
+    def _unconfigured_modalities(self) -> dict[str, list[str]]:
+        """Modalities where *no* link in the chain has a usable credential.
+
+        A chain with one dead link is fine - that is what failover is for. A
+        chain where every link is missing a credential cannot ever serve, and
+        the call is doomed before it is dialled.
+        """
+        missing: dict[str, list[str]] = {}
+        for modality, chain in (
+            (Modality.STT, self.config.stt),
+            (Modality.TTS, self.config.tts),
+            (Modality.LLM, self.config.llm),
+        ):
+            providers = [link.provider for link in chain.enabled_links()]
+            if not any(
+                self.credentials.get(provider, str(modality)) for provider in providers
+            ):
+                missing[str(modality)] = providers
+        return missing
+
+    async def aclose(self) -> None:
+        """Tear down. Idempotent and safe to call from any state."""
+        if self._closed:
+            return
+        self._closed = True
+        self.state = SessionState.ENDED
+
+        await self._cancel_response()
+
+        for task in (self._monitor_task, self._stt_reader):
+            if task and not task.done():
+                task.cancel()
+        pending = [t for t in (self._monitor_task, self._stt_reader) if t]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        if self._stt_stream:
+            with contextlib.suppress(Exception):
+                await self._stt_stream.stop_stream()
+            self._stt_stream = None
+
+        self.playback.close()
+        self.metrics.finalise()
+
+        self.events.emit(
+            EventType.SESSION_ENDED,
+            status=str(self.status),
+            duration_s=round(self.metrics.duration_s, 2),
+            turns=len(self.metrics.turns),
+            cost=self.metrics.cost.to_dict(),
+        )
+
+        await asyncio.gather(
+            self.stt_chain.aclose(),
+            self.tts_chain.aclose(),
+            self.llm_chain.aclose(),
+            self.tools.aclose(),
+            return_exceptions=True,
+        )
+        await self.events.aclose()
+
+    # ------------------------------------------------------------------ #
+    #  Audio input
+    # ------------------------------------------------------------------ #
+
+    async def push_audio(self, data: bytes, *, sample_rate: int | None = None) -> None:
+        """Feed caller audio. Called from the transport's receive loop.
+
+        Must stay cheap: this runs 50 times a second per call.
+        """
+        if self._closed or not data:
+            return
+
+        self._media_ready = True
+
+        if sample_rate and sample_rate != self.input_format.sample_rate:
+            data = convert(
+                data, AudioFormat(sample_rate=sample_rate), self.input_format
+            )
+
+        # Reslice into exact VAD frames - providers and transports deliver
+        # arbitrary sizes, and VAD timing assumes a fixed frame duration.
+        self._input_residue.extend(data)
+        while len(self._input_residue) >= self._input_frame_bytes:
+            frame = bytes(self._input_residue[: self._input_frame_bytes])
+            del self._input_residue[: self._input_frame_bytes]
+            await self._process_frame(frame)
+
+    async def _process_frame(self, frame: bytes) -> None:
+        vad_result = self.vad.process(frame)
+
+        if vad_result.speech_started:
+            self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
+            self._silence_prompts_sent = 0
+        elif vad_result.speech_ended:
+            self._speech_ended_at = time.perf_counter()
+            self.events.emit(EventType.USER_SPEECH_ENDED)
+
+        # Barge-in is evaluated before anything else: the whole point is to
+        # react before the caller has to repeat themselves.
+        #
+        # `played_ms > 0` is load-bearing, not a micro-optimisation. The state
+        # flips to SPEAKING the moment synthesis *starts*, which can be a second
+        # or more before any audio actually reaches the caller. Interrupting in
+        # that window cancels a reply the caller never heard - and since they
+        # are hearing silence they speak again, cancelling the next reply too.
+        # A live call deadlocked exactly this way: the caller said "hello?"
+        # three times and every response was killed at played_ms=0.
+        # There is nothing to interrupt until the caller has heard something.
+        if self.playback.played_ms > 0 and (
+            self.state is SessionState.SPEAKING or self.playback.is_draining
+        ):
+            decision = self.barge_in.evaluate(
+                vad_result,
+                self.turn_detector.current_text,
+                played_ms=self.playback.played_ms,
+                agent_text=self._attempted_text,
+            )
+            if decision.should_interrupt:
+                await self._handle_barge_in(decision.reason)
+
+        self.turn_detector.on_vad(vad_result)
+
+        if self._stt_stream is not None:
+            try:
+                await self._stt_stream.push_audio(frame)
+            except ProviderError as exc:
+                logger.warning("call %s: STT push failed: %s", self.call_id, exc)
+                # Reopen on the next available provider rather than going deaf.
+                asyncio.create_task(self._reopen_stt())
+
+        decision = self.turn_detector.evaluate()
+        if decision.should_commit:
+            await self._on_turn_committed(decision.text, decision.reason, decision.language)
+
+    # ------------------------------------------------------------------ #
+    #  Audio output
+    # ------------------------------------------------------------------ #
+
+    async def read_audio(self, size: int, *, timeout: float | None = 0.1) -> bytes:
+        """Pull synthesised audio for the transport."""
+        return await self.playback.read(size, timeout=timeout)
+
+    def read_audio_nowait(self, size: int) -> bytes:
+        return self.playback.read_nowait(size)
+
+    # ------------------------------------------------------------------ #
+    #  STT
+    # ------------------------------------------------------------------ #
+
+    async def _open_stt(self) -> None:
+        lang = self.config.language
+        result = await self.stt_chain.execute(
+            lambda provider, link: provider.start_stream(
+                language=lang.input_language,
+                sample_rate=self.input_format.sample_rate,
+                detect_language=lang.auto_detect,
+                candidates=lang.detect_candidates,
+            )
+        )
+        self._stt_stream = result.value
+        self._stt_reader = asyncio.create_task(
+            self._stt_read_loop(self._stt_stream), name=f"stt-{self.call_id}"
+        )
+        logger.info("call %s: STT open on %s", self.call_id, result.provider)
+
+    async def _reopen_stt(self) -> None:
+        """Rebuild the STT stream after a failure, without dropping the call."""
+        async with self._lock:
+            if self._closed:
+                return
+            old_stream, old_reader = self._stt_stream, self._stt_reader
+            self._stt_stream = None
+
+            if old_reader and not old_reader.done():
+                old_reader.cancel()
+            if old_stream:
+                with contextlib.suppress(Exception):
+                    await old_stream.stop_stream()
+
+            try:
+                await self._open_stt()
+            except AllProvidersFailed as exc:
+                logger.error("call %s: STT recovery failed: %s", self.call_id, exc)
+                self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+
+    async def _stt_read_loop(self, stream: STTStream) -> None:
+        try:
+            async for transcript in stream:
+                if self._closed or stream is not self._stt_stream:
+                    return
+                self._on_transcript(transcript)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("call %s: STT reader crashed", self.call_id)
+            if not self._closed:
+                await self._reopen_stt()
+
+    def _on_transcript(self, transcript: Transcript) -> None:
+        if transcript.is_empty:
+            # Pass a bare endpoint marker through to the turn detector, but do
+            # not publish it as a transcript event - there is nothing to show.
+            if transcript.endpoint:
+                self.turn_detector.on_transcript(transcript)
+            return
+
+        self.turn_detector.on_transcript(transcript)
+        self.events.emit(
+            EventType.USER_TRANSCRIPT_FINAL
+            if transcript.is_final
+            else EventType.USER_TRANSCRIPT_INTERIM,
+            text=transcript.text,
+            confidence=round(transcript.confidence, 3),
+            language=transcript.language,
+            provider=transcript.provider,
+        )
+
+        if transcript.language:
+            self._maybe_switch_language(transcript.language)
+
+    def _maybe_switch_language(self, detected: str) -> None:
+        """React to the caller speaking a different language."""
+        spec = languages.get(detected)
+        if spec.code == self.context.active_language:
+            return
+
+        previous = self.context.active_language
+        self.context.active_language = spec.code
+        self.events.emit(
+            EventType.LANGUAGE_DETECTED, language=spec.code, name=spec.name, previous=previous
+        )
+
+        if self.config.language.switch_providers_on_detect:
+            # TTS picks the new language up on the next utterance (it is passed
+            # per-call), so only the voice needs re-resolving - no reconnect.
+            self.events.emit(EventType.LANGUAGE_SWITCHED, language=spec.code, name=spec.name)
+
+    # ------------------------------------------------------------------ #
+    #  Turn handling
+    # ------------------------------------------------------------------ #
+
+    async def _on_turn_committed(self, text: str, reason: str, language: str | None) -> None:
+        if not text.strip():
+            self.turn_detector.reset()
+            return
+
+        endpoint_ms = (
+            (time.perf_counter() - self._speech_ended_at) * 1000
+            if self._speech_ended_at
+            else 0.0
+        )
+        self._speech_ended_at = None
+
+        self.events.emit(
+            EventType.TURN_COMPLETED,
+            text=text,
+            reason=reason,
+            endpoint_ms=round(endpoint_ms, 1),
+        )
+
+        self.context.add_user(
+            text,
+            language=language or self.context.active_language,
+            provider=self.stt_chain.active_provider,
+        )
+        self.turn_detector.reset()
+        self._silence_prompts_sent = 0
+
+        await self._respond(user_text=text, reason=reason, endpoint_ms=endpoint_ms)
+
+    async def _respond(
+        self, *, user_text: str | None, reason: str, endpoint_ms: float = 0.0
+    ) -> None:
+        """Start a new agent response, superseding any in flight."""
+        await self._cancel_response()
+        if self._closed:
+            return
+
+        self._generation += 1
+        generation = self._generation
+        self.state = SessionState.THINKING
+        self.events.emit(EventType.AGENT_THINKING, reason=reason)
+
+        turn = self.metrics.begin_turn(endpoint_ms=endpoint_ms)
+        self._response_task = asyncio.create_task(
+            self._run_response(generation, turn),
+            name=f"response-{self.call_id}-{generation}",
+        )
+
+    async def _cancel_response(self) -> None:
+        task = self._response_task
+        self._response_task = None
+        if task and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    # ------------------------------------------------------------------ #
+    #  Generation
+    # ------------------------------------------------------------------ #
+
+    async def _run_response(self, generation: int, turn: Any) -> None:
+        """LLM → sentences → TTS, with tool-call round trips."""
+        started = time.perf_counter()
+        try:
+            for iteration in range(MAX_TOOL_ITERATIONS):
+                # Force a spoken answer on the final iteration - a model stuck
+                # in a tool loop must not leave the caller in silence.
+                tools = self.tools.schemas() if iteration < MAX_TOOL_ITERATIONS - 1 else None
+
+                spoken, tool_calls = await self._generate_and_speak(generation, turn, tools)
+                if generation != self._generation:
+                    return
+
+                if not tool_calls:
+                    if spoken:
+                        self.context.add_agent(
+                            spoken,
+                            provider=self.tts_chain.active_provider,
+                            latency_ms=turn.response_ms,
+                        )
+                    break
+
+                self.context.add_agent(
+                    spoken, tool_calls=tool_calls, provider=self.tts_chain.active_provider
+                )
+                await self._run_tools(tool_calls, generation, turn)
+                if generation != self._generation or self._closed:
+                    return
+
+            turn.llm_total_ms = (time.perf_counter() - started) * 1000
+
+        except asyncio.CancelledError:
+            raise
+        except AllProvidersFailed as exc:
+            logger.error("call %s: every provider failed: %s", self.call_id, exc)
+            self.events.emit(EventType.SESSION_ERROR, error=str(exc))
+            await self._speak_fallback_apology(generation)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("call %s: response generation failed", self.call_id)
+            self.events.emit(EventType.SESSION_ERROR, error=str(exc))
+            await self._speak_fallback_apology(generation)
+        finally:
+            if generation == self._generation:
+                self.metrics.end_turn()
+                self.state = SessionState.LISTENING
+                self.barge_in.arm()
+                if self._pending_hangup:
+                    await self._finish_hangup()
+
+    async def _generate_and_speak(
+        self, generation: int, turn: Any, tools: list[dict[str, Any]] | None
+    ) -> tuple[str, list[ToolCall]]:
+        """Stream one LLM completion, synthesising sentences as they complete."""
+        chunker = SentenceChunker()
+        collected: list[str] = []
+        tool_calls: list[ToolCall] = []
+        first_token_at: float | None = None
+        turn_start = turn.committed_at
+
+        messages = self.context.messages_for_llm(extra_system=self._language_directive())
+
+        # Sentences are handed to the pipeline as the model produces them, so
+        # synthesis of sentence N overlaps generation of sentence N+1.
+        queue = self._begin_pipeline()
+        writer = asyncio.create_task(
+            self._playback_writer(queue, generation, turn), name=f"playback-{self.call_id}"
+        )
+
+        async for delta, provider in self.llm_chain.stream(
+            lambda p, link: p.stream(
+                messages,
+                temperature=self.config.temperature,
+                max_tokens=self.config.effective_max_tokens,
+                tools=tools,
+            )
+        ):
+            if generation != self._generation or self._closed:
+                return "".join(collected), tool_calls
+
+            assert isinstance(delta, LLMDelta)
+
+            if delta.text:
+                if first_token_at is None:
+                    first_token_at = time.perf_counter()
+                    turn.llm_ttft_ms = (first_token_at - turn_start) * 1000
+                    turn.llm_provider = provider
+                    # Record the model too - pricing is per-model, so cost
+                    # attribution is wrong without it.
+                    turn.llm_model = self._model_for(provider) or ""
+                    self.events.emit(
+                        EventType.LATENCY_SAMPLE,
+                        stage="llm_ttft",
+                        ms=round(turn.llm_ttft_ms, 1),
+                        provider=provider,
+                    )
+                collected.append(delta.text)
+                for sentence in chunker.push(delta.text):
+                    self._enqueue_speech(queue, sentence, generation, turn)
+
+            if delta.tool_call:
+                tool_calls.append(delta.tool_call)
+
+        if generation != self._generation:
+            self._cancel_synthesis(writer)
+            return "".join(collected), tool_calls
+
+        if remainder := chunker.flush():
+            self._enqueue_speech(queue, remainder, generation, turn)
+
+        # Signal end-of-utterance and wait for every sentence to reach playback,
+        # so the caller hears the whole reply before the turn is considered done.
+        try:
+            queue.put_nowait(None)
+            await writer
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._cancel_synthesis(writer)
+
+        # Provider-reported usage is authoritative for cost; the streaming path
+        # only surfaces it on some providers, so estimate when it is absent.
+        text = "".join(collected)
+        self._record_llm_usage(text, messages, turn)
+
+        return text, tool_calls
+
+    def _model_for(self, provider: str) -> str | None:
+        """The configured model id for whichever LLM link is serving."""
+        for link in self.config.llm.links:
+            if link.provider == provider:
+                return link.model
+        return None
+
+    def _language_directive(self) -> str | None:
+        """Nudge the model when the caller switched language mid-call."""
+        active = self.context.active_language
+        if not active or active == self.config.language.output_language:
+            return None
+        spec = languages.get(active)
+        return f"The caller is currently speaking {spec.name}. Reply in {spec.name}."
+
+    def _record_llm_usage(self, text: str, messages: list[Any], turn: Any) -> None:
+        prompt_chars = sum(len(m.content) for m in messages)
+        usage = Usage(
+            prompt_tokens=prompt_chars // 4,
+            completion_tokens=max(1, len(text) // 4),
+        )
+        turn.usage = turn.usage + usage
+        self.context.record_usage(usage)
+
+        provider_id = self.llm_chain.active_provider
+        if provider_id:
+            with contextlib.suppress(LookupError):
+                info = registry.get_class(Modality.LLM, provider_id).info
+                self.metrics.add_llm_cost(usage, info.pricing_for(turn.llm_model or None))
+
+    # ------------------------------------------------------------------ #
+    #  Speech pipeline
+    # ------------------------------------------------------------------ #
+    #
+    # Sentences are synthesised CONCURRENTLY and played STRICTLY IN ORDER.
+    #
+    # Synthesising serially - render sentence 1, then render sentence 2 - sounds
+    # broken with any provider whose time-to-first-byte is comparable to the
+    # audio it returns. A short opening sentence produces perhaps 500 ms of
+    # audio, so if the next request takes 1.3 s the caller hears the agent stop
+    # dead for 800 ms between every sentence. That was the "stopping and
+    # jittering mid-reply" reported from a live call.
+    #
+    # Overlapping the requests keeps the playback buffer fed: sentence N+1 is
+    # already being rendered while sentence N plays. Ordering is preserved by
+    # queueing the *tasks* in creation order and having a single writer await
+    # them one at a time.
+
+    async def _speak_text(self, text: str, generation: int, turn: Any) -> None:
+        """Chunk ``text`` into sentences and speak it through the pipeline."""
+        if not text.strip():
+            return
+
+        chunker = SentenceChunker()
+        queue = self._begin_pipeline()
+
+        writer = asyncio.create_task(
+            self._playback_writer(queue, generation, turn), name=f"playback-{self.call_id}"
+        )
+        try:
+            for sentence in chunker.push(text):
+                self._enqueue_speech(queue, sentence, generation, turn)
+            if remainder := chunker.flush():
+                self._enqueue_speech(queue, remainder, generation, turn)
+            queue.put_nowait(None)
+            await writer
+        finally:
+            self._cancel_synthesis(writer)
+
+    def _begin_pipeline(self) -> "asyncio.Queue[SpeechItem | None]":
+        """Create a fresh, privately-owned synthesis queue.
+
+        The queue is *returned* rather than stored on the session, and each
+        writer is handed its own. An earlier version kept it in an attribute
+        that the writer re-read every iteration - so starting a new utterance
+        swapped the queue underneath a still-running writer, and two writers
+        raced on it. Items were consumed by the wrong writer, failed its
+        generation check, and were dropped: the agent went completely silent on
+        a live call.
+        """
+        self._synth_tasks = []
+        return asyncio.Queue()
+
+    def _begin_utterance(self) -> None:
+        self.state = SessionState.SPEAKING
+        self._segments = []
+        self._pushed_audio_ms = 0.0
+        self.playback.reset()
+        self.barge_in.arm()
+        self.events.emit(EventType.AGENT_SPEECH_STARTED)
+
+    def _enqueue_speech(
+        self,
+        queue: "asyncio.Queue[SpeechItem | None]",
+        text: str,
+        generation: int,
+        turn: Any,
+    ) -> None:
+        """Start synthesising a sentence now; playback order is preserved."""
+        clean = strip_markup(text)
+        if not clean or generation != self._generation or self._closed:
+            return
+
+        if self.state is not SessionState.SPEAKING:
+            self._begin_utterance()
+
+        # Register the segment *before* synthesising. A barge-in during the very
+        # first sentence must still leave a record of what the agent was saying.
+        segment: dict[str, Any] = {"text": clean, "audio_ms": 0.0}
+        self._segments.append(segment)
+        self.events.emit(EventType.AGENT_TRANSCRIPT, text=clean, partial=True)
+
+        # Each sentence gets its own channel so the writer can forward audio the
+        # instant it arrives. Collecting a whole sentence before playing any of
+        # it would add its full synthesis time to time-to-first-audio - exactly
+        # the latency this pipeline exists to remove.
+        channel: asyncio.Queue[tuple[bytes, str] | None] = asyncio.Queue()
+        task = asyncio.create_task(self._synthesise(clean, generation, channel))
+        self._synth_tasks.append(task)
+        # Queued in creation order — this is what keeps playback sequential.
+        queue.put_nowait((segment, channel, task))
+
+    async def _synthesise(
+        self,
+        text: str,
+        generation: int,
+        out: asyncio.Queue[tuple[bytes, str] | None],
+    ) -> None:
+        """Render one sentence, streaming PCM into ``out``. Never raises."""
+        async with self._synth_limit:
+            try:
+                voice = VoiceSettings.from_config(self.config.voice)
+                language = self.context.active_language or self.config.language.output_language
+
+                async for chunk, provider in self.tts_chain.stream(
+                    lambda p, link: p.stream(text, voice=voice, language=language)
+                ):
+                    if generation != self._generation or self._closed:
+                        break
+                    if not chunk.data:
+                        continue
+                    data = chunk.data
+                    if chunk.fmt.sample_rate != self.output_format.sample_rate:
+                        data = convert(data, chunk.fmt, self.output_format)
+                    await out.put((data, provider))
+
+                self._record_tts_usage(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                # One failed sentence should cost that sentence, not the call.
+                logger.warning("call %s: synthesis failed: %s", self.call_id, exc)
+                self.events.emit(EventType.PROVIDER_ERROR, modality="tts", error=str(exc))
+            finally:
+                # put_nowait, not await put: during cancellation an awaited put
+                # can re-raise CancelledError before the sentinel lands, and the
+                # writer would then wait on this channel forever.
+                out.put_nowait(None)
+
+    async def _playback_writer(
+        self,
+        queue: "asyncio.Queue[SpeechItem | None]",
+        generation: int,
+        turn: Any,
+    ) -> None:
+        """Forward synthesised audio to playback: streamed within a sentence,
+        strictly ordered across sentences."""
+        while True:
+            item = await queue.get()
+            if item is None:
+                return
+
+            segment, channel, _task = item
+
+            while True:
+                piece = await channel.get()
+                if piece is None:
+                    break
+                if generation != self._generation or self._closed:
+                    return
+
+                data, provider = piece
+                # Latency is measured when audio reaches playback, not when the
+                # provider responded - that is what the caller experiences.
+                if not turn.response_ms:
+                    now = time.perf_counter()
+                    turn.response_ms = (now - turn.committed_at) * 1000
+                    turn.tts_ttfb_ms = max(0.0, turn.response_ms - turn.llm_ttft_ms)
+                    turn.tts_provider = provider
+                    self.events.emit(
+                        EventType.LATENCY_SAMPLE,
+                        stage="response",
+                        ms=round(turn.response_ms, 1),
+                        provider=provider,
+                    )
+
+                self.playback.push(data)
+                duration_ms = self.output_format.duration_ms(len(data))
+                self._pushed_audio_ms += duration_ms
+                segment["audio_ms"] += duration_ms
+
+    def _cancel_synthesis(self, writer: asyncio.Task[Any] | None = None) -> None:
+        """Tear down in-flight synthesis (barge-in, supersede, shutdown)."""
+        if writer and not writer.done():
+            writer.cancel()
+        for task in self._synth_tasks:
+            if not task.done():
+                task.cancel()
+        self._synth_tasks = []
+
+    def _heard_text(self, played_ms: float) -> str:
+        """Reconstruct what the caller actually heard from ``played_ms`` of audio.
+
+        Walks the utterance segment by segment against their real synthesised
+        durations, so the cut lands on the sentence the caller was actually
+        hearing rather than a flat proportion of the whole reply.
+        """
+        remaining = played_ms
+        heard: list[str] = []
+
+        for segment in self._segments:
+            audio_ms = segment["audio_ms"]
+            if audio_ms <= 0:
+                # Nothing was synthesised for this segment before the cut.
+                break
+            if remaining >= audio_ms:
+                heard.append(segment["text"])
+                remaining -= audio_ms
+                continue
+            heard.append(truncate_at_played(segment["text"], remaining / audio_ms))
+            break
+
+        return " ".join(part for part in heard if part).strip()
+
+    @property
+    def _attempted_text(self) -> str:
+        return " ".join(s["text"] for s in self._segments).strip()
+
+    def _record_tts_usage(self, text: str) -> None:
+        provider_id = self.tts_chain.active_provider
+        if not provider_id:
+            return
+        with contextlib.suppress(LookupError):
+            info = registry.get_class(Modality.TTS, provider_id).info
+            self.metrics.add_tts_cost(len(text), info.pricing_for(None))
+
+    # ------------------------------------------------------------------ #
+    #  Tools
+    # ------------------------------------------------------------------ #
+
+    async def _run_tools(self, calls: list[ToolCall], generation: int, turn: Any) -> None:
+        started = time.perf_counter()
+
+        # Speak a filler so the line does not go silent during a slow lookup.
+        for call in calls:
+            if filler := self.tools.filler_for(call.name):
+                await self._speak_text(filler, generation, turn)
+                break
+
+        for call in calls:
+            if generation != self._generation or self._closed:
+                return
+
+            self.events.emit(
+                EventType.TOOL_CALL_STARTED, tool=call.name, arguments=call.arguments
+            )
+            result = await self.tools.execute(call)
+
+            self.events.emit(
+                EventType.TOOL_CALL_COMPLETED if result.ok else EventType.TOOL_CALL_FAILED,
+                tool=call.name,
+                duration_ms=round(result.duration_ms, 1),
+                ok=result.ok,
+                error=result.error,
+            )
+            self.context.add_tool_result(call.id, call.name, result.content)
+
+            if result.transfers_call:
+                self.status = CallStatus.TRANSFERRED
+                self.events.emit(EventType.CALL_TRANSFERRED, destination=call.arguments)
+            if result.ends_call:
+                # Deferred: the closing sentence must finish playing first.
+                self._pending_hangup = True
+
+        turn.tool_ms = (time.perf_counter() - started) * 1000
+
+    # ------------------------------------------------------------------ #
+    #  Barge-in
+    # ------------------------------------------------------------------ #
+
+    async def _handle_barge_in(self, reason: str) -> None:
+        """Stop the agent immediately and record what the caller actually heard."""
+        if self.state not in (SessionState.SPEAKING, SessionState.THINKING):
+            return
+
+        dropped = self.playback.clear()
+        played_ms = self.playback.played_ms
+
+        # Grab the turn *before* cancelling. The response task's finally block
+        # calls end_turn(), so after cancellation current_turn is already None
+        # and the interruption would never be recorded - the transcript showed
+        # interrupted turns while the metrics reported zero.
+        interrupted_turn = self.metrics.current_turn
+
+        await self._cancel_response()
+
+        # History must record what the caller *heard*, not what was generated.
+        # Otherwise the model assumes information landed that never did, and
+        # the next turn references it.
+        heard = self._heard_text(played_ms)
+        fraction = (played_ms / self._pushed_audio_ms) if self._pushed_audio_ms else 0.0
+
+        if self._segments:
+            self.context.add_agent(heard, interrupted=True)
+
+        if interrupted_turn is not None:
+            interrupted_turn.interrupted = True
+        self.metrics.end_turn()
+
+        self.events.emit(
+            EventType.USER_INTERRUPTED_AGENT,
+            reason=reason,
+            played_ms=round(played_ms, 1),
+            dropped_bytes=dropped,
+            heard_fraction=round(fraction, 3),
+        )
+        self.events.emit(EventType.AGENT_SPEECH_TRUNCATED, text=heard)
+
+        self._segments = []
+        self._pushed_audio_ms = 0.0
+        self._pending_hangup = False
+        self.state = SessionState.LISTENING
+
+    # ------------------------------------------------------------------ #
+    #  Public speech API
+    # ------------------------------------------------------------------ #
+
+    async def say(self, text: str, *, interruptible: bool = True) -> None:
+        """Speak a fixed line (greeting, silence prompt, closing message)."""
+        if self._closed or not text.strip():
+            return
+
+        await self._cancel_response()
+        self._generation += 1
+        generation = self._generation
+        turn = self.metrics.begin_turn()
+
+        if not interruptible:
+            self.barge_in.disarm()
+
+        async def _run() -> None:
+            try:
+                await self._speak_text(text, generation, turn)
+                if generation == self._generation:
+                    self.context.add_agent(text, provider=self.tts_chain.active_provider)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("call %s: failed to speak fixed line", self.call_id)
+                self.events.emit(EventType.SESSION_ERROR, error=str(exc))
+            finally:
+                if generation == self._generation:
+                    self.metrics.end_turn()
+                    self.state = SessionState.LISTENING
+                    self.barge_in.arm()
+                    if self._pending_hangup:
+                        await self._finish_hangup()
+
+        self._response_task = asyncio.create_task(_run(), name=f"say-{self.call_id}-{generation}")
+        await asyncio.shield(self._response_task)
+
+    async def _speak_fallback_apology(self, generation: int) -> None:
+        """Last resort when every provider in a chain is down.
+
+        Better than silence: the caller hears something and can react, and the
+        call stays open long enough for a fallback provider's breaker to reset.
+        """
+        if generation != self._generation or self._closed:
+            return
+        message = "I'm sorry, I'm having trouble hearing you right now. Could you say that again?"
+        with contextlib.suppress(Exception):
+            turn = self.metrics.current_turn or self.metrics.begin_turn()
+            await self._speak_text(message, generation, turn)
+            self.context.add_agent(message)
+
+    # ------------------------------------------------------------------ #
+    #  Silence & hangup
+    # ------------------------------------------------------------------ #
+
+    async def _monitor_loop(self) -> None:
+        """Watch for a silent caller and for the maximum call duration."""
+        cfg = self.config.turn_detection
+        try:
+            while not self._closed:
+                await asyncio.sleep(0.5)
+
+                if self.metrics.duration_s >= self.config.max_call_duration_s:
+                    logger.info("call %s: max duration reached", self.call_id)
+                    self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason="max_duration")
+                    await self.end_call("max_duration")
+                    return
+
+                if self.state is not SessionState.LISTENING:
+                    continue
+                if self.turn_detector.has_pending_text or self.playback.is_draining:
+                    continue
+
+                if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:
+                    continue
+
+                if self._silence_prompts_sent >= cfg.max_silence_prompts:
+                    logger.info("call %s: caller unresponsive, hanging up", self.call_id)
+                    self.events.emit(EventType.SILENCE_TIMEOUT, action="hangup")
+                    await self.end_call("silence_timeout")
+                    return
+
+                prompts = cfg.silence_prompts or ["Are you still there?"]
+                prompt = prompts[self._silence_prompts_sent % len(prompts)]
+                self._silence_prompts_sent += 1
+                self.events.emit(
+                    EventType.SILENCE_TIMEOUT, action="prompt", attempt=self._silence_prompts_sent
+                )
+                # Reset the idle clock so the next prompt is a full window away.
+                self.turn_detector.reset()
+                await self.say(prompt)
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("call %s: monitor loop crashed", self.call_id)
+
+    async def end_call(self, reason: str = "completed") -> None:
+        """Speak the closing message (if any), then hang up."""
+        if self.state is SessionState.ENDING or self._closed:
+            return
+        self.state = SessionState.ENDING
+        self.status = CallStatus.COMPLETED
+
+        if self.config.end_call_message:
+            with contextlib.suppress(Exception):
+                await self.say(self.config.end_call_message, interruptible=False)
+                await self._drain_playback()
+
+        self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason=reason)
+        await self.aclose()
+
+    async def _finish_hangup(self) -> None:
+        """Complete a hangup requested by the ``end_call`` tool."""
+        self._pending_hangup = False
+        await self._drain_playback()
+        await self.end_call("agent_requested")
+
+    async def _drain_playback(self, *, max_wait_s: float = 15.0) -> None:
+        """Wait for queued audio to finish so the last sentence is not clipped."""
+        deadline = time.monotonic() + max_wait_s
+        while self.playback.is_draining and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+
+    # ------------------------------------------------------------------ #
+    #  Observability
+    # ------------------------------------------------------------------ #
+
+    def _on_chain_event(self, event: str, payload: dict[str, Any]) -> None:
+        """Bridge provider-chain callbacks onto the session event bus."""
+        mapping = {
+            "provider.failover": EventType.PROVIDER_FAILOVER,
+            "provider.error": EventType.PROVIDER_ERROR,
+            "provider.timeout": EventType.PROVIDER_TIMEOUT,
+            "provider.skipped": EventType.PROVIDER_SKIPPED,
+            "provider.ttfb": EventType.PROVIDER_TTFB,
+            "provider.stream_broken": EventType.PROVIDER_STREAM_BROKEN,
+        }
+        if event_type := mapping.get(event):
+            self.events.emit(event_type, **payload)
+        if event == "provider.failover":
+            self.metrics.record_failover(payload.get("modality", "unknown"))
+
+    def snapshot(self) -> dict[str, Any]:
+        """Live state for the monitoring dashboard."""
+        return {
+            "call_id": self.call_id,
+            "state": self.state.value,
+            "status": str(self.status),
+            "agent": self.config.name,
+            "phone_number": self.phone_number,
+            "duration_s": round(self.metrics.duration_s, 1),
+            "language": self.context.active_language,
+            "turns": len(self.metrics.turns),
+            "providers": {
+                "stt": self.stt_chain.active_provider,
+                "tts": self.tts_chain.active_provider,
+                "llm": self.llm_chain.active_provider,
+            },
+            "model": self.config.llm.primary.model,
+            "metrics": self.metrics.summary(),
+            "transcript": [e.to_dict() for e in self.context.transcript],
+        }

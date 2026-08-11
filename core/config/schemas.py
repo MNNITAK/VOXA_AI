@@ -1,0 +1,476 @@
+"""Configuration contract shared by the dashboard, control plane and engine.
+
+Everything a non-technical operator can tune lives here. The dashboard renders
+forms against these models, the control plane persists them, and the voice
+engine consumes them - one definition, no drift.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from core.config import languages
+from core.config.enums import (
+    AgentRole,
+    CaptureType,
+    LLMProviderId,
+    Personality,
+    ResponseLength,
+    SpeakingStyle,
+    STTProviderId,
+    TranslationMode,
+    TTSProviderId,
+)
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_enum_values=True, validate_assignment=True)
+
+
+# --------------------------------------------------------------------------- #
+#  Provider chains
+# --------------------------------------------------------------------------- #
+
+
+class ProviderLink(_Base):
+    """One rung in a failover ladder."""
+
+    provider: str
+    #: Provider-specific model id. ``None`` means "use the provider default".
+    model: str | None = None
+    #: Hard ceiling for this link. Exceeding it counts as a failure and the
+    #: chain advances. Kept low for STT/TTS because voice is latency-critical.
+    timeout_ms: int = Field(default=8_000, ge=250, le=120_000)
+    #: Retries *within* this link before advancing to the next one.
+    max_retries: int = Field(default=1, ge=0, le=5)
+    #: Free-form provider options (voice ids, endpointing, sample rates...).
+    options: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+    @field_validator("provider")
+    @classmethod
+    def _lower(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ProviderChain(_Base):
+    """An ordered primary → fallback₁ → fallback₂ ladder for one modality.
+
+    The engine walks the chain top-down, skipping links whose circuit breaker is
+    open. See ``core.providers.chain`` for the runtime behaviour.
+    """
+
+    links: list[ProviderLink] = Field(min_length=1)
+    #: Seconds a link stays benched after tripping its breaker.
+    breaker_cooldown_s: float = Field(default=30.0, ge=1.0, le=600.0)
+    #: Consecutive failures that trip the breaker.
+    breaker_threshold: int = Field(default=3, ge=1, le=20)
+    #: After a successful failover, keep using the fallback until the call ends
+    #: rather than probing the primary again mid-conversation. Re-probing costs
+    #: a turn of latency if the primary is still down.
+    sticky_failover: bool = True
+
+    @property
+    def primary(self) -> ProviderLink:
+        return self.links[0]
+
+    def enabled_links(self) -> list[ProviderLink]:
+        return [link for link in self.links if link.enabled]
+
+    @model_validator(mode="after")
+    def _at_least_one_enabled(self) -> "ProviderChain":
+        if not self.enabled_links():
+            raise ValueError("provider chain must have at least one enabled link")
+        return self
+
+    @classmethod
+    def single(cls, provider: str, model: str | None = None, **options: Any) -> "ProviderChain":
+        """Convenience for a chain with no fallbacks."""
+        return cls(links=[ProviderLink(provider=provider, model=model, options=options)])
+
+
+# --------------------------------------------------------------------------- #
+#  Language
+# --------------------------------------------------------------------------- #
+
+
+class LanguageConfig(_Base):
+    """Multilingual behaviour for a conversation."""
+
+    #: Locale the caller is expected to speak. Drives STT language selection.
+    input_language: str = "en-US"
+    #: Locale the agent replies in. Drives TTS voice/locale selection.
+    output_language: str = "en-US"
+    #: Let STT identify the spoken language instead of pinning ``input_language``.
+    auto_detect: bool = False
+    #: Locales auto-detection is allowed to choose between. Empty means "any the
+    #: provider supports"; constraining it materially improves accuracy.
+    detect_candidates: list[str] = Field(default_factory=list)
+    translation_mode: TranslationMode = TranslationMode.MIRROR_CALLER
+    #: Voice accent hint, e.g. ``british``, ``neutral``. Provider-dependent.
+    accent: str | None = None
+    #: Formatting locale for dates/currency spoken by the agent.
+    locale: str | None = None
+    #: Re-select STT/TTS mid-call when the detected language changes. Costs one
+    #: provider reconnect but is what makes true code-switching work.
+    switch_providers_on_detect: bool = True
+
+    @field_validator("input_language", "output_language")
+    @classmethod
+    def _known_locale(cls, v: str) -> str:
+        return languages.get(v).code
+
+    @field_validator("detect_candidates")
+    @classmethod
+    def _known_candidates(cls, v: list[str]) -> list[str]:
+        return [spec.code for spec in languages.resolve_many(v)]
+
+    @model_validator(mode="after")
+    def _default_locale(self) -> "LanguageConfig":
+        if self.locale is None:
+            object.__setattr__(self, "locale", self.output_language)
+        return self
+
+    @property
+    def input_spec(self) -> languages.LanguageSpec:
+        return languages.get(self.input_language)
+
+    @property
+    def output_spec(self) -> languages.LanguageSpec:
+        return languages.get(self.output_language)
+
+
+# --------------------------------------------------------------------------- #
+#  Voice
+# --------------------------------------------------------------------------- #
+
+
+class VoiceConfig(_Base):
+    """Synthesis parameters.
+
+    Fields are normalised 0..1 where providers disagree on scale; each TTS
+    adapter maps them onto its own API (see ``core/providers/tts/*``). That
+    keeps the dashboard sliders meaningful across vendors.
+    """
+
+    #: Provider-specific voice id, e.g. an ElevenLabs voice uuid or ``alloy``.
+    voice_id: str | None = None
+    #: Human label shown in the dashboard.
+    voice_name: str | None = None
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    stability: float = Field(default=0.5, ge=0.0, le=1.0)
+    similarity: float = Field(default=0.75, ge=0.0, le=1.0)
+    expressiveness: float = Field(default=0.5, ge=0.0, le=1.0)
+    #: Sampling temperature for models that support voice-level variation.
+    temperature: float = Field(default=0.6, ge=0.0, le=2.0)
+    #: Stream audio as it is generated. Off means wait for the full clip -
+    #: dramatically worse perceived latency, but useful when debugging.
+    streaming: bool = True
+    #: Output sample rate handed to the media transport.
+    sample_rate: int = Field(default=24_000, ge=8_000, le=48_000)
+
+
+# --------------------------------------------------------------------------- #
+#  Turn taking / barge-in
+# --------------------------------------------------------------------------- #
+
+
+class BargeInConfig(_Base):
+    """When and how the caller may interrupt the agent."""
+
+    enabled: bool = True
+    #: 0 = only interrupt on very loud, sustained speech; 1 = hair trigger.
+    #: Mapped onto VAD threshold + required speech duration in ``turn.py``.
+    sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
+    #: Sustained speech required before we treat it as a real interruption.
+    #: Guards against coughs, "mm-hm" backchannels and line noise.
+    min_speech_ms: int = Field(default=240, ge=40, le=2_000)
+    #: Words below this count are ignored as backchannel ("yeah", "okay").
+    min_words: int = Field(default=1, ge=0, le=10)
+    #: Require transcribed words before interrupting, never energy alone.
+    #:
+    #: A PSTN leg has no acoustic echo cancellation, and the echo lasts for as
+    #: long as the agent is speaking - so an energy-only trigger fires
+    #: throughout, not just at the start. ``echo_guard_ms`` alone was not
+    #: enough: a live call still self-interrupted at played_ms=710.
+    #:
+    #: The cost is the ~200-400 ms STT needs to produce a first word, which is
+    #: a far better trade than an agent that talks over itself. Turn this off
+    #: only on a leg with real echo cancellation, such as a browser call.
+    require_transcript: bool = True
+    #: Grace period after the agent's audio starts, during which VAD alone may
+    #: not interrupt.
+    #:
+    #: A PSTN leg has no acoustic echo cancellation, so the agent's own voice
+    #: arrives back on the caller's track: loud, sustained and well above the
+    #: noise floor - indistinguishable from a real interruption to energy VAD.
+    #: On a live inbound call this truncated every greeting at ~200 ms and the
+    #: caller heard nothing at all. Within this window an interruption must be
+    #: corroborated by a transcript that is not the agent's own words.
+    echo_guard_ms: int = Field(default=700, ge=0, le=5_000)
+    #: Phrases that never count as an interruption, per language.
+    backchannel_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "yeah", "yes", "ok", "okay", "mm", "mhm", "uh huh", "right", "sure",
+            "嗯", "对", "好", "है", "हाँ", "sí", "oui", "ja", "نعم",
+        ]
+    )
+    #: Stop audio playback the instant an interruption is confirmed.
+    stop_playback: bool = True
+    #: Keep the truncated agent turn in history, marked as interrupted, so the
+    #: model knows the caller only heard part of what it said.
+    keep_interrupted_text: bool = True
+
+
+class TurnDetectionConfig(_Base):
+    """Endpointing - deciding the caller has finished speaking."""
+
+    #: Silence after speech before the turn is closed.
+    silence_ms: int = Field(default=700, ge=100, le=5_000)
+    #: Longer window used when the caller trails off mid-sentence (no terminal
+    #: punctuation from STT). Avoids cutting people off mid-thought.
+    incomplete_sentence_silence_ms: int = Field(default=1_100, ge=100, le=6_000)
+    #: Hard cap on a single caller turn.
+    max_turn_ms: int = Field(default=30_000, ge=2_000, le=120_000)
+    #: Nothing at all from the caller for this long → agent re-engages.
+    silence_timeout_ms: int = Field(default=10_000, ge=1_000, le=120_000)
+    #: How many times to nudge a silent caller before hanging up.
+    max_silence_prompts: int = Field(default=2, ge=0, le=5)
+    #: What the agent says when it re-engages, cycled in order.
+    silence_prompts: list[str] = Field(
+        default_factory=lambda: ["Are you still there?", "Hello? Can you hear me?"]
+    )
+    #: Wait this long after the caller stops before the agent speaks. A small
+    #: pause reads as natural; zero reads as robotic interruption.
+    response_delay_ms: int = Field(default=120, ge=0, le=2_000)
+
+
+# --------------------------------------------------------------------------- #
+#  Tools
+# --------------------------------------------------------------------------- #
+
+
+class ToolParameter(_Base):
+    name: str
+    type: Literal["string", "number", "integer", "boolean"] = "string"
+    description: str = ""
+    required: bool = True
+    enum: list[str] | None = None
+
+
+class ToolConfig(_Base):
+    """A function the agent may call mid-conversation."""
+
+    name: str
+    description: str
+    parameters: list[ToolParameter] = Field(default_factory=list)
+    #: ``builtin`` dispatches to ``core.engine.tools``; ``webhook`` POSTs to ``url``.
+    kind: Literal["builtin", "webhook"] = "builtin"
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout_ms: int = Field(default=6_000, ge=250, le=30_000)
+    #: Spoken while the tool runs so the line does not go dead.
+    filler_phrase: str | None = "One moment while I check that."
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def _webhook_needs_url(self) -> "ToolConfig":
+        if self.kind == "webhook" and not self.url:
+            raise ValueError(f"tool '{self.name}' is a webhook but has no url")
+        return self
+
+    def to_json_schema(self) -> dict[str, Any]:
+        """Render as an OpenAI/Anthropic-style function schema."""
+        props: dict[str, Any] = {}
+        required: list[str] = []
+        for p in self.parameters:
+            spec: dict[str, Any] = {"type": p.type, "description": p.description}
+            if p.enum:
+                spec["enum"] = p.enum
+            props[p.name] = spec
+            if p.required:
+                required.append(p.name)
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {"type": "object", "properties": props, "required": required},
+        }
+
+
+class CaptureField(_Base):
+    """One thing the agent should learn about the caller.
+
+    This is the CRM's schema, declared on the agent. A dental agent captures
+    ``patient_name``, ``reason_for_visit``, ``insurance_provider``; a broker
+    captures ``budget`` and ``area``. Post-call analysis is asked for exactly
+    these keys, the result is coerced to these types, and the values land on
+    the contact - so the CRM's columns are a consequence of the agent's job
+    rather than something the operator configures separately.
+
+    Without this the extraction is unconstrained and two calls to the same
+    agent produce ``{"email": ...}`` and ``{"e-mail": ...}``, which is why the
+    captured data was previously unusable for anything but display.
+    """
+
+    #: Machine key. Becomes the column on the contact.
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    #: Shown in the CRM. Defaults to a title-cased ``name``.
+    label: str = ""
+    type: CaptureType = CaptureType.STRING
+    #: Told to the analysis model verbatim, so phrase it as an instruction.
+    description: str = ""
+    #: Options for ``enum`` fields; ignored otherwise.
+    options: list[str] = Field(default_factory=list)
+    #: Flagged in the UI when missing, so gaps are visible. Never blocks a call.
+    required: bool = False
+    #: Promote to a first-class contact attribute rather than a custom field.
+    #: Only ``name``, ``email`` and ``company`` are promotable.
+    maps_to: Literal["name", "email", "company", ""] = ""
+
+    @model_validator(mode="after")
+    def _defaults(self) -> "CaptureField":
+        if not self.label:
+            object.__setattr__(self, "label", self.name.replace("_", " ").title())
+        if self.type is CaptureType.ENUM and not self.options:
+            raise ValueError(f"capture field '{self.name}' is an enum but has no options")
+        return self
+
+
+# --------------------------------------------------------------------------- #
+#  Agent
+# --------------------------------------------------------------------------- #
+
+#: Token ceilings and prompt directives per response-length setting.
+RESPONSE_LENGTH_HINTS: dict[str, tuple[int, str]] = {
+    ResponseLength.TERSE: (60, "Reply in at most one short sentence."),
+    ResponseLength.SHORT: (120, "Reply in one or two short sentences."),
+    ResponseLength.MEDIUM: (240, "Reply in two to four sentences."),
+    ResponseLength.DETAILED: (500, "Give a thorough answer, but stay conversational."),
+}
+
+
+class AgentConfig(_Base):
+    """Everything that defines an agent's behaviour on a call."""
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+
+    # -- persona -----------------------------------------------------------
+    system_prompt: str = ""
+    role: AgentRole = AgentRole.RECEPTIONIST
+    personality: Personality = Personality.PROFESSIONAL
+    goal: str = ""
+    conversation_instructions: str = ""
+    speaking_style: SpeakingStyle = SpeakingStyle.NATURAL
+    response_length: ResponseLength = ResponseLength.SHORT
+
+    # -- greetings ---------------------------------------------------------
+    #: Spoken verbatim on answer. If empty, the LLM improvises from the prompt.
+    first_message: str = ""
+    #: When true the agent waits for the caller to speak first.
+    wait_for_greeting: bool = False
+    voicemail_message: str = ""
+    end_call_message: str = ""
+
+    # -- generation --------------------------------------------------------
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=250, ge=16, le=4_096)
+
+    # -- sub-configs -------------------------------------------------------
+    language: LanguageConfig = Field(default_factory=LanguageConfig)
+    voice: VoiceConfig = Field(default_factory=VoiceConfig)
+    barge_in: BargeInConfig = Field(default_factory=BargeInConfig)
+    turn_detection: TurnDetectionConfig = Field(default_factory=TurnDetectionConfig)
+
+    # -- provider ladders --------------------------------------------------
+    stt: ProviderChain = Field(
+        default_factory=lambda: ProviderChain(
+            links=[
+                ProviderLink(provider=STTProviderId.DEEPGRAM, model="nova-2", timeout_ms=5_000),
+                ProviderLink(provider=STTProviderId.OPENAI, model="whisper-1", timeout_ms=8_000),
+            ]
+        )
+    )
+    tts: ProviderChain = Field(
+        default_factory=lambda: ProviderChain(
+            links=[
+                ProviderLink(provider=TTSProviderId.ELEVENLABS, model="eleven_turbo_v2_5", timeout_ms=6_000),
+                ProviderLink(provider=TTSProviderId.CARTESIA, model="sonic-2", timeout_ms=6_000),
+                ProviderLink(provider=TTSProviderId.OPENAI, model="tts-1", timeout_ms=8_000),
+            ]
+        )
+    )
+    #: Voice is latency-bound: the caller hears every millisecond before the
+    #: first word. These defaults favour fast models; operators who want a more
+    #: capable model can change it in the dashboard without touching code.
+    llm: ProviderChain = Field(
+        default_factory=lambda: ProviderChain(
+            links=[
+                ProviderLink(provider=LLMProviderId.OPENAI, model="gpt-4o-mini", timeout_ms=15_000),
+                ProviderLink(
+                    provider=LLMProviderId.ANTHROPIC, model="claude-haiku-4-5", timeout_ms=15_000
+                ),
+            ]
+        )
+    )
+
+    # -- CRM ---------------------------------------------------------------
+    #: What this agent should learn about the caller. Defines the shape of the
+    #: contact record, so the CRM is built by choosing the agent, not by
+    #: configuring fields separately.
+    capture_fields: list[CaptureField] = Field(default_factory=list)
+
+    # -- tools & limits ----------------------------------------------------
+    tools: list[ToolConfig] = Field(default_factory=list)
+    max_call_duration_s: int = Field(default=600, ge=30, le=7_200)
+    #: Number dialled by the ``transfer_call`` tool when none is specified.
+    transfer_number: str | None = None
+    record_call: bool = True
+    #: Template variables substituted into prompts, e.g. ``{{customer_name}}``.
+    variables: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def effective_max_tokens(self) -> int:
+        """``max_tokens`` clamped by the response-length setting."""
+        ceiling, _ = RESPONSE_LENGTH_HINTS.get(self.response_length, (self.max_tokens, ""))
+        return min(self.max_tokens, ceiling)
+
+
+class RuntimeOverrides(_Base):
+    """Per-call tweaks layered over the stored agent config.
+
+    Used by the call launcher so an operator can, say, run one campaign in
+    Mandarin without cloning the agent.
+    """
+
+    system_prompt_append: str | None = None
+    first_message: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=16, le=4_096)
+    input_language: str | None = None
+    output_language: str | None = None
+    voice_id: str | None = None
+    variables: dict[str, str] = Field(default_factory=dict)
+
+    def apply(self, cfg: AgentConfig) -> AgentConfig:
+        """Return a new config with overrides applied. Never mutates ``cfg``."""
+        merged = cfg.model_copy(deep=True)
+        if self.system_prompt_append:
+            merged.system_prompt = f"{merged.system_prompt}\n\n{self.system_prompt_append}".strip()
+        if self.first_message is not None:
+            merged.first_message = self.first_message
+        if self.temperature is not None:
+            merged.temperature = self.temperature
+        if self.max_tokens is not None:
+            merged.max_tokens = self.max_tokens
+        if self.input_language:
+            merged.language.input_language = self.input_language
+        if self.output_language:
+            merged.language.output_language = self.output_language
+        if self.voice_id:
+            merged.voice.voice_id = self.voice_id
+        if self.variables:
+            merged.variables = {**merged.variables, **self.variables}
+        return merged

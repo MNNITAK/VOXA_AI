@@ -1,0 +1,423 @@
+"""Turn detection and barge-in arbitration.
+
+Two decisions live here, and they are the ones a caller actually feels:
+
+**"Has the caller finished speaking?"** Answer too early and you cut people off
+mid-sentence; too late and the agent feels sluggish. The detector fuses three
+signals - the provider's own endpoint marker (fastest and most reliable when
+present), our VAD's silence timer, and whether the transcript reads like a
+finished sentence. A trailing "so I was wondering if you could" gets a longer
+grace period than a clean "yes, that works."
+
+**"Was that an interruption or a backchannel?"** People say "mm-hm" and "right"
+while listening; stopping the agent every time is worse than not supporting
+barge-in at all. The gate requires sustained speech, and filters known
+backchannel words across the configured languages.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+
+from core.config.schemas import BargeInConfig, TurnDetectionConfig
+from core.engine.vad import VADResult
+from core.providers.base import Transcript
+
+logger = logging.getLogger(__name__)
+
+#: Sentence-final punctuation across the supported scripts (Latin, CJK, Arabic,
+#: Devanagari). A transcript ending in one of these is treated as complete.
+_TERMINAL_PUNCTUATION = frozenset(".!?。！？…۔؟।॥")
+
+#: Words that commonly *precede* more speech. Ending a turn right after one of
+#: these usually means we cut the caller off.
+_CONTINUATION_WORDS = frozenset(
+    {
+        "and", "but", "or", "so", "because", "if", "when", "that", "which",
+        "the", "a", "an", "to", "for", "with", "my", "your", "is", "was",
+        "i", "we", "it", "they", "can", "could", "would", "should",
+    }
+)
+
+
+class TurnState(str, Enum):
+    #: Nobody is speaking.
+    IDLE = "idle"
+    #: The caller is speaking.
+    USER_SPEAKING = "user_speaking"
+    #: The caller stopped; we are deciding whether the turn is over.
+    AWAITING_ENDPOINT = "awaiting_endpoint"
+    #: Turn closed, handed to the LLM.
+    COMMITTED = "committed"
+
+
+@dataclass
+class TurnDecision:
+    """Outcome of one evaluation tick."""
+
+    should_commit: bool = False
+    #: Full caller utterance for this turn.
+    text: str = ""
+    #: Why the turn closed - surfaced in the monitor for tuning.
+    reason: str = ""
+    #: Detected locale, when STT reported one.
+    language: str | None = None
+    duration_ms: float = 0.0
+
+
+@dataclass
+class TurnDetector:
+    """Decides when the caller's turn is complete."""
+
+    config: TurnDetectionConfig
+    state: TurnState = TurnState.IDLE
+
+    _final_segments: list[str] = field(default_factory=list)
+    _interim: str = ""
+    _language: str | None = None
+    _turn_started_at: float = 0.0
+    _last_speech_at: float = 0.0
+    _last_audio_at: float = field(default_factory=time.monotonic)
+    _provider_endpoint: bool = False
+    #: Live VAD verdict. Tracked separately from ``state`` because the two can
+    #: legitimately disagree - see :meth:`evaluate`.
+    _vad_speech: bool = False
+    _endpoint_pending_since: float | None = None
+    _last_commit_at: float = 0.0
+
+    #: How long to wait for VAD to agree before acting on a provider endpoint
+    #: anyway. Covers a caller whose speech sits below our energy threshold, and
+    #: the reverse case where background noise keeps VAD latched on.
+    VAD_DISAGREEMENT_GRACE_MS: float = 400.0
+
+    #: After committing a turn, how long a provider endpoint alone is not
+    #: trusted to commit another. Stops one continuous utterance being
+    #: chopped into several turns by the provider's own segmentation.
+    COMMIT_COOLDOWN_MS: float = 900.0
+
+    # -- inputs ------------------------------------------------------------
+
+    def on_vad(self, result: VADResult) -> None:
+        """Feed a VAD verdict."""
+        now = time.monotonic()
+        self._last_audio_at = now
+        self._vad_speech = result.is_speech
+
+        if result.speech_started:
+            if self.state in (TurnState.IDLE, TurnState.COMMITTED):
+                self._begin_turn(now)
+            self.state = TurnState.USER_SPEAKING
+            self._last_speech_at = now
+        elif result.is_speech:
+            self.state = TurnState.USER_SPEAKING
+            self._last_speech_at = now
+        elif result.speech_ended and self.state == TurnState.USER_SPEAKING:
+            self.state = TurnState.AWAITING_ENDPOINT
+            self._last_speech_at = now
+
+    def on_transcript(self, transcript: Transcript) -> None:
+        """Feed an STT result."""
+        if transcript.is_empty:
+            # A bare end-of-utterance marker carries no words but is still the
+            # fastest signal that the caller stopped (Deepgram's UtteranceEnd).
+            # Dropping it would leave the turn waiting on our slower timer.
+            if transcript.endpoint and self.current_text:
+                self._provider_endpoint = True
+                self._endpoint_pending_since = time.monotonic()
+            return
+
+        if transcript.language:
+            self._language = transcript.language
+
+        if self.state in (TurnState.IDLE, TurnState.COMMITTED):
+            # Text can arrive before VAD confirms onset (provider-side VAD is
+            # sometimes faster); treat it as the start of a turn.
+            self._begin_turn(time.monotonic())
+            self.state = TurnState.USER_SPEAKING
+
+        if transcript.is_final:
+            self._final_segments.append(transcript.text.strip())
+            self._interim = ""
+            if transcript.endpoint:
+                self._provider_endpoint = True
+                self._endpoint_pending_since = time.monotonic()
+        else:
+            self._interim = transcript.text.strip()
+
+    def _begin_turn(self, now: float) -> None:
+        self._final_segments.clear()
+        self._interim = ""
+        self._language = None
+        self._provider_endpoint = False
+        self._endpoint_pending_since = None
+        self._turn_started_at = now
+        self._last_speech_at = now
+
+    # -- decision ----------------------------------------------------------
+
+    def evaluate(self) -> TurnDecision:
+        """Decide whether to close the turn. Call once per audio frame.
+
+        The decision is driven by the live VAD verdict rather than the state
+        label, because the two can legitimately disagree and an earlier version
+        of this method deadlocked when they did. Two real cases:
+
+        * A quiet caller, or upstream noise suppression, leaves speech below our
+          energy threshold - STT transcribes it and reports an endpoint, but our
+          VAD never saw a speech onset. Gating on ``AWAITING_ENDPOINT`` meant the
+          turn never committed and the agent went silent for the rest of the
+          call.
+        * Constant background noise keeps VAD latched on, so ``speech_ended``
+          never fires even though the caller stopped talking.
+
+        Both are handled by trusting the provider's endpoint once VAD agrees, or
+        once a short grace period has passed without agreement.
+        """
+        if self.state in (TurnState.IDLE, TurnState.COMMITTED):
+            return TurnDecision()
+
+        now = time.monotonic()
+        text = self.current_text
+        duration_ms = (now - self._turn_started_at) * 1000
+        silence_ms = (now - self._last_speech_at) * 1000
+
+        # Hard ceiling: someone is monologuing or the line is stuck open.
+        if duration_ms >= self.config.max_turn_ms and text:
+            return self._commit(text, "max_turn_duration", duration_ms)
+
+        if not text:
+            return TurnDecision()
+
+        # The provider reported end-of-utterance. This is both faster and more
+        # accurate than our own timer, so it is the preferred signal.
+        if self._provider_endpoint:
+            if not self._vad_speech:
+                # ...but only once per burst of speech. Deepgram fragments a
+                # continuous sentence into several finals, each carrying an
+                # endpoint, and committing every one produced a storm of turns:
+                # a live call went "What's on" -> "dental" -> "dental supports"
+                # in 1.7 s, firing three LLM responses that each cancelled the
+                # previous one mid-playback. The caller heard fragments, and the
+                # answer to what they actually said arrived a turn late.
+                #
+                # Inside the cooldown the provider endpoint is not enough on its
+                # own; the caller has to actually go quiet.
+                if self._since_commit_ms(now) < self.COMMIT_COOLDOWN_MS:
+                    if silence_ms < self.config.silence_ms:
+                        return TurnDecision()
+                return self._commit(text, "provider_endpoint", duration_ms)
+            waited_ms = (
+                (now - self._endpoint_pending_since) * 1000
+                if self._endpoint_pending_since
+                else 0.0
+            )
+            if waited_ms >= self.VAD_DISAGREEMENT_GRACE_MS:
+                return self._commit(text, "provider_endpoint_vad_disagree", duration_ms)
+            return TurnDecision()
+
+        # No provider endpoint: fall back to our own silence timer. A sentence
+        # that reads finished gets the short window; one that trails off gets
+        # the long one, because the caller is probably still thinking.
+        if self._vad_speech:
+            return TurnDecision()
+
+        threshold = (
+            self.config.silence_ms
+            if looks_complete(text)
+            else self.config.incomplete_sentence_silence_ms
+        )
+        if silence_ms >= threshold:
+            reason = "silence_complete" if looks_complete(text) else "silence_incomplete"
+            return self._commit(text, reason, duration_ms)
+
+        return TurnDecision()
+
+    def _since_commit_ms(self, now: float) -> float:
+        if not self._last_commit_at:
+            return float("inf")
+        return (now - self._last_commit_at) * 1000
+
+    def _commit(self, text: str, reason: str, duration_ms: float) -> TurnDecision:
+        self.state = TurnState.COMMITTED
+        self._last_commit_at = time.monotonic()
+        decision = TurnDecision(
+            should_commit=True,
+            text=text,
+            reason=reason,
+            language=self._language,
+            duration_ms=duration_ms,
+        )
+        self._final_segments.clear()
+        self._interim = ""
+        self._provider_endpoint = False
+        return decision
+
+    # -- introspection -----------------------------------------------------
+
+    @property
+    def current_text(self) -> str:
+        """Everything heard this turn, finals plus the live interim."""
+        parts = [*self._final_segments, self._interim]
+        return " ".join(p for p in parts if p).strip()
+
+    @property
+    def has_pending_text(self) -> bool:
+        return bool(self.current_text)
+
+    def idle_ms(self) -> float:
+        """Silence since the caller last said anything - drives re-engagement."""
+        return (time.monotonic() - self._last_speech_at) * 1000
+
+    def reset(self) -> None:
+        self.state = TurnState.IDLE
+        self._final_segments.clear()
+        self._interim = ""
+        self._language = None
+        self._provider_endpoint = False
+        self._last_speech_at = time.monotonic()
+
+
+def looks_complete(text: str) -> bool:
+    """Heuristic: does this transcript read like a finished thought?
+
+    Used only to choose between a short and a long endpoint timer, so a wrong
+    answer costs a few hundred milliseconds rather than a dropped turn.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped[-1] in _TERMINAL_PUNCTUATION:
+        return True
+
+    words = stripped.lower().replace(",", " ").split()
+    if not words:
+        return False
+    # Ending on a conjunction or article almost always means more is coming.
+    if words[-1].strip(".,;:") in _CONTINUATION_WORDS:
+        return False
+    # Very short utterances ("yes", "okay", "twelve") are usually complete.
+    return len(words) <= 3
+
+
+# --------------------------------------------------------------------------- #
+#  Barge-in
+# --------------------------------------------------------------------------- #
+
+
+#: Words, for comparing a transcript against the agent's own speech.
+_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+@dataclass
+class BargeInDecision:
+    should_interrupt: bool = False
+    reason: str = ""
+
+
+class BargeInGate:
+    """Decides whether caller speech should stop the agent mid-sentence.
+
+    Only consulted while the agent is speaking. The bar is deliberately higher
+    than plain VAD: a cough, a door slam, or the caller saying "mm-hm" must not
+    truncate the agent, but a genuine "wait, actually—" must stop it within a
+    couple of hundred milliseconds.
+    """
+
+    def __init__(self, config: BargeInConfig) -> None:
+        self.config = config
+        self._backchannels = {p.lower().strip() for p in config.backchannel_phrases}
+        self._triggered = False
+
+    def evaluate(
+        self,
+        vad: VADResult,
+        transcript_text: str = "",
+        *,
+        played_ms: float = 0.0,
+        agent_text: str = "",
+    ) -> BargeInDecision:
+        """Decide whether to interrupt.
+
+        ``played_ms`` is how much of the current agent utterance the caller has
+        actually heard, and ``agent_text`` is what the agent is saying. Both
+        exist to survive a line with no echo cancellation - see
+        :attr:`BargeInConfig.echo_guard_ms`.
+        """
+        if not self.config.enabled or self._triggered:
+            return BargeInDecision()
+
+        if not vad.is_speech:
+            return BargeInDecision()
+
+        # Sustained speech is the primary gate - it filters transients that a
+        # single-frame energy check would let through.
+        if vad.speech_duration_ms < self.config.min_speech_ms:
+            return BargeInDecision()
+
+        in_echo_window = played_ms < self.config.echo_guard_ms
+
+        text = transcript_text.strip()
+        if text:
+            if self._is_backchannel(text):
+                return BargeInDecision()
+            if self.config.min_words and len(text.split()) < self.config.min_words:
+                return BargeInDecision()
+            # Echo does not just trip the VAD, it also transcribes - as the
+            # agent's own words. Treating that as an interruption makes the
+            # agent cut itself off and then answer itself.
+            if self._echoes(text, agent_text):
+                return BargeInDecision()
+            self._triggered = True
+            return BargeInDecision(should_interrupt=True, reason="speech_with_transcript")
+
+        # No transcript. On a line without echo cancellation this is almost
+        # always the agent hearing itself, so by default we wait for words.
+        if self.config.require_transcript or in_echo_window:
+            return BargeInDecision()
+
+        if vad.snr >= 2.5:
+            self._triggered = True
+            return BargeInDecision(should_interrupt=True, reason="sustained_speech")
+
+        return BargeInDecision()
+
+    @staticmethod
+    def _echoes(heard: str, agent_text: str, *, overlap: float = 0.6) -> bool:
+        """True when the transcript looks like the agent's own audio coming back.
+
+        Compares word sets rather than substrings: echo is degraded by the
+        codec, so STT returns an approximation of what the agent said, not a
+        clean copy. A caller genuinely interrupting says something different -
+        and if they happen to repeat the agent's words back, the worst outcome
+        is one missed interruption rather than a call where the agent talks
+        over itself.
+        """
+        if not agent_text:
+            return False
+        heard_words = {w for w in _WORD.findall(heard.lower()) if len(w) > 2}
+        if not heard_words:
+            return False
+        agent_words = {w for w in _WORD.findall(agent_text.lower()) if len(w) > 2}
+        if not agent_words:
+            return False
+        return len(heard_words & agent_words) / len(heard_words) >= overlap
+
+    def _is_backchannel(self, text: str) -> bool:
+        cleaned = text.lower().strip(" .,!?。！？").strip()
+        if cleaned in self._backchannels:
+            return True
+        # "yeah yeah", "ok ok" - repeated acknowledgement is still listening.
+        words = cleaned.split()
+        return bool(words) and len(words) <= 2 and all(w in self._backchannels for w in words)
+
+    def arm(self) -> None:
+        """Re-arm for a new agent utterance."""
+        self._triggered = False
+
+    def disarm(self) -> None:
+        """Suppress interruption (e.g. while playing a legally-required notice)."""
+        self._triggered = True

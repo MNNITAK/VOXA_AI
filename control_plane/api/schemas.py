@@ -1,0 +1,269 @@
+"""Request and response models for the REST API.
+
+Agent configuration is *not* redefined here - the endpoints take and return
+:class:`core.config.schemas.AgentConfig` directly, so the dashboard form, the
+database row and the engine all validate against one definition.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from core.config.schemas import AgentConfig, ProviderChain
+
+
+class AgentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    config: AgentConfig
+
+
+class AgentUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    config: AgentConfig | None = None
+    is_active: bool | None = None
+
+
+class AgentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    description: str
+    config: dict[str, Any]
+    is_active: bool
+    version: int
+    created_at: datetime
+    updated_at: datetime
+    #: False when some modality has no configured credential at all, so the
+    #: agent would connect a call and then sit in silence.
+    ready: bool = True
+    missing_credentials: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class CredentialIn(BaseModel):
+    provider: str = Field(min_length=1, max_length=64)
+    #: Write-only. Never returned by any endpoint.
+    secret: str = Field(min_length=1)
+    label: str = ""
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class CredentialOut(BaseModel):
+    provider: str
+    name: str
+    modalities: list[str]
+    configured: bool
+    hint: str | None = None
+    label: str | None = None
+    verified: bool | None = None
+    verified_at: str | None = None
+    error: str | None = None
+    env_fallback_keys: list[str] = Field(default_factory=list)
+    docs_url: str = ""
+
+
+class PhoneNumberIn(BaseModel):
+    e164: str = Field(min_length=4, max_length=32)
+    label: str = ""
+    #: Which agent answers. Null means inbound calls are rejected.
+    agent_id: str | None = None
+    inbound_enabled: bool = True
+    outbound_caller_id: bool = False
+    provider: str = ""
+    sip_trunk_id: str | None = None
+    monthly_cost_usd: float = 0.0
+
+
+class PhoneNumberUpdate(BaseModel):
+    label: str | None = None
+    agent_id: str | None = None
+    inbound_enabled: bool | None = None
+    outbound_caller_id: bool | None = None
+    is_active: bool | None = None
+
+
+class PhoneNumberOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    e164: str
+    label: str
+    agent_id: str | None
+    inbound_enabled: bool
+    outbound_caller_id: bool
+    provider: str
+    sip_trunk_id: str | None
+    monthly_cost_usd: float
+    is_active: bool
+    created_at: datetime
+
+
+class InboundResolveRequest(BaseModel):
+    """Sent by the worker the moment an inbound call lands."""
+
+    #: The number the caller dialled - what we route on.
+    dialled: str
+    #: Caller ID. Frequently absent or malformed, so never required.
+    caller: str | None = None
+    room_name: str
+    sip_call_id: str | None = None
+
+
+class ContactOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    phone_number: str
+    name: str | None
+    email: str | None
+    company: str | None
+    tags: list[str]
+    fields: dict[str, Any]
+    stage: str
+    source: str
+    notes: str
+    do_not_call: bool
+    first_seen_at: datetime
+    last_contacted_at: datetime | None
+    next_action_at: datetime | None
+    next_action: str
+    call_count: int
+    last_call_id: str | None
+
+
+class ContactUpdate(BaseModel):
+    name: str | None = None
+    email: str | None = None
+    company: str | None = None
+    tags: list[str] | None = None
+    stage: str | None = None
+    notes: str | None = None
+    do_not_call: bool | None = None
+    next_action: str | None = None
+    next_action_at: datetime | None = None
+    #: Merged into the contact's captured fields rather than replacing them.
+    fields: dict[str, Any] | None = None
+
+
+class ContactDetail(ContactOut):
+    """A contact plus its call history - the CRM timeline."""
+
+    calls: list[dict[str, Any]] = Field(default_factory=list)
+    #: The capture schema of the agents that have called them, so the UI can
+    #: label and order fields instead of dumping raw JSON keys.
+    field_schema: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CallCreate(BaseModel):
+    agent_id: str
+    phone_number: str
+    variables: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    #: Per-call overrides layered on the stored agent config.
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    scheduled_at: datetime | None = None
+
+
+class BatchCallCreate(BaseModel):
+    agent_id: str
+    contacts: list[dict[str, Any]] = Field(min_length=1, max_length=5_000)
+    concurrency: int = Field(default=3, ge=1, le=50)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class CallOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    agent_id: str | None
+    campaign_id: str | None
+    direction: str
+    status: str
+    phone_number: str | None
+    room_name: str | None
+    scheduled_at: datetime | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    duration_s: float
+    summary: str | None
+    outcome: str
+    sentiment: str
+    cost_total: float
+    avg_latency_ms: float
+    turns: int
+    interruptions: int
+    language: str | None
+    attempt: int
+    error: str | None
+    created_at: datetime
+
+
+class CallDetail(CallOut):
+    transcript: list[dict[str, Any]]
+    events: list[dict[str, Any]]
+    metrics: dict[str, Any]
+    cost_breakdown: dict[str, Any]
+    providers_used: dict[str, Any]
+    extracted: dict[str, Any]
+    variables: dict[str, Any]
+    recording_path: str | None
+
+
+class CampaignCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    agent_id: str
+    contacts: list[dict[str, Any]] = Field(default_factory=list)
+    concurrency: int = Field(default=3, ge=1, le=50)
+    max_attempts: int = Field(default=2, ge=1, le=10)
+    retry_delay_minutes: int = Field(default=30, ge=1, le=1_440)
+    calling_window: str | None = None
+    scheduled_at: datetime | None = None
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class CampaignOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    agent_id: str
+    status: str
+    concurrency: int
+    max_attempts: int
+    retry_delay_minutes: int
+    calling_window: str | None
+    scheduled_at: datetime | None
+    total_contacts: int
+    completed_contacts: int
+    created_at: datetime
+
+
+class ProviderProfileIn(BaseModel):
+    name: str
+    modality: str
+    chain: ProviderChain
+    description: str = ""
+    is_default: bool = False
+
+
+class ChainTestRequest(BaseModel):
+    """Ad-hoc failover-chain test from the Providers page."""
+
+    modality: str
+    chain: ProviderChain
+    #: Text to synthesise / prompt to send. Ignored for STT.
+    sample: str = "This is a test of the voice platform."
+    language: str = "en-US"
+
+
+class Paginated(BaseModel):
+    items: list[Any]
+    total: int
+    limit: int
+    offset: int

@@ -1,0 +1,290 @@
+"""LiveKit media transport.
+
+Bridges LiveKit's WebRTC/SIP audio to the engine and back. This is the only
+file in the project that knows LiveKit exists - the engine sees plain PCM in and
+plain PCM out, so replacing the media layer means rewriting this file and
+nothing else.
+
+The subtle part is **output pacing**. It is tempting to hand LiveKit every byte
+of synthesised audio as soon as TTS produces it and let its own jitter buffer
+play it at real time. That works right up until someone interrupts: the engine
+stops generating and clears its buffer, but several seconds of speech are
+already queued *inside* LiveKit and keep playing over the caller. So the pump
+below deliberately keeps LiveKit's queue shallow (:data:`TARGET_QUEUE_MS`) and
+flushes it explicitly on barge-in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import Any
+
+from livekit import api, rtc
+
+from core.engine.audio import FrameSlicer, convert
+from core.engine.events import EventType
+from core.engine.session import VoiceSession
+from core.providers.base import AudioFormat
+
+logger = logging.getLogger(__name__)
+
+#: Engine input rate. LiveKit resamples for us on the way in.
+INPUT_RATE = 16_000
+#: Rate we publish at. Matches the default TTS output, avoiding a resample.
+OUTPUT_RATE = 24_000
+#: Frame duration we hand to LiveKit.
+FRAME_MS = 10.0
+
+#: How much audio we allow to sit inside LiveKit's queue.
+#:
+#: This is a jitter buffer, and it was originally too shallow. At 120 ms a
+#: provider that delivers audio in bursts - or a moment of GC or scheduler
+#: delay - could drain it before the next chunk arrived, which the caller hears
+#: as a stutter mid-sentence.
+#:
+#: Going deeper costs nothing on barge-in: `_flush_output` calls
+#: `clear_queue()`, so whatever is buffered is discarded instantly rather than
+#: played out. The only real cost is that `played_ms` counts bytes handed to
+#: LiveKit rather than bytes actually heard, so the interruption point is
+#: estimated slightly late - a fair trade against audible stutter.
+TARGET_QUEUE_MS = 320.0
+
+
+class LiveKitTransport:
+    """Pumps audio between a LiveKit room and a :class:`VoiceSession`."""
+
+    def __init__(
+        self,
+        room: rtc.Room,
+        session: VoiceSession,
+        *,
+        lkapi: api.LiveKitAPI | None = None,
+        participant_identity: str | None = None,
+    ) -> None:
+        self.room = room
+        self.session = session
+        self._api = lkapi
+        self.participant_identity = participant_identity
+
+        self.output_format = AudioFormat(sample_rate=OUTPUT_RATE, encoding="pcm_s16le")
+        self._frame_bytes = int(self.output_format.bytes_per_second * FRAME_MS / 1000)
+        self._slicer = FrameSlicer(self._frame_bytes)
+
+        self._source: rtc.AudioSource | None = None
+        self._track: rtc.LocalAudioTrack | None = None
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._closed = False
+        self._caller_left = asyncio.Event()
+
+    # ------------------------------------------------------------------ #
+    #  Setup
+    # ------------------------------------------------------------------ #
+
+    async def start(self) -> None:
+        """Publish the agent's audio track and start pumping both directions."""
+        self._source = rtc.AudioSource(OUTPUT_RATE, 1)
+        self._track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._source)
+
+        await self.room.local_participant.publish_track(
+            self._track,
+            rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE),
+        )
+        logger.info("call %s: published agent audio track", self.session.call_id)
+
+        # Flushing LiveKit's own queue is what makes barge-in feel instant.
+        self.session.events.subscribe(
+            EventType.USER_INTERRUPTED_AGENT, lambda _: self._flush_output()
+        )
+        self.session.events.subscribe(
+            EventType.AGENT_SPEECH_TRUNCATED, lambda _: self._flush_output()
+        )
+
+        self.room.on("track_subscribed", self._on_track_subscribed)
+        self.room.on("participant_disconnected", self._on_participant_disconnected)
+
+        # A caller may already be in the room before we subscribed.
+        for participant in self.room.remote_participants.values():
+            for publication in participant.track_publications.values():
+                if publication.track and publication.kind == rtc.TrackKind.KIND_AUDIO:
+                    self._start_input(publication.track, participant)
+
+        self._tasks.append(asyncio.create_task(self._output_pump(), name="lk-output"))
+
+    # ------------------------------------------------------------------ #
+    #  Input: caller → engine
+    # ------------------------------------------------------------------ #
+
+    def _on_track_subscribed(
+        self,
+        track: rtc.Track,
+        publication: rtc.RemoteTrackPublication,
+        participant: rtc.RemoteParticipant,
+    ) -> None:
+        if track.kind == rtc.TrackKind.KIND_AUDIO:
+            self._start_input(track, participant)
+
+    def _start_input(self, track: rtc.Track, participant: rtc.RemoteParticipant) -> None:
+        if self.participant_identity is None:
+            self.participant_identity = participant.identity
+        logger.info(
+            "call %s: receiving audio from %s", self.session.call_id, participant.identity
+        )
+        self._tasks.append(
+            asyncio.create_task(self._input_pump(track), name="lk-input")
+        )
+
+    async def _input_pump(self, track: rtc.Track) -> None:
+        """Feed caller audio into the engine.
+
+        LiveKit resamples to ``INPUT_RATE`` for us, so no conversion is needed
+        on this side.
+        """
+        stream = rtc.AudioStream(track, sample_rate=INPUT_RATE, num_channels=1)
+        try:
+            async for event in stream:
+                if self._closed:
+                    break
+                frame = event.frame
+                await self.session.push_audio(
+                    bytes(frame.data), sample_rate=frame.sample_rate
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("call %s: input pump failed", self.session.call_id)
+        finally:
+            with contextlib.suppress(Exception):
+                await stream.aclose()
+
+    # ------------------------------------------------------------------ #
+    #  Output: engine → caller
+    # ------------------------------------------------------------------ #
+
+    async def _output_pump(self) -> None:
+        """Feed synthesised audio to LiveKit, keeping its queue shallow."""
+        source = self._source
+        assert source is not None
+        idle_sleep = FRAME_MS / 1000
+
+        try:
+            while not self._closed:
+                # Back off while LiveKit still has plenty buffered - this cap is
+                # what bounds barge-in latency.
+                if source.queued_duration * 1000 >= TARGET_QUEUE_MS:
+                    await asyncio.sleep(idle_sleep)
+                    continue
+
+                chunk = self.session.read_audio_nowait(self._frame_bytes)
+                if not chunk:
+                    await asyncio.sleep(idle_sleep)
+                    continue
+
+                for frame_bytes in self._slicer.push(chunk):
+                    await source.capture_frame(self._to_frame(frame_bytes))
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("call %s: output pump failed", self.session.call_id)
+
+    def _to_frame(self, data: bytes) -> rtc.AudioFrame:
+        return rtc.AudioFrame(
+            data=data,
+            sample_rate=OUTPUT_RATE,
+            num_channels=1,
+            samples_per_channel=len(data) // 2,
+        )
+
+    def _flush_output(self) -> None:
+        """Drop audio already inside LiveKit so the agent stops immediately."""
+        self._slicer.reset()
+        if self._source is not None:
+            with contextlib.suppress(Exception):
+                self._source.clear_queue()
+
+    # ------------------------------------------------------------------ #
+    #  Call control (satisfies core.engine.tools.CallControl)
+    # ------------------------------------------------------------------ #
+
+    async def transfer(self, destination: str) -> bool:
+        """Hand the caller to a human via SIP REFER."""
+        if self._api is None:
+            logger.error("call %s: transfer requested with no API client", self.session.call_id)
+            return False
+        if not self.participant_identity:
+            logger.error("call %s: no SIP participant to transfer", self.session.call_id)
+            return False
+
+        target = _sip_uri(destination)
+        try:
+            await self._api.sip.transfer_sip_participant(
+                api.TransferSIPParticipantRequest(
+                    room_name=self.room.name,
+                    participant_identity=self.participant_identity,
+                    transfer_to=target,
+                    # Dialtone would play over the agent's "connecting you now".
+                    play_dialtone=False,
+                )
+            )
+            logger.info("call %s: transferred to %s", self.session.call_id, target)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("call %s: transfer to %s failed: %s", self.session.call_id, target, exc)
+            return False
+
+    async def hangup(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.room.disconnect()
+
+    # ------------------------------------------------------------------ #
+    #  Lifecycle
+    # ------------------------------------------------------------------ #
+
+    def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
+        if participant.identity == self.participant_identity:
+            logger.info("call %s: caller hung up", self.session.call_id)
+            self._caller_left.set()
+
+    async def wait_for_caller_hangup(self) -> None:
+        await self._caller_left.wait()
+
+    @property
+    def caller_gone(self) -> bool:
+        return self._caller_left.is_set()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+
+        for task in self._tasks:
+            if not task.done():
+                task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+        if self._source is not None:
+            with contextlib.suppress(Exception):
+                await self._source.aclose()
+        self._source = None
+        self._track = None
+
+
+def _sip_uri(destination: str) -> str:
+    """Normalise a transfer target into something the trunk accepts.
+
+    Operators type bare numbers; SIP needs a URI. A number with no domain
+    becomes a ``tel:`` URI, which every trunk we have tested routes correctly.
+    """
+    from core.config.settings import get_settings
+
+    target = destination.strip()
+    if target.startswith(("sip:", "sips:", "tel:")):
+        return target
+    if "@" in target:
+        return f"sip:{target}"
+
+    domain = get_settings().sip_domain
+    return f"sip:{target}@{domain}" if domain else f"tel:{target}"

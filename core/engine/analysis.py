@@ -1,0 +1,246 @@
+"""Post-call analysis: summary, outcome, sentiment, extracted fields.
+
+Runs once after the caller hangs up, so latency does not matter and a cheap
+model is fine. Everything here is best-effort: a failed analysis produces a
+call record with an empty summary, never a lost call record.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import date, datetime
+from typing import Any
+
+from core.config.enums import CallOutcome, CaptureType, Sentiment
+from core.config.schemas import AgentConfig, CaptureField
+from core.providers.base import Message
+from core.providers.chain import ProviderChainRuntime
+
+logger = logging.getLogger(__name__)
+
+_JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
+
+_PROMPT = """\
+You are analysing a completed phone call between an AI agent and a caller.
+
+The agent's objective was: {goal}
+
+Transcript:
+{transcript}
+
+Return ONLY a JSON object with these keys:
+  "summary": two or three sentences describing what happened and what was agreed.
+  "outcome": one of {outcomes}
+  "sentiment": one of {sentiments} — the caller's overall sentiment, not the agent's.
+  "extracted": {extracted_spec}
+  "follow_up": a short next action, or an empty string if none is needed.
+
+Report only what the transcript supports. Do not infer or invent details.
+If the caller did not give a value, omit that key rather than guessing."""
+
+#: Used when the agent declares no capture schema. Unconstrained, and therefore
+#: only good for display - the CRM cannot type or query what it gets back.
+_FREEFORM_SPEC = (
+    "an object of concrete facts the caller gave (name, email, address, dates,\n"
+    "      times, order numbers, quantities...). Use an empty object if none."
+)
+
+_TYPE_HINTS: dict[str, str] = {
+    CaptureType.STRING: "a short string",
+    CaptureType.NUMBER: "a number, digits only",
+    CaptureType.BOOLEAN: "true or false",
+    CaptureType.DATE: "a date as YYYY-MM-DD",
+    CaptureType.TIME: "a 24-hour time as HH:MM",
+    CaptureType.DATETIME: "an ISO-8601 timestamp",
+    CaptureType.EMAIL: "an email address",
+    CaptureType.PHONE: "a phone number in E.164 format",
+}
+
+
+def _extraction_spec(fields: list[CaptureField]) -> str:
+    """Describe the requested keys precisely enough to get them back typed."""
+    if not fields:
+        return _FREEFORM_SPEC
+
+    lines = ["an object with exactly these keys, omitting any the caller did not give:"]
+    for field in fields:
+        if field.type == CaptureType.ENUM:
+            hint = "one of " + ", ".join(f'"{o}"' for o in field.options)
+        else:
+            hint = _TYPE_HINTS.get(field.type, "a short string")
+        detail = f" — {field.description}" if field.description else ""
+        lines.append(f'      "{field.name}": {hint}{detail}')
+    return "\n".join(lines)
+
+
+async def analyse_call(
+    llm_chain: ProviderChainRuntime[Any],
+    config: AgentConfig,
+    transcript: str,
+    *,
+    max_tokens: int = 500,
+) -> dict[str, Any]:
+    """Summarise and classify a finished call."""
+    if not transcript.strip():
+        return _empty("no conversation took place")
+
+    fields = list(config.capture_fields)
+    prompt = _PROMPT.format(
+        goal=config.goal or "General conversation.",
+        transcript=transcript[:12_000],  # long calls: the tail matters most
+        outcomes=", ".join(f'"{o.value}"' for o in CallOutcome),
+        sentiments=", ".join(f'"{s.value}"' for s in Sentiment),
+        extracted_spec=_extraction_spec(fields),
+    )
+
+    # A schema needs room to come back. Two calls with the same agent returning
+    # different subsets because one hit the token ceiling is exactly the kind
+    # of silent inconsistency this feature exists to remove.
+    budget = max(max_tokens, 300 + 60 * len(fields))
+
+    try:
+        result = await llm_chain.execute(
+            lambda provider, link: provider.generate(
+                [
+                    Message(role="system", content="You output only valid JSON."),
+                    Message(role="user", content=prompt),
+                ],
+                temperature=0.0,
+                max_tokens=budget,
+            ),
+            budget_ms=30_000,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("post-call analysis failed: %s", exc)
+        return _empty(f"analysis unavailable: {exc}")
+
+    return _parse(result.value.text, fields)
+
+
+def _parse(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
+    """Extract the JSON object, tolerating markdown fences and preamble."""
+    match = _JSON_BLOCK.search(raw or "")
+    if not match:
+        logger.warning("analysis returned no JSON object")
+        return _empty("could not parse analysis output")
+
+    try:
+        parsed = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        logger.warning("analysis returned malformed JSON")
+        return _empty("could not parse analysis output")
+
+    raw_extracted = parsed.get("extracted")
+    raw_extracted = raw_extracted if isinstance(raw_extracted, dict) else {}
+
+    return {
+        "summary": str(parsed.get("summary", "")).strip(),
+        "outcome": _coerce(parsed.get("outcome"), CallOutcome, CallOutcome.UNKNOWN),
+        "sentiment": _coerce(parsed.get("sentiment"), Sentiment, Sentiment.NEUTRAL),
+        "extracted": coerce_captures(raw_extracted, fields or []),
+        "follow_up": str(parsed.get("follow_up", "")).strip(),
+    }
+
+
+def coerce_captures(raw: dict[str, Any], fields: list[CaptureField]) -> dict[str, Any]:
+    """Type and filter extracted values against the agent's capture schema.
+
+    With no schema this is a pass-through, preserving the old behaviour for
+    agents that have not declared one. With a schema, unknown keys are dropped
+    and values that cannot be coerced are discarded rather than stored wrong -
+    a blank field in the CRM is recoverable, a plausible-looking wrong one is
+    not.
+    """
+    if not fields:
+        return raw
+
+    by_name = {f.name: f for f in fields}
+    out: dict[str, Any] = {}
+
+    for key, value in raw.items():
+        field = by_name.get(key)
+        if field is None:
+            logger.debug("dropping unrequested capture key %r", key)
+            continue
+        coerced = _coerce_value(value, field)
+        if coerced is not None:
+            out[key] = coerced
+
+    missing = [f.name for f in fields if f.required and f.name not in out]
+    if missing:
+        logger.info("call did not capture required fields: %s", ", ".join(missing))
+    return out
+
+
+def _coerce_value(value: Any, field: CaptureField) -> Any | None:
+    """Convert one extracted value to its declared type, or None if it will not."""
+    if value in (None, "", [], {}):
+        return None
+
+    try:
+        match field.type:
+            case CaptureType.NUMBER:
+                if isinstance(value, bool):
+                    return None
+                if isinstance(value, (int, float)):
+                    return value
+                digits = re.sub(r"[^\d.\-]", "", str(value))
+                return float(digits) if "." in digits else int(digits)
+
+            case CaptureType.BOOLEAN:
+                if isinstance(value, bool):
+                    return value
+                return str(value).strip().lower() in {"true", "yes", "y", "1"}
+
+            case CaptureType.DATE:
+                return date.fromisoformat(str(value).strip()[:10]).isoformat()
+
+            case CaptureType.DATETIME:
+                return datetime.fromisoformat(str(value).strip()).isoformat()
+
+            case CaptureType.TIME:
+                text = str(value).strip()
+                if not re.fullmatch(r"[0-2]?\d:[0-5]\d", text):
+                    return None
+                hour, minute = text.split(":")
+                return f"{int(hour):02d}:{minute}"
+
+            case CaptureType.EMAIL:
+                text = str(value).strip()
+                return text if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text) else None
+
+            case CaptureType.ENUM:
+                text = str(value).strip()
+                lowered = {o.lower(): o for o in field.options}
+                return lowered.get(text.lower())
+
+            case _:
+                return str(value).strip()[:500]
+    except (ValueError, TypeError):
+        logger.debug("could not coerce %r to %s for field %s", value, field.type, field.name)
+        return None
+
+
+def _coerce(value: Any, enum_cls: type, default: Any) -> str:
+    """Map a model's free-text label onto our enum, falling back safely."""
+    if not value:
+        return str(default)
+    candidate = str(value).strip().lower().replace(" ", "_").replace("-", "_")
+    for member in enum_cls:
+        if member.value == candidate:
+            return member.value
+    logger.debug("unrecognised %s value %r", enum_cls.__name__, value)
+    return str(default)
+
+
+def _empty(reason: str) -> dict[str, Any]:
+    return {
+        "summary": "",
+        "outcome": str(CallOutcome.UNKNOWN),
+        "sentiment": str(Sentiment.NEUTRAL),
+        "extracted": {},
+        "follow_up": "",
+        "note": reason,
+    }

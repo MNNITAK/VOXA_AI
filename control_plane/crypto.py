@@ -1,0 +1,115 @@
+"""Encryption for the credential vault.
+
+Provider API keys are the most sensitive data this platform holds - a leaked
+ElevenLabs or OpenAI key is a direct financial loss. They are encrypted at rest
+with Fernet (AES-128-CBC + HMAC-SHA256), keyed by ``MASTER_KEY``.
+
+Design notes worth knowing before changing anything here:
+
+* **Plaintext never leaves this module upward.** The REST API returns only a
+  masked hint. There is deliberately no "reveal credential" endpoint - if an
+  operator loses a key they rotate it at the provider, which is the correct
+  security posture anyway.
+* **The master key is not derived from anything guessable.** If ``MASTER_KEY``
+  is unset the process generates an ephemeral one and logs loudly: the platform
+  still runs for a local demo, but every stored credential becomes unreadable on
+  restart. That is a deliberately obvious failure rather than a silent one.
+"""
+
+from __future__ import annotations
+
+import base64
+import functools
+import hashlib
+import logging
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from core.config.settings import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+class VaultError(Exception):
+    """Encryption or decryption failed."""
+
+
+@functools.lru_cache(maxsize=1)
+def _fernet() -> Fernet:
+    settings = get_settings()
+    raw = settings.master_key
+
+    if not raw:
+        logger.error(
+            "MASTER_KEY is not set. Generating an EPHEMERAL key: every credential "
+            "stored during this process will be unreadable after a restart. "
+            "Run 'python -m scripts.generate_key' and set MASTER_KEY before "
+            "storing anything you care about."
+        )
+        return Fernet(Fernet.generate_key())
+
+    return Fernet(_normalise_key(raw))
+
+
+def _normalise_key(raw: str) -> bytes:
+    """Accept either a real Fernet key or an arbitrary passphrase.
+
+    Operators paste all sorts of things into ``MASTER_KEY``. A proper 32-byte
+    urlsafe-base64 key is used directly; anything else is stretched with SHA-256
+    so a short passphrase still yields a valid key rather than a crash on boot.
+    """
+    candidate = raw.strip().encode()
+    try:
+        if len(base64.urlsafe_b64decode(candidate)) == 32:
+            return candidate
+    except Exception:  # noqa: BLE001 - not a base64 key, fall through
+        pass
+
+    logger.warning(
+        "MASTER_KEY is not a valid Fernet key; deriving one from it. "
+        "For production use a generated key: python -m scripts.generate_key"
+    )
+    return base64.urlsafe_b64encode(hashlib.sha256(candidate).digest())
+
+
+def encrypt(plaintext: str) -> str:
+    """Encrypt a secret for storage."""
+    if not plaintext:
+        raise VaultError("cannot encrypt an empty secret")
+    return _fernet().encrypt(plaintext.encode()).decode()
+
+
+def decrypt(ciphertext: str) -> str:
+    """Decrypt a stored secret."""
+    try:
+        return _fernet().decrypt(ciphertext.encode()).decode()
+    except InvalidToken as exc:
+        raise VaultError(
+            "could not decrypt credential - MASTER_KEY does not match the one "
+            "used to store it. Re-enter the credential, or restore the original key."
+        ) from exc
+
+
+def mask(secret: str) -> str:
+    """Build the display hint shown in the dashboard.
+
+    Keeps the provider's recognisable prefix (``sk-``, ``xi-``) and the last
+    four characters, which is enough for an operator to tell two keys apart
+    without exposing anything useful to an attacker.
+    """
+    if not secret:
+        return ""
+    if len(secret) <= 8:
+        return "•" * len(secret)
+
+    prefix = ""
+    for marker in ("sk-", "xi-", "sk_", "pk_"):
+        if secret.startswith(marker):
+            prefix = marker
+            break
+    return f"{prefix}{'•' * 6}{secret[-4:]}"
+
+
+def generate_master_key() -> str:
+    """Generate a fresh Fernet key for ``MASTER_KEY``."""
+    return Fernet.generate_key().decode()

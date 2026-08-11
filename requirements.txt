@@ -1,0 +1,43 @@
+# ---------------------------------------------------------------------------
+#  Voice OS — Python dependencies
+#
+#  Grouped by which process needs them. `core` is deliberately free of any
+#  media-transport dependency: the engine and the control plane run without
+#  LiveKit installed, which keeps them testable and portable.
+# ---------------------------------------------------------------------------
+
+# --- shared: config contract, HTTP, crypto ---------------------------------
+pydantic>=2.9,<3
+pydantic-settings>=2.6
+aiohttp>=3.10
+cryptography>=43.0
+python-dotenv>=1.0
+certifi>=2024.8
+
+# --- audio processing ------------------------------------------------------
+# `audioop` was removed from the stdlib in Python 3.13, so resampling is our
+# own. NumPy is the fast path; core/engine/audio.py falls back to pure Python
+# if it is unavailable.
+numpy>=1.26
+
+# --- control plane ---------------------------------------------------------
+fastapi>=0.115
+uvicorn[standard]>=0.32
+sqlalchemy[asyncio]>=2.0
+aiosqlite>=0.20
+python-multipart>=0.0.12          # CSV upload
+
+# --- providers -------------------------------------------------------------
+# Only Anthropic ships an SDK we use directly; every other provider is a thin
+# HTTP adapter over core/providers/http.py.
+anthropic>=0.40
+
+# --- media transport (worker only) -----------------------------------------
+livekit>=0.17
+livekit-api>=0.8
+livekit-agents>=0.12
+
+# --- development -----------------------------------------------------------
+pytest>=8.3
+pytest-asyncio>=0.24
+httpx>=0.27

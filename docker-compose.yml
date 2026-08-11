@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+#  Voice OS — full stack.
+#
+#    docker compose up --build
+#
+#  Configure .env first (see .env.example). The worker needs LiveKit
+#  credentials; the control plane and dashboard run without them.
+# ---------------------------------------------------------------------------
+
+services:
+  control-plane:
+    build: .
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      # Inside the compose network the database lives on the shared volume.
+      DATABASE_URL: sqlite+aiosqlite:////app/data/voiceos.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - voiceos-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    build: .
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////app/data/voiceos.db
+      CONTROL_PLANE_URL: http://control-plane:8000
+    volumes:
+      - voiceos-data:/app/data
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    command: ["python", "-m", "worker.agent", "start"]
+
+  dashboard:
+    build: ./dashboard
+    restart: unless-stopped
+    environment:
+      CONTROL_PLANE_URL: http://control-plane:8000
+      CONTROL_PLANE_API_KEY: ${API_KEY:-}
+    ports:
+      - "3000:3000"
+    depends_on:
+      control-plane:
+        condition: service_healthy
+
+volumes:
+  voiceos-data:
