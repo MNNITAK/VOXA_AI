@@ -51,11 +51,48 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     #: Shared secret for dashboard → API calls. Generated on first run if unset.
     api_key: str | None = None
+    #: Shared secret for worker → control-plane calls. Separate from
+    #: :attr:`api_key` so the worker's credential is not also a tenant's: the
+    #: worker reports call progress for every workspace and must never be
+    #: presentable as a customer. Falls back to ``api_key`` while unset, which is
+    #: what the worker sends today.
+    service_token: str | None = None
 
     # -- crypto ------------------------------------------------------------
     #: Fernet key encrypting the credential vault. MUST be set and backed up in
     #: production - losing it means losing every stored provider credential.
     master_key: str | None = None
+
+    # -- identity ----------------------------------------------------------
+    #: Which identity backend verifies dashboard sign-ins.
+    #:
+    #: ``none``  - no user identity; the workspace API key is the only principal.
+    #:             This is the self-hosted default and what every existing
+    #:             install keeps doing.
+    #: ``stub``  - development only. Accepts unsigned tokens so the tenancy work
+    #:             is testable before an identity provider exists. Refuses to
+    #:             load when ENVIRONMENT is production.
+    #: ``clerk`` - verifies Clerk-issued JWTs against the published JWKS.
+    auth_provider: str = "none"
+    #: Token issuer, e.g. ``https://your-app.clerk.accounts.dev``. JWKS is
+    #: discovered from it when ``auth_jwks_url`` is not given explicitly.
+    auth_issuer: str | None = None
+    auth_jwks_url: str | None = None
+    #: Expected ``aud`` claim. Left unset, the audience check is skipped - which
+    #: is correct for Clerk session tokens, as they do not carry one by default.
+    auth_audience: str | None = None
+    #: Give a first-time sign-in its own empty workspace instead of refusing it.
+    #:
+    #: Off by default because a self-hosted install has a fixed set of
+    #: workspaces an operator creates deliberately, and silently minting more on
+    #: every unrecognised token would be surprising there. A public signup funnel
+    #: needs the opposite, so it opts in.
+    #:
+    #: This does not weaken tenant isolation: the workspace created is new and
+    #: empty, never an existing one. The rule it must never break - that a
+    #: caller is never handed a workspace holding someone else's data - is
+    #: untouched.
+    auto_provision_workspace: bool = False
 
     # -- media transport (LiveKit) ----------------------------------------
     livekit_url: str | None = None
@@ -107,6 +144,10 @@ class Settings(BaseSettings):
         "sip_domain",
         "outbound_caller_id",
         "default_transfer_number",
+        "auth_issuer",
+        "auth_jwks_url",
+        "auth_audience",
+        "service_token",
         mode="before",
     )
     @classmethod
@@ -130,6 +171,27 @@ class Settings(BaseSettings):
     @property
     def livekit_configured(self) -> bool:
         return bool(self.livekit_url and self.livekit_api_key and self.livekit_api_secret)
+
+    @property
+    def auth_mode(self) -> str:
+        """Normalised :attr:`auth_provider`, with the unsafe combination refused.
+
+        A stub that accepts unsigned tokens is a total authentication bypass, so
+        it degrades to ``none`` in production rather than being trusted. Failing
+        closed here means a bad deploy loses dashboard sign-in - loud and
+        obvious - instead of silently accepting forged identities.
+        """
+        mode = (self.auth_provider or "none").strip().lower()
+        if mode not in {"none", "stub", "clerk"}:
+            logger.error("unknown AUTH_PROVIDER %r - falling back to 'none'", mode)
+            return "none"
+        if mode == "stub" and self.is_production:
+            logger.error(
+                "AUTH_PROVIDER=stub is refused in production (it accepts unsigned "
+                "tokens). Falling back to 'none'."
+            )
+            return "none"
+        return mode
 
     def validate_for_runtime(self) -> list[str]:
         """Return human-readable problems that would break a live call.

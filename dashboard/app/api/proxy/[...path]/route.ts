@@ -6,6 +6,7 @@
  * requirements and can be deployed on a different host from the API.
  */
 
+import { auth } from "@clerk/nextjs/server";
 import { NextRequest, NextResponse } from "next/server";
 
 const API_URL = (process.env.CONTROL_PLANE_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -29,6 +30,24 @@ async function forward(request: NextRequest, path: string[]): Promise<NextRespon
     if (!STRIPPED.has(key.toLowerCase())) headers.set(key, value);
   });
   if (API_KEY) headers.set("X-API-Key", API_KEY);
+
+  // Attach the signed-in customer's identity.
+  //
+  // This is what makes tenancy real. The control plane resolves scope in order
+  // of specificity — identity first, then a workspace key, then the global
+  // operator key — so without this header every request arrives as the
+  // operator and lands in the default workspace, no matter who is signed in.
+  //
+  // Minted server-side and never exposed to the bundle, same as the API key
+  // above. A signed-out visitor simply has no token, which is not an error:
+  // the public funnel pages are meant to work before anyone signs in.
+  try {
+    const { getToken } = await auth();
+    const jwt = await getToken();
+    if (jwt) headers.set("Authorization", `Bearer ${jwt}`);
+  } catch {
+    // Clerk not configured, or no session. Fall through to key auth.
+  }
 
   const init: RequestInit = { method: request.method, headers, cache: "no-store" };
 

@@ -17,6 +17,7 @@ from control_plane.api.schemas import (
     CallDetail,
     CallOut,
     Paginated,
+    WebCallCreate,
 )
 from control_plane.db.models import Call
 from control_plane.db.session import get_session
@@ -48,6 +49,38 @@ async def create_call(
             overrides=payload.overrides,
             scheduled_at=payload.scheduled_at,
         )
+    except (ValueError, TelephonyError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.post("/web", status_code=status.HTTP_201_CREATED)
+async def start_web_call(
+    payload: WebCallCreate, session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    """Provision a browser call and return LiveKit join credentials.
+
+    The agent is *not* in the room yet - the browser must connect and then call
+    ``/web/{call_id}/connect``. See ``services.calls.start_web_call`` for why the
+    two steps cannot be collapsed into one.
+    """
+    try:
+        return await service.start_web_call(
+            session,
+            agent_id=payload.agent_id,
+            variables=payload.variables,
+            metadata=payload.metadata,
+        )
+    except (ValueError, TelephonyError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+
+
+@router.post("/web/{call_id}/connect", response_model=CallOut)
+async def connect_web_call(
+    call_id: str, session: AsyncSession = Depends(get_session)
+) -> Call:
+    """Bring the agent into a web room the browser has already joined."""
+    try:
+        return await service.connect_web_call(session, call_id)
     except (ValueError, TelephonyError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 

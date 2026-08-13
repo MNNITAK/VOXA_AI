@@ -198,13 +198,28 @@ DENTAL = AgentTemplate(
         # refuses to dial because it points at a vendor nobody has a key for.
         "stt": {"links": [{"provider": "deepgram", "model": "nova-3"}]},
         "tts": {"links": [{"provider": "deepgram", "model": "aura-2-thalia-en"}]},
-        "llm": {"links": [{"provider": "groq", "model": "llama-3.3-70b-versatile"}]},
+        # Two links, not one. Measured on a live call: a single Groq stall burned
+        # the full 8s timeout and then failed the turn outright, because there
+        # was nowhere to fail over to. A shorter deadline plus a faster model
+        # behind it turns a dead turn into a slightly duller answer.
+        "llm": {
+            "links": [
+                {"provider": "groq", "model": "llama-3.3-70b-versatile", "timeout_ms": 3_500},
+                {"provider": "groq", "model": "llama-3.1-8b-instant", "timeout_ms": 3_000},
+            ]
+        },
         "turn_detection": {
-            # A caller giving a phone number or spelling a name pauses mid-answer.
-            # The default cuts them off, which on a booking call means a wrong
-            # number in the CRM.
-            "silence_ms": 900,
+            # Two tiers, and the gap between them is the point.
+            #
+            # A complete thought gets a short wait, because a second of silence
+            # after "yes, that works" is the single most noticeable lag in the
+            # whole call. A caller giving a phone number or spelling a name
+            # pauses mid-answer and must NOT be cut off - on a booking call that
+            # means a wrong number in the CRM - so an incomplete sentence still
+            # buys well over a second.
+            "silence_ms": 600,
             "incomplete_sentence_silence_ms": 1_400,
+            "response_delay_ms": 40,
         },
         "variables": {
             "business_name": "the practice",

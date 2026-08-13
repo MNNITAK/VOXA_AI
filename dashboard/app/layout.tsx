@@ -1,3 +1,4 @@
+import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 
 import { Shell } from "@/components/layout/Shell";
@@ -14,9 +15,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body className="antialiased">
-        <ToastProvider>
-          <Shell>{children}</Shell>
-        </ToastProvider>
+        <ClerkProvider>
+          <ToastProvider>
+            <Shell>{children}</Shell>
+          </ToastProvider>
+        </ClerkProvider>
       </body>
     </html>
   );

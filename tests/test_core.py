@@ -421,6 +421,32 @@ def test_blank_env_values_fall_back_to_defaults(monkeypatch):
     assert settings.livekit_configured is False
 
 
+# --------------------------------------------------------------------------- #
+#  Schema portability — SQLite vs Postgres
+# --------------------------------------------------------------------------- #
+
+
+def test_boolean_column_default_renders_per_dialect():
+    """`DEFAULT 1` is valid on SQLite and a hard error on Postgres.
+
+    Postgres types the column BOOLEAN and rejects an integer literal outright
+    ("column is of type boolean but expression is of type integer"), so the
+    additive-migration path in `_ensure_schema` produced DDL that could never
+    run there. SQLite's rendering is asserted too: it has always emitted 1/0 and
+    changing it would rewrite DDL for every existing self-hosted database.
+    """
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    from control_plane.db.models import Workspace
+    from control_plane.db.session import _add_column_ddl
+
+    table = Workspace.__table__
+    column = table.c.is_active
+
+    assert "DEFAULT 1" in _add_column_ddl(table, column, sqlite.dialect())
+    assert "DEFAULT TRUE" in _add_column_ddl(table, column, postgresql.dialect())
+
+
 def test_cors_origins_parses_a_plain_comma_list(monkeypatch):
     """`CORS_ORIGINS=http://localhost:3000` must not be JSON-decoded.
 

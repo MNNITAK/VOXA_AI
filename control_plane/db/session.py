@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.schema import Column
 
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Base
-from core.config.settings import get_settings
+from core.config.settings import REPO_ROOT, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,50 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_schema(conn)
         await _seed_default_workspace(conn)
+        await _stamp_alembic_head(conn)
     logger.info("database ready at %s", _sanitise(_settings.database_url))
+
+
+async def _stamp_alembic_head(conn: Any) -> None:
+    """Record that a ``create_all``-built database is already at the latest revision.
+
+    ``create_all`` and Alembic describe the same schema by two routes, so a
+    database built by the former and then handed to ``alembic upgrade head``
+    would try to create tables that already exist and fail. Stamping closes that:
+    the schema ``create_all`` just produced *is* head, so saying so makes a later
+    upgrade a no-op instead of a collision.
+
+    Only ever writes when no version is recorded yet. An operator part-way
+    through a migration has a version we must not overwrite.
+    """
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+    except ImportError:  # pragma: no cover - alembic is a declared dependency
+        return
+
+    try:
+        config = Config()
+        config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+        head = ScriptDirectory.from_config(config).get_current_head()
+    except Exception as exc:  # noqa: BLE001 - never block startup over this
+        logger.debug("could not resolve alembic head, skipping stamp: %s", exc)
+        return
+
+    if not head:
+        return
+
+    await conn.execute(
+        text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)")
+    )
+    existing = (await conn.execute(text("SELECT version_num FROM alembic_version"))).first()
+    if existing is not None:
+        return
+
+    await conn.execute(
+        text("INSERT INTO alembic_version (version_num) VALUES (:v)"), {"v": head}
+    )
+    logger.info("stamped database at alembic revision %s", head)
 
 
 async def _ensure_schema(conn: Any) -> None:
@@ -119,7 +162,7 @@ async def _existing_columns(conn: Any, table: str, *, is_sqlite: bool) -> set[st
 
 def _add_column_ddl(table: Table, column: Column[Any], dialect: Dialect) -> str | None:
     """Render ``ALTER TABLE ... ADD COLUMN``, or None if it cannot be done safely."""
-    default = _scalar_default(column)
+    default = _scalar_default(column, dialect)
     if not column.nullable and default is None:
         return None
 
@@ -134,7 +177,7 @@ def _add_column_ddl(table: Table, column: Column[Any], dialect: Dialect) -> str 
     return " ".join(parts)
 
 
-def _scalar_default(column: Column[Any]) -> str | None:
+def _scalar_default(column: Column[Any], dialect: Dialect | None = None) -> str | None:
     """The column's default rendered as SQL, if it has a usable scalar one.
 
     Callable defaults (``uuid4``, ``_now``) are Python-side and have no SQL
@@ -145,6 +188,11 @@ def _scalar_default(column: Column[Any]) -> str | None:
         return None
     value = column.default.arg
     if isinstance(value, bool):
+        # SQLite stores booleans as integers and has always accepted 1/0 here.
+        # Postgres types the column BOOLEAN and rejects `DEFAULT 1` outright,
+        # so it needs a real boolean literal.
+        if dialect is not None and dialect.name != "sqlite":
+            return "TRUE" if value else "FALSE"
         return "1" if value else "0"
     if isinstance(value, (int, float)):
         return str(value)
@@ -166,11 +214,13 @@ async def _seed_default_workspace(conn: Any) -> None:
             "INSERT INTO workspaces (id, name, industry, api_key_hint, timezone, "
             "  rate_per_minute_usd, max_concurrent_calls, is_active, notes, "
             "  created_at, updated_at) "
-            "VALUES (:id, :name, '', '', 'UTC', 0.045, 5, 1, "
+            # is_active is bound rather than inlined: a literal 1 is fine on
+            # SQLite but Postgres types the column BOOLEAN and rejects it.
+            "VALUES (:id, :name, '', '', 'UTC', 0.045, 5, :is_active, "
             "  'Created automatically. Existing data belongs to this workspace.', "
             "  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
         ),
-        {"id": DEFAULT_WORKSPACE_ID, "name": "Default"},
+        {"id": DEFAULT_WORKSPACE_ID, "name": "Default", "is_active": True},
     )
     logger.info("created default workspace")
 

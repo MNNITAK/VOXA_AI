@@ -22,6 +22,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { SignInButton, Show, UserButton } from "@clerk/nextjs";
+
 import { api } from "@/lib/api";
 import type { SystemHealth } from "@/lib/types";
 import { Badge, Dot, cx } from "@/components/ui";
@@ -65,18 +67,34 @@ const NAV = [
   },
 ];
 
+/** Routes shown to people who are not operators, and must carry no chrome. */
+const PUBLIC_PREFIXES = ["/try", "/start"];
+
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [liveCalls, setLiveCalls] = useState(0);
 
+  // A prospect talking to an agent must not see operator navigation, a health
+  // indicator or a live-call counter — none of it is theirs, and it frames a
+  // demo as somebody's internal tool.
+  const isPublic = PUBLIC_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+
+  // Both effects are declared unconditionally — hooks must be — but neither
+  // does any work on a public route. A demo page that quietly polled an
+  // operator endpoint every five seconds would also fail loudly once these
+  // routes sit behind a customer's session rather than the operator key.
   useEffect(() => {
+    if (isPublic) return;
     api.meta.health().then(setHealth).catch(() => setHealth(null));
-  }, []);
+  }, [isPublic]);
 
   // Poll the live count so the sidebar badge is accurate on every page, not
   // just the monitor. Cheap enough at this interval to not warrant a socket.
   useEffect(() => {
+    if (isPublic) return;
     let cancelled = false;
     const tick = () =>
       api.monitor
@@ -89,7 +107,9 @@ export function Shell({ children }: { children: ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [isPublic]);
+
+  if (isPublic) return <>{children}</>;
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -171,6 +191,26 @@ export function Shell({ children }: { children: ReactNode }) {
               </p>
             )}
           </Link>
+        </div>
+
+        {/* Who am I, and whose data am I looking at. Worth a permanent slot
+            rather than a menu: once requests are scoped by identity, "which
+            account is this browser signed into" stops being cosmetic and
+            becomes the answer to why the workspace looks empty. */}
+        <div className="flex items-center gap-2 border-t p-3">
+          <Show when="signed-in">
+            <UserButton
+              appearance={{ elements: { userButtonAvatarBox: "h-7 w-7" } }}
+              showName
+            />
+          </Show>
+          <Show when="signed-out">
+            <SignInButton mode="modal">
+              <button className="w-full rounded-lg bg-[var(--surface-2)] px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--surface-3)]">
+                Sign in
+              </button>
+            </SignInButton>
+          </Show>
         </div>
       </aside>
 

@@ -287,6 +287,61 @@ class TelephonyClient:
         await client.room.create_room(api.CreateRoomRequest(name=room_name, empty_timeout=300))
         return DispatchResult(room_name=room_name, call_id=call_id)
 
+    async def dispatch_agent(
+        self,
+        *,
+        room_name: str,
+        call_id: str,
+        agent_config: dict[str, Any],
+        variables: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        credentials: dict[str, str] | None = None,
+    ) -> DispatchResult:
+        """Put a worker into an existing room, with no telephony leg.
+
+        This is step 1 of :meth:`place_call` on its own. A browser call has no
+        SIP participant to bridge - the person is already in the room over
+        WebRTC - so the dispatch is the entire job.
+
+        **The ordering is deliberately the reverse of a phone call.** On PSTN
+        the worker must be dispatched first, before the callee answers, or they
+        pick up to dead air. In the browser the person joins first and this is
+        called afterwards: the agent greets the moment it connects, and a
+        greeting delivered to an empty room is simply lost - the prospect clicks
+        "talk" and hears silence.
+
+        No ``phone_number`` goes into the payload. The worker keys off
+        ``agent_config`` being present to know the job was pushed to it, so a
+        web dispatch takes the same path as an outbound call and never waits for
+        a SIP participant that is not coming.
+        """
+        from livekit import api
+
+        job_metadata = json.dumps(
+            {
+                "call_id": call_id,
+                "agent_config": agent_config,
+                "variables": variables or {},
+                "metadata": {**(metadata or {}), "channel": "web"},
+                "credentials": credentials or {},
+            }
+        )
+
+        try:
+            dispatch = await self._client().agent_dispatch.create_dispatch(
+                api.CreateAgentDispatchRequest(
+                    agent_name=AGENT_NAME, room=room_name, metadata=job_metadata
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("web call %s: dispatch failed", call_id)
+            raise TelephonyError(f"could not start the agent: {exc}") from exc
+
+        logger.info("web call %s: dispatched agent to room %s", call_id, room_name)
+        return DispatchResult(
+            room_name=room_name, call_id=call_id, dispatch_id=getattr(dispatch, "id", None)
+        )
+
     async def access_token(self, room_name: str, identity: str) -> str:
         """Mint a browser join token for the web test-call widget."""
         from livekit import api

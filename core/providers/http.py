@@ -87,8 +87,19 @@ class HTTPClient:
                         timeout=self._timeout,
                         headers=self._headers,
                         # Keepalive matters here: re-doing TLS on every turn adds
-                        # 50-150ms to time-to-first-audio on a live call.
-                        connector=aiohttp.TCPConnector(limit=64, ttl_dns_cache=300),
+                        # 50-150ms to time-to-first-audio on a live call, and far
+                        # more when the provider is on another continent.
+                        #
+                        # `keepalive_timeout` is set explicitly because aiohttp
+                        # defaults it to 15s, which is *shorter than a pause in a
+                        # conversation*. Measured on a real call: TTS TTFB sat at
+                        # ~420ms while turns were close together and jumped to
+                        # 1700-2600ms after any longer gap — the cost of a fresh
+                        # handshake, paid at exactly the moment the caller has
+                        # just finished speaking and is waiting.
+                        connector=aiohttp.TCPConnector(
+                            limit=64, ttl_dns_cache=300, keepalive_timeout=120
+                        ),
                     )
         return self._session
 

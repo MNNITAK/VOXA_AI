@@ -107,6 +107,10 @@ export const api = {
     defaults: () => get<AgentConfig>("/meta/defaults"),
     tools: () => get<Array<Record<string, unknown>>>("/meta/tools"),
     health: () => get<SystemHealth>("/meta/health"),
+    templates: () => get<AgentTemplate[]>("/meta/templates"),
+    /** Wizard answers → a complete, already-validated agent config. */
+    buildTemplate: (templateId: string, answers: Record<string, string>) =>
+      post<AgentConfig>(`/meta/templates/${templateId}/build`, answers),
   },
 
   agents: {
@@ -170,6 +174,24 @@ export const api = {
       overrides?: Record<string, unknown>;
       scheduled_at?: string | null;
     }) => post<Call>("/calls", body),
+    /**
+     * Browser call, step 1: reserve a room and get join credentials.
+     *
+     * The agent is deliberately not in the room yet. It greets the moment it
+     * connects, so dispatching before the browser has finished negotiating
+     * WebRTC throws the greeting away — call `connectWeb` once joined.
+     */
+    startWeb: (body: {
+      agent_id: string;
+      variables?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    }) =>
+      post<{ call_id: string; room_name: string; token: string; livekit_url: string }>(
+        "/calls/web",
+        body,
+      ),
+    /** Browser call, step 2: bring the agent in, now that we are listening. */
+    connectWeb: (callId: string) => post<Call>(`/calls/web/${callId}/connect`),
     batch: (body: {
       agent_id: string;
       contacts: Array<Record<string, unknown>>;

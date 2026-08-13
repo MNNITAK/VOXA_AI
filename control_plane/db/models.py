@@ -99,6 +99,19 @@ class Workspace(Base, TimestampMixin):
     #: Last 4 characters, so an operator can identify a key without seeing it.
     api_key_hint: Mapped[str] = mapped_column(String(16), default="")
 
+    #: Links this workspace to an organisation in the external identity provider.
+    #: Nullable because hand-created workspaces predate it and self-hosted
+    #: installs never set it - those authenticate with the workspace API key
+    #: instead. The workspace id stays the tenant key either way, so adopting a
+    #: provider never re-keys the ``workspace_id`` already on every tenant row.
+    #: Unique: two workspaces claiming one organisation is not a preference but
+    #: a corruption - ``workspace_for_org`` reads it with ``scalar_one_or_none``
+    #: and would raise on the second row, turning every sign-in for that tenant
+    #: into a 500. The index is what makes concurrent first-time sign-ins safe.
+    #: Nullable, and both SQLite and Postgres permit repeated NULLs, so
+    #: hand-created and self-hosted workspaces are unaffected.
+    clerk_org_id: Mapped[str | None] = mapped_column(String(64), index=True, unique=True)
+
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     #: What the customer is billed per minute. Recorded per workspace so a
     #: price change never silently re-rates an existing agreement.
@@ -109,6 +122,45 @@ class Workspace(Base, TimestampMixin):
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     notes: Mapped[str] = mapped_column(Text, default="")
+
+
+# --------------------------------------------------------------------------- #
+#  Users
+# --------------------------------------------------------------------------- #
+
+
+class User(Base, TimestampMixin):
+    """A person who signs in to the dashboard.
+
+    Deliberately thin. Identity - password handling, OAuth, verification,
+    sessions, and which organisations a person belongs to - lives with the
+    external provider; duplicating any of it here would create two sources of
+    truth for who someone is.
+
+    This table exists so application rows can reference an author (who created
+    this agent, who applied that credit) with a foreign key that survives the
+    provider being swapped, and so the admin panel can list customers without a
+    network call.
+
+    Membership is *not* stored here: it arrives in the request token, which is
+    the only version that cannot go stale. A cached copy could disagree with the
+    provider, and a stale membership row is an access-control bug.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    #: Subject id from the identity provider. Unique, and the join key when a
+    #: request arrives carrying a verified token.
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    email: Mapped[str] = mapped_column(String(320), default="", index=True)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    #: Platform staff, not a customer. This is what separates the admin panel
+    #: from the customer panel, and it is deliberately a column rather than a
+    #: token claim so revoking it takes effect immediately.
+    is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # --------------------------------------------------------------------------- #

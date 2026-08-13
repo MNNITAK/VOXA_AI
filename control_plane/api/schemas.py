@@ -169,6 +169,14 @@ class CallCreate(BaseModel):
     scheduled_at: datetime | None = None
 
 
+class WebCallCreate(BaseModel):
+    """A browser test call. No phone number - the caller is already on WebRTC."""
+
+    agent_id: str
+    variables: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class BatchCallCreate(BaseModel):
     agent_id: str
     contacts: list[dict[str, Any]] = Field(min_length=1, max_length=5_000)

@@ -72,6 +72,23 @@ def _normalise_key(raw: str) -> bytes:
     return base64.urlsafe_b64encode(hashlib.sha256(candidate).digest())
 
 
+def hash_api_key(raw: str) -> str:
+    """One-way hash of a workspace API key, for storage and comparison.
+
+    Hashed rather than encrypted because there is never a reason to read one
+    back: authentication only ever asks "does the presented key match", which a
+    digest answers. A reversible store would turn a database leak into every
+    tenant's live credential.
+
+    Unsalted SHA-256 on purpose. These are long random tokens, not passwords, so
+    there is no dictionary to defend against, and an unsalted digest is what
+    makes the indexed ``WHERE api_key_hash = …`` lookup possible - the
+    alternative is bcrypt-comparing against every workspace row on every
+    request. 64 hex characters, matching ``Workspace.api_key_hash``.
+    """
+    return hashlib.sha256(raw.strip().encode()).hexdigest()
+
+
 def encrypt(plaintext: str) -> str:
     """Encrypt a secret for storage."""
     if not plaintext:

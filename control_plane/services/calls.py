@@ -25,6 +25,7 @@ from control_plane.services.telephony import (
 )
 from core.config.enums import CallDirection, CallStatus
 from core.config.schemas import AgentConfig, RuntimeOverrides
+from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -59,17 +60,7 @@ async def launch(
     number = normalise_number(phone_number)
 
     # Refuse up front rather than connecting a call that would sit in silence.
-    readiness = await credential_service.agent_readiness(session, agent.config or {})
-    if not readiness["ready"]:
-        detail = "; ".join(
-            f"{modality.upper()} needs a credential for one of: {', '.join(providers)}"
-            for modality, providers in readiness["missing_credentials"].items()
-        )
-        raise ValueError(
-            f"Agent '{agent.name}' has no usable providers. {detail}. "
-            "Add the keys on the Credentials page, or point this agent at "
-            "providers you have configured."
-        )
+    await _require_ready(session, agent)
 
     call_id = new_call_id()
 
@@ -124,6 +115,134 @@ async def launch(
         return call
 
     await _dispatch(session, call, config)
+    return call
+
+
+async def _require_ready(session: AsyncSession, agent: Agent) -> None:
+    """Refuse an agent whose providers have no usable credentials.
+
+    Extracted so a browser call is held to exactly the same bar as a phone
+    call. An agent that would sit in silence should fail at the button, not
+    after the prospect has already said hello.
+    """
+    readiness = await credential_service.agent_readiness(session, agent.config or {})
+    if readiness["ready"]:
+        return
+
+    detail = "; ".join(
+        f"{modality.upper()} needs a credential for one of: {', '.join(providers)}"
+        for modality, providers in readiness["missing_credentials"].items()
+    )
+    raise ValueError(
+        f"Agent '{agent.name}' has no usable providers. {detail}. "
+        "Add the keys on the Credentials page, or point this agent at "
+        "providers you have configured."
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Browser calls
+# --------------------------------------------------------------------------- #
+#
+# A web call is a phone call with the telephony leg removed: same agent, same
+# configuration, same readiness bar, same Call row - so it lands in history and
+# the live monitor with no special-casing anywhere downstream.
+#
+# It is split into two steps on purpose. The agent greets the instant it joins,
+# so dispatching it before the browser has finished negotiating WebRTC throws
+# the greeting away and the prospect hears silence. `start_web_call` hands back
+# a token, the browser connects, and only then does `connect_web_call` bring the
+# agent in. On PSTN the ordering is the exact opposite, for the mirror-image
+# reason - see `telephony.dispatch_agent`.
+
+
+async def start_web_call(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    variables: dict[str, Any] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Provision a room and a join token. The agent is not dispatched yet."""
+    agent = await session.get(Agent, agent_id)
+    if agent is None:
+        raise ValueError(f"agent {agent_id} not found")
+    if not agent.is_active:
+        raise ValueError(f"agent '{agent.name}' is disabled")
+
+    await _require_ready(session, agent)
+
+    call_id = new_call_id()
+    config = AgentConfig.model_validate(agent.config)
+    merged_variables = {**config.variables, **(variables or {})}
+
+    result = await telephony.create_web_room(call_id)
+    token = await telephony.access_token(result.room_name, f"web-{call_id[:8]}")
+
+    call = Call(
+        id=call_id,
+        workspace_id=agent.workspace_id,
+        agent_id=agent_id,
+        direction=CallDirection.WEB,
+        # No phone number and no contact: nobody was dialled, and inventing a
+        # contact for an anonymous browser visitor would pollute the CRM.
+        phone_number=None,
+        room_name=result.room_name,
+        variables=merged_variables,
+        call_metadata={**(metadata or {}), "channel": "web"},
+        status=CallStatus.QUEUED,
+    )
+    session.add(call)
+    await session.flush()
+
+    logger.info("web call %s: room %s ready, awaiting browser", call_id, result.room_name)
+    return {
+        "call_id": call_id,
+        "room_name": result.room_name,
+        "token": token,
+        "livekit_url": get_settings().livekit_url,
+    }
+
+
+async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
+    """Bring the agent into a web room the browser has already joined."""
+    call = await session.get(Call, call_id)
+    if call is None:
+        raise ValueError(f"call {call_id} not found")
+    if call.direction != CallDirection.WEB:
+        raise ValueError("not a browser call")
+    if call.status != CallStatus.QUEUED:
+        # Guards a double-click on "Talk", which would otherwise put two agents
+        # in the room talking over each other.
+        raise ValueError("this call has already started")
+
+    agent = await session.get(Agent, call.agent_id) if call.agent_id else None
+    if agent is None:
+        raise ValueError("the agent for this call no longer exists")
+
+    config = AgentConfig.model_validate(agent.config)
+    config.variables = {**config.variables, **(call.variables or {})}
+    resolver = await credential_service.load_resolver(session)
+
+    try:
+        await telephony.dispatch_agent(
+            room_name=call.room_name or "",
+            call_id=call.id,
+            agent_config=config.model_dump(mode="json"),
+            variables=call.variables,
+            metadata=call.call_metadata,
+            credentials=resolver.as_dict(),
+        )
+    except TelephonyError as exc:
+        call.status = CallStatus.FAILED
+        call.error = str(exc)
+        call.ended_at = datetime.now(timezone.utc)
+        logger.error("web call %s: dispatch failed: %s", call.id, exc)
+        return call
+
+    call.status = CallStatus.IN_PROGRESS
+    call.started_at = datetime.now(timezone.utc)
+    call.answered_at = call.started_at
     return call
 
 

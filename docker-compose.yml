@@ -8,13 +8,40 @@
 # ---------------------------------------------------------------------------
 
 services:
+  # Optional Postgres, behind a profile so the default `docker compose up`
+  # behaves exactly as it always has (SQLite on the shared volume).
+  #
+  #   docker compose --profile postgres up -d postgres
+  #   DATABASE_URL=postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos
+  #
+  # pgvector/pgvector rather than plain postgres: the image is identical for
+  # normal use and already carries the extension the knowledge base will need.
+  postgres:
+    image: pgvector/pgvector:pg16
+    profiles: [postgres]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: voiceos
+      POSTGRES_PASSWORD: voiceos
+      POSTGRES_DB: voiceos
+    ports:
+      - "5432:5432"
+    volumes:
+      - voiceos-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voiceos -d voiceos"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   control-plane:
     build: .
     restart: unless-stopped
     env_file: [.env]
     environment:
       # Inside the compose network the database lives on the shared volume.
-      DATABASE_URL: sqlite+aiosqlite:////app/data/voiceos.db
+      # Override DATABASE_URL in .env to point at Postgres instead.
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/voiceos.db}
     ports:
       - "8000:8000"
     volumes:
@@ -31,7 +58,7 @@ services:
     restart: unless-stopped
     env_file: [.env]
     environment:
-      DATABASE_URL: sqlite+aiosqlite:////app/data/voiceos.db
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/voiceos.db}
       CONTROL_PLANE_URL: http://control-plane:8000
     volumes:
       - voiceos-data:/app/data
@@ -54,3 +81,4 @@ services:
 
 volumes:
   voiceos-data:
+  voiceos-pgdata:

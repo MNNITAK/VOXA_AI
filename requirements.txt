@@ -25,12 +25,22 @@ fastapi>=0.115
 uvicorn[standard]>=0.32
 sqlalchemy[asyncio]>=2.0
 aiosqlite>=0.20
+# Postgres driver. SQLite remains the default and the test backend; asyncpg is
+# what makes `DATABASE_URL=postgresql+asyncpg://…` work without a code change.
+asyncpg>=0.30
+alembic>=1.14
 python-multipart>=0.0.12          # CSV upload
 
 # --- providers -------------------------------------------------------------
 # Only Anthropic ships an SDK we use directly; every other provider is a thin
 # HTTP adapter over core/providers/http.py.
 anthropic>=0.40
+
+# --- identity --------------------------------------------------------------
+# Asymmetric JWT verification for dashboard sign-in. Declared explicitly rather
+# than leaned on as a livekit-api transitive dependency, because the control
+# plane uses it directly and must not break if that chain changes.
+pyjwt[crypto]>=2.9
 
 # --- media transport (worker only) -----------------------------------------
 livekit>=0.17
