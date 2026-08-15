@@ -26,6 +26,11 @@ node_modules/
 out/
 dist/
 build/
+# `build/` above is unanchored, so it matches a directory called "build" at any
+# depth - including the funnel's /start/build route, whose source would then be
+# silently untracked. Re-include the route directory itself: negating the files
+# inside is not enough, because git never descends into an excluded directory.
+!dashboard/app/start/build/
 next-env.d.ts
 *.tsbuildinfo
 
