@@ -24,14 +24,48 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Protocol
 
+from core.config.enums import StrEnum
 from core.engine.audio import rms
 
 logger = logging.getLogger(__name__)
 
+#: Bumped when the algorithm or the sensitivity mapping changes. Recorded on
+#: every trace so a call debugged next quarter can be read against the rules
+#: that were actually in force when it happened - a threshold comparison is
+#: meaningless without knowing which thresholds applied.
+VAD_ALGORITHM = "energy-adaptive-floor"
+VAD_CONFIG_VERSION = 1
+
+
+class VADState(StrEnum):
+    """The detector's position in the onset/hangover cycle.
+
+    Derived from ``_in_speech`` and the two run counters rather than stored:
+    the detector has always had these four states, it just never named them.
+    Naming them costs nothing at runtime and is what makes a state timeline
+    possible in the debugger.
+    """
+
+    #: Not in speech, and no candidate frames accumulated.
+    QUIET = "quiet"
+    #: Not in speech, but candidate frames are accumulating toward onset.
+    STARTING = "starting"
+    #: In speech, and the current frame is still a candidate.
+    SPEAKING = "speaking"
+    #: In speech, but silence is accumulating toward the hangover limit.
+    STOPPING = "stopping"
+
 
 @dataclass
 class VADResult:
-    """Per-frame verdict."""
+    """Per-frame verdict.
+
+    The fields below ``silence_duration_ms`` are **diagnostics**. Every one of
+    them is a value ``process()`` already computed in order to reach its
+    decision; they are surfaced rather than recalculated, so what the debugger
+    displays is by construction what the detector actually used. They have
+    defaults and no consumer is required to read them.
+    """
 
     is_speech: bool
     #: Normalised RMS of this frame, 0..1.
@@ -48,6 +82,27 @@ class VADResult:
     speech_duration_ms: float = 0.0
     #: Continuous silence duration so far, in milliseconds.
     silence_duration_ms: float = 0.0
+
+    # -- diagnostics -------------------------------------------------------
+    #: ``energy >= min_energy`` - the absolute-level half of the test.
+    energy_pass: bool = True
+    #: ``snr >= active_ratio`` - the above-the-floor half of the test.
+    snr_pass: bool = True
+    #: Both halves together: this frame looked like speech *before* onset and
+    #: hangover were applied. The difference between this and ``is_speech`` is
+    #: precisely what onset/hangover contributed.
+    speech_candidate: bool = False
+    #: Which ratio the test actually used this frame. Equals ``start_ratio``
+    #: when entering and ``continue_ratio`` when already in speech - reading it
+    #: back is the only way to see hysteresis working.
+    active_ratio: float = 0.0
+    #: Speech run length in frames, after this frame.
+    consecutive_speech: int = 0
+    #: Silence run length in frames, after this frame.
+    consecutive_silence: int = 0
+    #: State before and after this frame.
+    state_before: VADState = VADState.QUIET
+    state_after: VADState = VADState.QUIET
 
 
 class VADProtocol(Protocol):
@@ -88,7 +143,11 @@ class EnergyVAD:
         hangover_ms: float = 300.0,
         #: Window used to estimate the ambient level.
         noise_window_ms: float = 1_500.0,
+        #: The slider this instance was derived from, when it was. Recorded for
+        #: traces only - nothing reads it to make a decision.
+        sensitivity: float = -1.0,
     ) -> None:
+        self.sensitivity = sensitivity
         self.sample_rate = sample_rate
         self.frame_ms = frame_ms
         self.start_ratio = start_ratio
@@ -120,6 +179,7 @@ class EnergyVAD:
         """
         sensitivity = max(0.0, min(1.0, sensitivity))
         return cls(
+            sensitivity=sensitivity,
             sample_rate=sample_rate,
             frame_ms=frame_ms,
             # 5.0x at sensitivity 0 down to 1.8x at sensitivity 1.
@@ -133,6 +193,8 @@ class EnergyVAD:
     # -- detection ---------------------------------------------------------
 
     def process(self, frame: bytes) -> VADResult:
+        state_before = self._state()
+
         energy = rms(frame)
         self._recent.append(energy)
         self._update_noise_floor()
@@ -140,7 +202,13 @@ class EnergyVAD:
         floor = max(self._noise_floor, 1e-6)
         snr = energy / floor
         ratio = self.continue_ratio if self._in_speech else self.start_ratio
-        frame_is_speech = energy >= self.min_energy and snr >= ratio
+        # Split rather than short-circuited, so the debugger can say which half
+        # failed. `and` on the next line is the identical test the detector has
+        # always made - evaluating both halves eagerly changes nothing but
+        # costs one float comparison that would otherwise be skipped.
+        energy_pass = energy >= self.min_energy
+        snr_pass = snr >= ratio
+        frame_is_speech = energy_pass and snr_pass
 
         started = False
         ended = False
@@ -179,7 +247,46 @@ class EnergyVAD:
             speech_ended=ended,
             speech_duration_ms=self._speech_ms,
             silence_duration_ms=self._silence_ms,
+            energy_pass=energy_pass,
+            snr_pass=snr_pass,
+            speech_candidate=frame_is_speech,
+            active_ratio=ratio,
+            consecutive_speech=self._consecutive_speech,
+            consecutive_silence=self._consecutive_silence,
+            state_before=state_before,
+            state_after=self._state(),
         )
+
+    def _state(self) -> VADState:
+        """The four-state view of the detector, derived not stored."""
+        if self._in_speech:
+            return VADState.STOPPING if self._consecutive_silence else VADState.SPEAKING
+        return VADState.STARTING if self._consecutive_speech else VADState.QUIET
+
+    def config_snapshot(self) -> dict[str, float | int | str]:
+        """Exactly the parameters this instance is deciding with.
+
+        Read off the live object rather than recomputed from sensitivity, so a
+        trace records what ran even if the mapping in
+        :meth:`from_sensitivity` is changed later.
+        """
+        return {
+            "algorithm": VAD_ALGORITHM,
+            "config_version": VAD_CONFIG_VERSION,
+            "sample_rate": self.sample_rate,
+            "frame_ms": self.frame_ms,
+            "start_ratio": self.start_ratio,
+            "continue_ratio": self.continue_ratio,
+            "min_energy": self.min_energy,
+            "onset_frames": self.onset_frames,
+            "hangover_frames": self.hangover_frames,
+            "hangover_ms": self.hangover_frames * self.frame_ms,
+            "noise_window_frames": self._recent.maxlen or 0,
+            "noise_percentile": 0.2,
+            "noise_alpha_down": 0.3,
+            "noise_alpha_up": 0.05,
+            "sensitivity": self.sensitivity,
+        }
 
     def _update_noise_floor(self) -> None:
         """Estimate ambient level from the quieter part of the recent window.
