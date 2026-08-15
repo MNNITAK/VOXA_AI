@@ -43,6 +43,7 @@ from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
 from core.engine.turn import BargeInGate, TurnDetector
 from core.engine.vad import EnergyVAD
+from core.telemetry.vad_trace import VADTraceRecorder
 from core.providers import registry
 from core.providers.base import (
     ENGINE_FORMAT,
@@ -128,6 +129,18 @@ class VoiceSession:
         )
         self.turn_detector = TurnDetector(config.turn_detection)
         self.barge_in = BargeInGate(config.barge_in)
+
+        # Per-frame VAD diagnostics. A buffer, not a client: it never awaits,
+        # never opens a socket and never touches the database, so the audio
+        # callback cannot be slowed or stalled by anything downstream of it.
+        # Draining and shipping belong to the worker's reporter.
+        self.vad_trace = VADTraceRecorder(
+            call_id=self.call_id,
+            session_id=self.call_id,
+            agent_id=str(self.metadata.get("agent_id", "")),
+            config=self.vad.config_snapshot(),
+            frame_ms=FRAME_MS,
+        )
 
         # -- conversation --------------------------------------------------
         self.context = ConversationContext(build_system_prompt(config))
@@ -397,6 +410,17 @@ class VoiceSession:
 
     async def _process_frame(self, frame: bytes) -> None:
         vad_result = self.vad.process(frame)
+
+        # Observe the decision that was just made, before anything acts on it.
+        # `agent_audible` is the same condition barge-in uses for "the caller
+        # can actually hear us", and recording it per frame is what makes echo
+        # and false barge-in diagnosable later: reconstructing it afterwards
+        # from coarse speech events loses exactly the edges that matter.
+        self.vad_trace.record_live(
+            vad_result,
+            agent_audible=self.playback.played_ms > 0
+            and (self.state is SessionState.SPEAKING or self.playback.is_draining),
+        )
 
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
