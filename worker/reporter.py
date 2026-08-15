@@ -29,6 +29,23 @@ SNAPSHOT_INTERVAL_S = 2.0
 #: unbounded buffering during a long outage would exhaust worker memory.
 MAX_BUFFER = 500
 
+#: How often VAD frames are batched to the live monitor. At 20 ms frames this
+#: is ~10 frames per message: five messages a second instead of fifty, with
+#: every original 20 ms timestamp preserved inside the batch. Sending frames
+#: individually would put 50 messages/sec/call through the fan-out for no
+#: extra information.
+VAD_LIVE_INTERVAL_S = 0.2
+
+#: Frames per live batch. A stalled publisher must not suddenly emit a
+#: thousand-frame message; past this the oldest are dropped, because on a live
+#: scope the newest data is the point.
+VAD_LIVE_MAX_FRAMES = 120
+
+#: How often sealed trace chunks are uploaded. Bulk and durable, so it does
+#: not share the event socket - the event queue drops under pressure by
+#: design, which is right for events and wrong for a trace.
+VAD_UPLOAD_INTERVAL_S = 15.0
+
 
 class MonitorReporter:
     """WebSocket client for the control plane's monitor ingest endpoint."""
@@ -41,6 +58,8 @@ class MonitorReporter:
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=MAX_BUFFER)
         self._sender: asyncio.Task[None] | None = None
         self._snapshotter: asyncio.Task[None] | None = None
+        self._vad_live: asyncio.Task[None] | None = None
+        self._vad_upload: asyncio.Task[None] | None = None
         self._closed = False
 
     @property
@@ -62,13 +81,21 @@ class MonitorReporter:
         self._snapshotter = asyncio.create_task(
             self._snapshot_loop(session), name="monitor-snapshots"
         )
+        # Two VAD tasks with different guarantees: the live one is lossy and
+        # fast, the upload one is durable and slow. Conflating them would mean
+        # either dropping trace data under pressure or holding up the scope.
+        self._vad_live = asyncio.create_task(self._vad_live_loop(session), name="vad-live")
+        self._vad_upload = asyncio.create_task(
+            self._vad_upload_loop(session), name="vad-upload"
+        )
 
     async def aclose(self) -> None:
         self._closed = True
-        for task in (self._snapshotter, self._sender):
+        tasks = (self._snapshotter, self._vad_live, self._vad_upload, self._sender)
+        for task in tasks:
             if task and not task.done():
                 task.cancel()
-        pending = [t for t in (self._snapshotter, self._sender) if t]
+        pending = [t for t in tasks if t]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -111,6 +138,84 @@ class MonitorReporter:
             raise
         except Exception:  # noqa: BLE001
             logger.debug("snapshot loop stopped", exc_info=True)
+
+    # -- VAD telemetry -----------------------------------------------------
+
+    async def _vad_live_loop(self, session: VoiceSession) -> None:
+        """Drain the recorder's live window onto the event socket, batched."""
+        try:
+            while not self._closed:
+                await asyncio.sleep(VAD_LIVE_INTERVAL_S)
+                trace = getattr(session, "vad_trace", None)
+                if trace is None:
+                    return
+                frames = trace.drain_live()
+                if not frames:
+                    continue
+                if len(frames) > VAD_LIVE_MAX_FRAMES:
+                    frames = frames[-VAD_LIVE_MAX_FRAMES:]
+                self._enqueue(
+                    {
+                        "type": "vad",
+                        "call_id": session.call_id,
+                        "vad": {
+                            "frame_ms": trace.frame_ms,
+                            "config": trace.config,
+                            "frames": frames,
+                        },
+                    }
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            # A broken scope is never a broken call.
+            logger.debug("vad live loop stopped", exc_info=True)
+
+    async def _vad_upload_loop(self, session: VoiceSession) -> None:
+        try:
+            while not self._closed:
+                await asyncio.sleep(VAD_UPLOAD_INTERVAL_S)
+                await self._upload_vad(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.debug("vad upload loop stopped", exc_info=True)
+
+    async def _upload_vad(self, session: VoiceSession, *, final: bool = False) -> None:
+        """POST sealed chunks. Best-effort, like everything else here.
+
+        Chunks are dropped rather than retried indefinitely: the recorder has
+        already moved on, and a worker holding a growing backlog of trace data
+        for an unreachable control plane is a memory leak with extra steps.
+        """
+        trace = getattr(session, "vad_trace", None)
+        if trace is None:
+            return
+        if final:
+            trace.flush()
+        chunks = trace.drain_chunks()
+        if not chunks:
+            return
+        if self._session is None or self._session.closed:
+            return
+
+        headers = {"X-API-Key": self.api_key} if self.api_key else {}
+        body = {"header": trace.header(), "chunks": [c.to_wire() for c in chunks]}
+        try:
+            async with self._session.post(
+                f"{self.base_url}/api/v1/calls/{session.call_id}/vad/chunks",
+                json=body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status >= 400:
+                    logger.warning("vad chunk upload rejected: HTTP %s", resp.status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("vad chunk upload failed, dropping %d chunks: %s", len(chunks), exc)
+
+    async def report_vad_final(self, session: VoiceSession) -> None:
+        """Ship whatever is left. Called once, as the call winds down."""
+        await self._upload_vad(session, final=True)
 
     async def report_call_ended(self, call_id: str, result: dict[str, Any]) -> None:
         """Send the final record and wait briefly for it to be acknowledged.
@@ -187,5 +292,6 @@ class NullReporter:
 
     async def start(self) -> None: ...
     async def attach(self, session: VoiceSession) -> None: ...
+    async def report_vad_final(self, session: VoiceSession) -> None: ...
     async def report_call_ended(self, call_id: str, result: dict[str, Any]) -> None: ...
     async def aclose(self) -> None: ...

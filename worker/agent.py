@@ -260,6 +260,13 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         await transport.aclose()
         await session.aclose()
 
+        # Trace first: the call-ended message is what removes the call from
+        # the live monitor, and a trace that arrives after that has nowhere to
+        # attach. Suppressed separately so a failed upload cannot stop the
+        # durable call record from being written.
+        with contextlib.suppress(Exception):
+            await reporter.report_vad_final(session)
+
         with contextlib.suppress(Exception):
             await reporter.report_call_ended(call_id, result)
         await reporter.aclose()

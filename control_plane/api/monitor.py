@@ -91,6 +91,9 @@ async def _handle_ingest(message: dict[str, Any]) -> None:
     elif kind == "snapshot":
         await hub.publish_snapshot(call_id, message.get("snapshot") or {})
 
+    elif kind == "vad":
+        await hub.publish_vad(call_id, message.get("vad") or {})
+
     elif kind == "call_ended":
         # Persist the durable record, then drop the live entry. A DB failure
         # here must not leave a ghost call pinned in the monitor.

@@ -84,6 +84,20 @@ class MonitorHub:
         call.updated_at = time.time()
         await self._broadcast({"type": "snapshot", "call_id": call_id, "snapshot": snapshot})
 
+    async def publish_vad(self, call_id: str, batch: dict[str, Any]) -> None:
+        """Per-frame VAD telemetry, batched by the worker.
+
+        Deliberately *not* stored on the LiveCall: at 50 frames a second this
+        is a stream, not state, and keeping it would grow without bound for
+        the whole call. A dashboard that connects late starts its VAD chart
+        from the moment it connected, which is the correct behaviour for a
+        live scope.
+        """
+        call = self._calls.get(call_id)
+        if call is not None:
+            call.updated_at = time.time()
+        await self._broadcast({"type": "vad", "call_id": call_id, "vad": batch})
+
     async def end_call(self, call_id: str, summary: dict[str, Any] | None = None) -> None:
         self._calls.pop(call_id, None)
         await self._broadcast(
