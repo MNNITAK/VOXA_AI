@@ -42,7 +42,10 @@ class AgentTemplate:
     config: dict[str, Any] = field(default_factory=dict)
 
 
-#: Asked for every template. Kept separate so a new vertical inherits them.
+#: Asked by every *vertical* template. Kept separate so a new industry
+#: inherits them. The general template below asks its own set, because what a
+#: vertical can assume (a clinic always has opening hours) a general business
+#: cannot.
 _COMMON_QUESTIONS: list[dict[str, Any]] = [
     {
         "key": "business_name",
@@ -64,6 +67,198 @@ _COMMON_QUESTIONS: list[dict[str, Any]] = [
         "required": False,
     },
 ]
+
+
+GENERAL = AgentTemplate(
+    id="general_business",
+    name="General business",
+    industry="general",
+    tagline="Describe your business in your own words and get an agent that knows it.",
+    description=(
+        "The starting point for any business. Rather than assuming an industry, "
+        "it asks what you do and puts your own description in front of the "
+        "model on every call. It answers, works out what the caller needs, and "
+        "captures their details so you can follow up."
+    ),
+    icon="building",
+    #: Two required questions, and one of them is a paragraph. Everything else
+    #: is optional and has a default that reads as a sensible instruction when
+    #: left blank - a business signing up should not have to answer six
+    #: questions before it can hear its own agent.
+    setup_questions=[
+        {
+            "key": "business_name",
+            "label": "What is your business called?",
+            "placeholder": "Aether",
+            "required": True,
+        },
+        {
+            "key": "business_description",
+            "label": "What does your business do?",
+            "placeholder": (
+                "We are an augmented reality gaming platform. Players use their "
+                "phone to play location-based games in their own city. We sell "
+                "monthly subscriptions and run events for schools and companies."
+            ),
+            "required": True,
+            "multiline": True,
+            "help": (
+                "Plain English, as much as you like. This goes to your agent on "
+                "every call, so anything you would tell a new hire belongs here — "
+                "what you sell, what it costs, what you do not do."
+            ),
+        },
+        {
+            "key": "caller_intents",
+            "label": "What do people usually call about?",
+            "placeholder": "Pricing, booking a company event, help with their account",
+            "required": False,
+            "multiline": True,
+            "help": "Optional. It shapes the questions your agent asks first.",
+        },
+        {
+            "key": "opening_hours",
+            "label": "When are you open?",
+            "placeholder": "Monday to Saturday, 9am to 10pm",
+            "required": False,
+            "help": "Leave blank if you have no fixed hours.",
+        },
+        {
+            "key": "location",
+            "label": "Where are you?",
+            "placeholder": "Allahabad",
+            "required": False,
+        },
+        {
+            "key": "escalation",
+            "label": "What should it do when it cannot help?",
+            "placeholder": "Take their number and tell them the team will call back",
+            "required": False,
+        },
+    ],
+    config={
+        "role": AgentRole.RECEPTIONIST,
+        "personality": Personality.FRIENDLY,
+        "speaking_style": SpeakingStyle.NATURAL,
+        "response_length": ResponseLength.SHORT,
+        "temperature": 0.4,
+        "goal": (
+            "Understand what the caller needs, answer it from what you know "
+            "about the business, and take their details so the business can "
+            "follow up."
+        ),
+        # The owner's own words are quoted rather than paraphrased into a
+        # persona. A general agent has no industry knowledge to fall back on,
+        # so the description IS its knowledge, and the boundary around it has
+        # to be explicit or the model fills the gaps itself.
+        "system_prompt": (
+            "You are the voice assistant for {{business_name}}. This is what "
+            "the business does, in the owner's own words:\n\n"
+            "{{business_description}}\n\n"
+            "You are speaking on the telephone, so keep every reply to one or "
+            "two short sentences. Everything you say about the business must "
+            "come from the description above."
+        ),
+        "conversation_instructions": (
+            "Open by greeting the caller and asking how you can help.\n"
+            "Find out who you are speaking to and what they need before going "
+            "into detail.\n"
+            "Callers usually want: {{caller_intents}}.\n"
+            "Our hours are {{opening_hours}}. Never promise anything outside "
+            "them.\n"
+            "If the caller asks where we are: {{location}}.\n"
+            "Before the call ends, make sure you have their name and a number "
+            "we can reach them on.\n"
+            "If you are asked something the description does not cover, say you "
+            "will have someone confirm it rather than guessing.\n"
+            "When you cannot help: {{escalation}}.\n"
+            "Never invent prices, availability, or services you were not given."
+        ),
+        "wait_for_greeting": False,
+        "first_message": "Hello, {{business_name}}, how can I help you?",
+        "end_call_message": "Thank you for calling {{business_name}}. Goodbye.",
+        # Deliberately industry-neutral. `reason_for_call` is a free string
+        # rather than an enum because the whole point of this template is that
+        # we do not know the business, and an enum we invented would silently
+        # discard every answer that did not match it.
+        "capture_fields": [
+            {
+                "name": "caller_name",
+                "label": "Name",
+                "type": CaptureType.STRING,
+                "description": "the caller's full name",
+                "required": True,
+                "maps_to": "name",
+            },
+            {
+                "name": "reason_for_call",
+                "label": "Reason for call",
+                "type": CaptureType.STRING,
+                "description": "why they called, in a few words",
+                "required": True,
+            },
+            {
+                "name": "callback_number",
+                "label": "Callback number",
+                "type": CaptureType.PHONE,
+                "description": "only if different from the number they called from",
+            },
+            {
+                "name": "email",
+                "label": "Email",
+                "type": CaptureType.EMAIL,
+                "description": "their email address, if given",
+                "maps_to": "email",
+            },
+            {
+                "name": "company",
+                "label": "Company",
+                "type": CaptureType.STRING,
+                "description": "the company they are calling from, if mentioned",
+                "maps_to": "company",
+            },
+            {
+                "name": "preferred_time",
+                "label": "Best time to call back",
+                "type": CaptureType.STRING,
+                "description": "when they said they are available, in their words",
+            },
+            {
+                "name": "needs_follow_up",
+                "label": "Needs follow-up",
+                "type": CaptureType.BOOLEAN,
+                "description": "true if someone from the business has to call them back",
+            },
+        ],
+        # Same stack as the vertical templates, and for the same reason: an
+        # agent that cannot dial on day one defeats a ten-minute setup.
+        "stt": {"links": [{"provider": "deepgram", "model": "nova-3"}]},
+        "tts": {"links": [{"provider": "deepgram", "model": "aura-2-thalia-en"}]},
+        "llm": {
+            "links": [
+                {"provider": "groq", "model": "llama-3.3-70b-versatile", "timeout_ms": 3_500},
+                {"provider": "groq", "model": "llama-3.1-8b-instant", "timeout_ms": 3_000},
+            ]
+        },
+        "turn_detection": {
+            "silence_ms": 600,
+            "incomplete_sentence_silence_ms": 1_400,
+            "response_delay_ms": 40,
+        },
+        # Every optional answer has a default that reads as a working
+        # instruction, because `build()` only overwrites a variable when the
+        # answer is non-empty. A blank default would leave "Our hours are ."
+        # in the prompt.
+        "variables": {
+            "business_name": "the business",
+            "business_description": "A business that takes enquiries by phone.",
+            "caller_intents": "general enquiries about the business",
+            "opening_hours": "not fixed — check before promising a time",
+            "location": "say you will have someone confirm the address",
+            "escalation": "take their name and number and tell them someone will call back",
+        },
+    },
+)
 
 
 DENTAL = AgentTemplate(
@@ -232,7 +427,9 @@ DENTAL = AgentTemplate(
 )
 
 
-TEMPLATES: tuple[AgentTemplate, ...] = (DENTAL,)
+#: General first — it is the right answer for almost everyone, and a vertical
+#: is the exception. The funnel defaults to whichever entry is `general`.
+TEMPLATES: tuple[AgentTemplate, ...] = (GENERAL, DENTAL)
 
 _BY_ID = {template.id: template for template in TEMPLATES}
 
