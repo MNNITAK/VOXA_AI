@@ -265,6 +265,33 @@ body:has(.voxa) {
   background-image: none;
 }
 
+/* The agent orb.
+ *
+ * The colour is passed in as a stack of gradients; this class supplies the
+ * film grain that makes the sphere read as a rendered object rather than a
+ * CSS circle. The grain is an feTurbulence tile rather than an image so it
+ * costs no request and stays crisp at any size.
+ *
+ * `isolation` keeps the overlay blending against the orb's own gradient
+ * instead of punching through to whatever the orb is sitting on. */
+.voxa-orb {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 9999px;
+}
+
+.voxa-orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.28;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)'/%3E%3C/svg%3E");
+}
+
 @keyframes voxa-wave {
   0%,
   100% {

@@ -40,8 +40,51 @@ const SIGNUP = "/start/signup";
  *  Content
  * ---------------------------------------------------------------------- */
 
-const ORB_MAYA =
-  "radial-gradient(circle at 32% 28%, oklch(88% 0.09 65), oklch(72% 0.16 40) 60%, oklch(58% 0.16 30))";
+/**
+ * Agent orbs.
+ *
+ * Each is a base colour with two or three offset blobs floated over it and an
+ * edge vignette on top. A single radial gradient reads as a CSS circle; the
+ * offset blobs are what make it read as a lit sphere, and the vignette is what
+ * stops it looking like a sticker on the card.
+ *
+ * Every stop is a percentage, so one definition serves the 38px picker swatch
+ * and the 56px hero without being redrawn. The film grain is not here — it
+ * comes from `.voxa-orb` in globals.css, which every orb must also carry.
+ *
+ * Layer order is CSS order: the first entry sits nearest the viewer.
+ */
+const VIGNETTE = "radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 52%, rgba(0,0,0,0.30) 100%)";
+
+const orbFrom = (...blobs: string[]) => [VIGNETTE, ...blobs].join(", ");
+
+const ORBS = {
+  /** Vivid orange. Maya, and the agent answering in the hero call card. */
+  warm: orbFrom(
+    "radial-gradient(circle at 32% 22%, oklch(90% 0.12 78) 0%, transparent 56%)",
+    "radial-gradient(circle at 74% 78%, oklch(56% 0.19 28) 0%, transparent 58%)",
+    "radial-gradient(circle at 50% 48%, oklch(71% 0.20 47) 0%, oklch(57% 0.19 34) 100%)",
+  ),
+  /** Violet running to magenta and cyan — the most saturated of the set. */
+  violet: orbFrom(
+    "radial-gradient(circle at 26% 20%, oklch(82% 0.15 318) 0%, transparent 52%)",
+    "radial-gradient(circle at 74% 32%, oklch(76% 0.15 352) 0%, transparent 48%)",
+    "radial-gradient(circle at 28% 80%, oklch(72% 0.16 252) 0%, transparent 54%)",
+    "radial-gradient(circle at 55% 55%, oklch(63% 0.20 297) 0%, oklch(49% 0.19 288) 100%)",
+  ),
+  /** Dark mahogany lit by a pale lilac edge. Reads serious next to the rest. */
+  mahogany: orbFrom(
+    "radial-gradient(circle at 14% 44%, oklch(86% 0.06 322) 0%, transparent 46%)",
+    "radial-gradient(circle at 42% 20%, oklch(66% 0.09 26) 0%, transparent 52%)",
+    "radial-gradient(circle at 60% 62%, oklch(40% 0.07 40) 0%, oklch(25% 0.05 32) 100%)",
+  ),
+  /** Pale sage. Kept light, and leaning on the vignette to hold its edge. */
+  sage: orbFrom(
+    "radial-gradient(circle at 34% 24%, oklch(96% 0.02 150) 0%, transparent 58%)",
+    "radial-gradient(circle at 72% 74%, oklch(70% 0.05 168) 0%, transparent 56%)",
+    "radial-gradient(circle at 50% 50%, oklch(87% 0.04 156) 0%, oklch(71% 0.05 164) 100%)",
+  ),
+} as const;
 
 type ScriptLine = { text: string; agent: boolean };
 
@@ -84,7 +127,7 @@ const VOICES = [
     name: "Friendly Sarah",
     role: "Receptionist",
     langs: "English, Hindi",
-    orb: "radial-gradient(circle at 32% 28%, oklch(90% 0.07 300), oklch(72% 0.15 285) 60%, oklch(60% 0.16 270))",
+    orb: ORBS.violet,
     traits: [
       { label: "Tone", value: "Warm, unhurried" },
       { label: "Best for", value: "Inbound calls" },
@@ -100,7 +143,7 @@ const VOICES = [
     name: "Professional Alex",
     role: "Sales",
     langs: "English",
-    orb: "radial-gradient(circle at 32% 28%, oklch(90% 0.07 220), oklch(72% 0.13 215) 60%, oklch(58% 0.14 220))",
+    orb: ORBS.mahogany,
     traits: [
       { label: "Tone", value: "Direct, polished" },
       { label: "Best for", value: "Outbound calls" },
@@ -119,7 +162,7 @@ const VOICES = [
     name: "Warm Maya",
     role: "Customer support",
     langs: "English, Hindi, Tamil",
-    orb: "radial-gradient(circle at 32% 28%, oklch(90% 0.08 65), oklch(74% 0.16 42) 60%, oklch(58% 0.16 32))",
+    orb: ORBS.warm,
     traits: [
       { label: "Tone", value: "Patient, reassuring" },
       { label: "Best for", value: "Support lines" },
@@ -138,7 +181,7 @@ const VOICES = [
     name: "Confident James",
     role: "Lead qualification",
     langs: "English",
-    orb: "radial-gradient(circle at 32% 28%, oklch(86% 0.06 150), oklch(68% 0.12 150) 60%, oklch(54% 0.12 155))",
+    orb: ORBS.sage,
     traits: [
       { label: "Tone", value: "Crisp, curious" },
       { label: "Best for", value: "Enquiry triage" },
@@ -672,7 +715,7 @@ export function Landing() {
             />
             <div className="relative mb-5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <span className="h-11 w-11 shrink-0 rounded-full" style={{ background: ORB_MAYA }} />
+                <span className="voxa-orb h-11 w-11 shrink-0" style={{ backgroundImage: ORBS.warm }} />
                 <div>
                   <div className="text-[15px] font-bold">Maya · Front desk</div>
                   <div className="text-xs text-[var(--v-muted)]">Smile Dental Clinic</div>
@@ -782,8 +825,8 @@ export function Landing() {
                   )}
                 >
                   <span
-                    className="h-[38px] w-[38px] shrink-0 rounded-full"
-                    style={{ background: v.orb }}
+                    className="voxa-orb h-[38px] w-[38px] shrink-0"
+                    style={{ backgroundImage: v.orb }}
                   />
                   <span className="min-w-0">
                     <span className="block text-base font-bold">{v.name}</span>
@@ -797,8 +840,8 @@ export function Landing() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5">
                   <span
-                    className="h-14 w-14 shrink-0 rounded-full"
-                    style={{ background: activeVoice.orb, animation: "voxa-floaty 7s ease-in-out infinite" }}
+                    className="voxa-orb h-14 w-14 shrink-0"
+                    style={{ backgroundImage: activeVoice.orb, animation: "voxa-floaty 7s ease-in-out infinite" }}
                   />
                   <div>
                     <div className="text-[22px] font-bold tracking-[-0.02em]">{activeVoice.name}</div>
@@ -945,7 +988,7 @@ export function Landing() {
                   </span>
                 </div>
                 <div className="flex items-center gap-3.5 rounded-2xl bg-[var(--v-surface-3)] p-4">
-                  <span className="h-10 w-10 shrink-0 rounded-full" style={{ background: ORB_MAYA }} />
+                  <span className="voxa-orb h-10 w-10 shrink-0" style={{ backgroundImage: ORBS.warm }} />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold">
                       &ldquo;Smile Dental Clinic, this is Maya. How can I help you today?&rdquo;
