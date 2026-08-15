@@ -14,6 +14,7 @@ import {
   Field,
   Input,
   Skeleton,
+  Textarea,
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -135,11 +136,20 @@ export default function WizardPage() {
           <div className="space-y-4">
             {chosen.setup_questions.map((question) => (
               <Field key={question.key} label={question.label} hint={question.help}>
-                <Input
-                  value={answers[question.key] ?? ""}
-                  onChange={(v) => setAnswers({ ...answers, [question.key]: v })}
-                  placeholder={question.placeholder}
-                />
+                {question.multiline ? (
+                  <Textarea
+                    value={answers[question.key] ?? ""}
+                    onChange={(v) => setAnswers({ ...answers, [question.key]: v })}
+                    placeholder={question.placeholder}
+                    rows={6}
+                  />
+                ) : (
+                  <Input
+                    value={answers[question.key] ?? ""}
+                    onChange={(v) => setAnswers({ ...answers, [question.key]: v })}
+                    placeholder={question.placeholder}
+                  />
+                )}
               </Field>
             ))}
 

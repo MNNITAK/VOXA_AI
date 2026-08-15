@@ -226,6 +226,8 @@ export interface AgentTemplate {
     placeholder?: string;
     required: boolean;
     help?: string;
+    /** Render a textarea. Set on questions whose honest answer is a paragraph. */
+    multiline?: boolean;
   }>;
   captures: string[];
 }
