@@ -26,6 +26,7 @@ from control_plane.api import (
     monitor,
     numbers,
     providers,
+    vad,
 )
 from control_plane.api.deps import require_api_key
 from control_plane.db.session import dispose_db, init_db
@@ -105,6 +106,9 @@ app.include_router(numbers.router, prefix=API_PREFIX, dependencies=_protected)
 app.include_router(campaigns.router, prefix=API_PREFIX, dependencies=_protected)
 app.include_router(providers.router, prefix=API_PREFIX, dependencies=_protected)
 app.include_router(analytics.router, prefix=API_PREFIX, dependencies=_protected)
+# Mounted under the same /calls prefix as the call router: a VAD trace is a
+# property of a call, not a separate resource.
+app.include_router(vad.router, prefix=API_PREFIX, dependencies=_protected)
 app.include_router(monitor.router, prefix=API_PREFIX)
 
 
