@@ -84,6 +84,7 @@ async def overview(
         "config": row.config,
         "frame_ms": row.frame_ms,
         "frame_count": row.frame_count,
+        "started_epoch": row.started_epoch,
         # Surfaced rather than hidden: a hole in the timeline changes how the
         # charts should be read, and the UI says so.
         "dropped_chunks": row.dropped_chunks,

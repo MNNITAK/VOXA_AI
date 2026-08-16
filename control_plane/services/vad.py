@@ -69,6 +69,7 @@ async def ingest_chunks(
     row.agent_id = header.get("agent_id") or row.agent_id
     row.format_version = int(header.get("format_version", 1))
     row.frame_ms = float(header.get("frame_ms", 20.0))
+    row.started_epoch = float(header.get("started_epoch", row.started_epoch or 0.0))
     row.algorithm = str(config.get("algorithm", ""))
     row.config_version = int(config.get("config_version", 0))
     row.config = config

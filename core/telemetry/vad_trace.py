@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import sys
+import time
 import zlib
 from array import array
 from dataclasses import dataclass
@@ -154,6 +155,13 @@ class VADTraceRecorder:
         self.chunk_frames = max(1, chunk_frames)
         self.max_pending = max(1, max_pending)
         self.enabled = enabled
+
+        #: Wall clock at construction, i.e. frame 0. Transcript and event
+        #: timestamps are epoch seconds; without this anchor the debugger can
+        #: only *guess* how the two timelines line up, and a guess is useless
+        #: for exactly the question the overlay exists to answer - did STT hear
+        #: what VAD saw, at the same moment?
+        self.started_epoch = time.time()
 
         self.frame_index = 0
         self.dropped_chunks = 0
@@ -311,6 +319,7 @@ class VADTraceRecorder:
             "session_id": self.session_id,
             "agent_id": self.agent_id,
             "frame_ms": self.frame_ms,
+            "started_epoch": self.started_epoch,
             "frames": self.frame_index,
             "dropped_chunks": self.dropped_chunks,
             "config": self.config,

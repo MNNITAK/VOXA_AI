@@ -494,6 +494,10 @@ class VadSession(Base, TimestampMixin, WorkspaceMixin):
 
     frame_ms: Mapped[float] = mapped_column(Float, default=20.0)
     frame_count: Mapped[int] = mapped_column(Integer, default=0)
+    #: Epoch seconds of frame 0, so transcript and engine events - which carry
+    #: epoch timestamps - can be placed on the trace's millisecond axis exactly
+    #: rather than approximately.
+    started_epoch: Mapped[float] = mapped_column(Float, default=0.0)
     #: Chunks the worker had to discard under back-pressure. Non-zero means the
     #: timeline has a hole, and the UI must say so rather than draw a
     #: continuous line through missing data.
