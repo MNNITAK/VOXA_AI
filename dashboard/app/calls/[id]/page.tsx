@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, RotateCcw } from "lucide-react";
+import { Activity, ArrowLeft, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 
@@ -117,6 +117,11 @@ export default function CallDetailPage() {
                 <RotateCcw className="h-3.5 w-3.5" /> Retry
               </Button>
             )}
+            <Link href={`/calls/${params.id}/vad`}>
+              <Button>
+                <Activity className="h-3.5 w-3.5" /> VAD analysis
+              </Button>
+            </Link>
             <Link href="/calls">
               <Button variant="ghost">
                 <ArrowLeft className="h-3.5 w-3.5" /> Back
