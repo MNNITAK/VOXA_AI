@@ -470,3 +470,114 @@ export interface Paginated<T> {
   limit: number;
   offset: number;
 }
+
+
+/* ------------------------------------------------------------------ */
+/*  VAD debugger                                                       */
+/* ------------------------------------------------------------------ */
+
+/** Exactly the parameters the detector was deciding with on this call. */
+export interface VadConfig {
+  algorithm: string;
+  config_version: number;
+  sample_rate: number;
+  frame_ms: number;
+  start_ratio: number;
+  continue_ratio: number;
+  min_energy: number;
+  onset_frames: number;
+  hangover_frames: number;
+  hangover_ms: number;
+  noise_window_frames: number;
+  noise_percentile: number;
+  noise_alpha_down: number;
+  noise_alpha_up: number;
+  sensitivity: number;
+}
+
+/**
+ * One point on a chart.
+ *
+ * Keys are terse because there are up to 2,000 of them per response and the
+ * names would otherwise dominate the payload. Bucketed points carry the `_min`
+ * / `_max` / `*_fail` extras; raw 20ms frames do not.
+ */
+export interface VadPoint {
+  i: number;
+  /** Milliseconds since the first audio frame of the call. */
+  t: number;
+  e: number;
+  nf: number;
+  snr: number;
+  /** The threshold actually in force - start_ratio or continue_ratio. */
+  r: number;
+  sa: boolean;
+  s1: boolean;
+  s0: boolean;
+  ag: boolean;
+  cs: number;
+  cq: number;
+  st: "quiet" | "starting" | "speaking" | "stopping";
+  ep?: boolean;
+  sp?: boolean;
+  sc?: boolean;
+  n?: number;
+  e_min?: number;
+  e_max?: number;
+  snr_min?: number;
+  snr_max?: number;
+  ep_fail?: number;
+  sp_fail?: number;
+}
+
+export interface VadIssue {
+  kind: string;
+  start_ms: number;
+  end_ms: number;
+  title: string;
+  detail: string;
+  severity: "info" | "warn" | "danger";
+}
+
+export interface VadOverview {
+  call_id: string;
+  available: boolean;
+  agent_id?: string | null;
+  algorithm?: string;
+  config_version?: number;
+  config?: VadConfig;
+  frame_ms?: number;
+  frame_count?: number;
+  /** Epoch seconds of frame 0 - the anchor that puts transcript lines on the
+   *  same axis as VAD frames without guessing. */
+  started_epoch?: number;
+  dropped_chunks?: number;
+  summary?: Record<string, number>;
+  issues?: VadIssue[];
+}
+
+export interface VadSeries {
+  call_id: string;
+  from_ms: number | null;
+  to_ms: number | null;
+  frame_ms: number;
+  config: VadConfig;
+  resolution_ms: number;
+  /** False when the window was small enough to return raw 20ms frames. */
+  bucketed: boolean;
+  bucket_frames?: number;
+  points: VadPoint[];
+}
+
+export interface VadSegment {
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  frames: number;
+  peak_energy: number;
+  median_energy: number;
+  mean_snr: number;
+  agent_audible_frames: number;
+  agent_overlap: number;
+  open: boolean;
+}

@@ -23,6 +23,11 @@ import type {
   ProviderInfo,
   SystemHealth,
   TimeseriesPoint,
+  VadConfig,
+  VadOverview,
+  VadPoint,
+  VadSegment,
+  VadSeries,
   Voice,
 } from "./types";
 
@@ -239,6 +244,22 @@ export const api = {
       get<{ configured: boolean; trunks: Array<{ id: string; name: string; numbers: string[] }>; rules: Array<{ id: string; name: string }>; problem?: string }>(
         "/numbers/telephony/inbound-status",
       ),
+  },
+
+  /** VAD debugger. Reads are resolution-aware: pass the window you are
+   *  looking at and the number of points you can draw, and the server decides
+   *  between buckets and raw 20ms frames. */
+  vad: {
+    overview: (callId: string) => get<VadOverview>(`/calls/${callId}/vad`),
+    series: (callId: string, params: { from_ms?: number; to_ms?: number; max_points?: number } = {}) =>
+      get<VadSeries>(`/calls/${callId}/vad/series${query(params)}`),
+    /** Un-aggregated frames for a narrow window - the inspector's payload. */
+    frames: (callId: string, from_ms: number, to_ms: number) =>
+      get<{ frames: VadPoint[]; config: VadConfig }>(
+        `/calls/${callId}/vad/frames${query({ from_ms, to_ms })}`,
+      ),
+    segments: (callId: string) =>
+      get<{ segments: VadSegment[] }>(`/calls/${callId}/vad/segments`),
   },
 
   templates: {
