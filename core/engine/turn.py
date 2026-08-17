@@ -88,6 +88,15 @@ class TurnDetector:
     _vad_speech: bool = False
     _endpoint_pending_since: float | None = None
     _last_commit_at: float = 0.0
+    #: Silence since we started waiting, counted in *audio* rather than wall
+    #: clock. Endpointing decides how long a caller has been quiet, and the
+    #: only thing that actually knows that is the audio. The wall clock agrees
+    #: on a healthy live call and diverges exactly when it matters least to be
+    #: wrong - a stalled event loop, a burst of buffered frames.
+    _audio_silence_ms: float = 0.0
+    #: Previous value of the VAD's own silence accumulator, so we can take
+    #: deltas off it rather than duplicating the frame arithmetic.
+    _last_vad_silence_ms: float = 0.0
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
@@ -107,17 +116,27 @@ class TurnDetector:
         self._last_audio_at = now
         self._vad_speech = result.is_speech
 
+        # The VAD's accumulator only resets on a new onset, so a delta counts
+        # exactly the silent frames since the last one.
+        delta = max(0.0, result.silence_duration_ms - self._last_vad_silence_ms)
+        self._last_vad_silence_ms = result.silence_duration_ms
+        self._audio_silence_ms = 0.0 if result.is_speech else self._audio_silence_ms + delta
+
         if result.speech_started:
             if self.state in (TurnState.IDLE, TurnState.COMMITTED):
                 self._begin_turn(now)
             self.state = TurnState.USER_SPEAKING
             self._last_speech_at = now
+            self._audio_silence_ms = 0.0
         elif result.is_speech:
             self.state = TurnState.USER_SPEAKING
             self._last_speech_at = now
         elif result.speech_ended and self.state == TurnState.USER_SPEAKING:
             self.state = TurnState.AWAITING_ENDPOINT
+            # Both clocks restart here so they measure the same span: silence
+            # since we began waiting, not since the VAD last heard a syllable.
             self._last_speech_at = now
+            self._audio_silence_ms = 0.0
 
     def on_transcript(self, transcript: Transcript) -> None:
         """Feed an STT result."""
@@ -156,6 +175,7 @@ class TurnDetector:
         self._endpoint_pending_since = None
         self._turn_started_at = now
         self._last_speech_at = now
+        self._audio_silence_ms = 0.0
 
     # -- decision ----------------------------------------------------------
 
@@ -183,7 +203,10 @@ class TurnDetector:
         now = time.monotonic()
         text = self.current_text
         duration_ms = (now - self._turn_started_at) * 1000
-        silence_ms = (now - self._last_speech_at) * 1000
+        # Whichever clock has seen more silence. They agree on a live call;
+        # taking the larger means neither a stalled transport nor a burst of
+        # buffered audio can hold a finished turn open.
+        silence_ms = max((now - self._last_speech_at) * 1000, self._audio_silence_ms)
 
         # Hard ceiling: someone is monologuing or the line is stuck open.
         if duration_ms >= self.config.max_turn_ms and text:
@@ -192,30 +215,47 @@ class TurnDetector:
         if not text:
             return TurnDecision()
 
-        # The provider reported end-of-utterance. This is both faster and more
-        # accurate than our own timer, so it is the preferred signal.
+        # The provider reported end-of-utterance. It is faster than our own
+        # timer and worth acting on - but it is *evidence*, not a verdict.
+        #
+        # Deepgram declares an utterance over after 300 ms of trailing silence,
+        # which is endpointing tuned for transcription, not for conversation.
+        # Measured across 130 turns of real calls it decided 72% of them, and
+        # it splits sentences: "I had a problem while playing your" committed as
+        # one turn and "treasure hunt." as the next, firing two LLM replies for
+        # one thought. This branch used to commit outright, so `looks_complete`
+        # - which would have held that turn open, "your" being a continuation
+        # word - was never consulted on the majority of turns.
+        #
+        # So the endpoint now *shortens* the wait rather than removing it, and
+        # the same completeness test governs both paths below.
         if self._provider_endpoint:
+            floor_ms = self._endpoint_floor_ms(text)
+
             if not self._vad_speech:
-                # ...but only once per burst of speech. Deepgram fragments a
-                # continuous sentence into several finals, each carrying an
-                # endpoint, and committing every one produced a storm of turns:
-                # a live call went "What's on" -> "dental" -> "dental supports"
-                # in 1.7 s, firing three LLM responses that each cancelled the
-                # previous one mid-playback. The caller heard fragments, and the
-                # answer to what they actually said arrived a turn late.
-                #
-                # Inside the cooldown the provider endpoint is not enough on its
-                # own; the caller has to actually go quiet.
+                # The cooldown is a second, stricter guard against the same
+                # fragmentation: Deepgram emits several finals for one
+                # continuous sentence, each carrying an endpoint. A live call
+                # went "What's on" -> "dental" -> "dental supports" in 1.7 s,
+                # firing three LLM responses that each cancelled the previous
+                # one mid-playback.
                 if self._since_commit_ms(now) < self.COMMIT_COOLDOWN_MS:
-                    if silence_ms < self.config.silence_ms:
-                        return TurnDecision()
+                    floor_ms = max(floor_ms, self.config.silence_ms)
+                if silence_ms < floor_ms:
+                    return TurnDecision()
                 return self._commit(text, "provider_endpoint", duration_ms)
+
+            # VAD still hears speech while the provider says the turn is over.
+            # Trusting the provider quickly is right when the caller has
+            # genuinely finished and our energy threshold is simply latched on
+            # noise - but not when the words themselves say more is coming.
             waited_ms = (
                 (now - self._endpoint_pending_since) * 1000
                 if self._endpoint_pending_since
                 else 0.0
             )
-            if waited_ms >= self.VAD_DISAGREEMENT_GRACE_MS:
+            grace_ms = max(self.VAD_DISAGREEMENT_GRACE_MS, floor_ms)
+            if waited_ms >= grace_ms:
                 return self._commit(text, "provider_endpoint_vad_disagree", duration_ms)
             return TurnDecision()
 
@@ -235,6 +275,19 @@ class TurnDetector:
             return self._commit(text, reason, duration_ms)
 
         return TurnDecision()
+
+    def _endpoint_floor_ms(self, text: str) -> float:
+        """Silence required before a provider endpoint may close the turn.
+
+        The same completeness test the silence timer uses, applied to the
+        provider path so the two agree. A finished-sounding sentence needs only
+        a token pause, so "yes" and "next Tuesday" stay snappy; one that trails
+        off gets the full incomplete-sentence window, because the provider
+        calling it done is exactly the judgement we do not trust mid-thought.
+        """
+        if looks_complete(text):
+            return float(self.config.provider_endpoint_silence_ms)
+        return float(self.config.incomplete_sentence_silence_ms)
 
     def _since_commit_ms(self, now: float) -> float:
         if not self._last_commit_at:
@@ -279,6 +332,7 @@ class TurnDetector:
         self._language = None
         self._provider_endpoint = False
         self._last_speech_at = time.monotonic()
+        self._audio_silence_ms = 0.0
 
 
 def looks_complete(text: str) -> bool:

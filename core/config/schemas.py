@@ -245,6 +245,17 @@ class TurnDetectionConfig(_Base):
     #: Wait this long after the caller stops before the agent speaks. A small
     #: pause reads as natural; zero reads as robotic interruption.
     response_delay_ms: int = Field(default=120, ge=0, le=2_000)
+    #: Silence still required after the STT provider reports end-of-utterance.
+    #:
+    #: A provider endpoint is evidence, not a verdict. Deepgram declares an
+    #: utterance over after 300 ms of trailing silence, which is tuned for
+    #: transcription rather than conversation - measured on real calls it
+    #: decided 72% of turns and split single sentences across two of them.
+    #: Keeping a floor here means the endpoint *shortens* the wait instead of
+    #: removing it, so short complete answers stay fast while the caller who
+    #: pauses mid-thought is still protected by
+    #: :attr:`incomplete_sentence_silence_ms`.
+    provider_endpoint_silence_ms: int = Field(default=250, ge=0, le=2_000)
 
 
 # --------------------------------------------------------------------------- #
