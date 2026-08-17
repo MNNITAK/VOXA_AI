@@ -376,12 +376,24 @@ def test_bare_endpoint_marker_still_closes_a_turn():
     from core.engine.turn import TurnDetector
     from core.providers.base import Transcript
 
-    detector = TurnDetector(TurnDetectionConfig())
+    config = TurnDetectionConfig()
+    detector = TurnDetector(config)
     detector.on_transcript(Transcript(text="book me a table", is_final=True))
 
     # No words, but it is the provider saying "they stopped talking".
     detector.on_transcript(Transcript(text="", is_final=True, endpoint=True))
 
+    # The marker must arm the endpoint - that is what this test guards, and
+    # what the `is_empty` early return used to swallow.
+    assert detector._provider_endpoint, "the empty UtteranceEnd was discarded"
+
+    # It no longer *commits* on the spot. "book me a table" carries no terminal
+    # punctuation and could well continue ("...for four"), so it gets the
+    # incomplete-sentence window before the provider is believed. See
+    # tests/test_turn_endpointing.py for why.
+    assert not detector.evaluate().should_commit
+
+    detector._last_speech_at -= config.incomplete_sentence_silence_ms / 1000
     decision = detector.evaluate()
     assert decision.should_commit
     assert decision.text == "book me a table"

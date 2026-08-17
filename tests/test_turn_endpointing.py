@@ -1,0 +1,265 @@
+"""Endpointing: when a provider endpoint may close a caller's turn.
+
+These tests exist because of a measurement, not a hunch. Across 130 turns of
+real calls the commit reasons were:
+
+    provider_endpoint                63.1%
+    provider_endpoint_vad_disagree    9.2%
+    silence_complete                 26.9%
+    silence_incomplete                0.8%
+
+72% of turns were decided by the STT provider, and the long grace window for a
+caller trailing off mid-sentence fired once in 130 turns. The consequence is in
+the transcripts:
+
+    provider_endpoint  1879ms  "I had a problem while playing your"
+    provider_endpoint   576ms  "treasure hunt."
+
+One sentence, two turns, two LLM replies. The first ends in "your", a
+continuation word, so ``looks_complete`` would have held it open - but the
+provider-endpoint branch never called it.
+
+The detector is driven directly here rather than through a VoiceSession: the
+behaviour under test is arithmetic over timers, and a real session would make
+the test about audio plumbing instead.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from core.config.schemas import TurnDetectionConfig
+from core.engine.turn import TurnDetector, looks_complete
+from core.engine.vad import VADResult
+from core.providers.base import Transcript
+
+
+def speech(*, started: bool = False, ended: bool = False, is_speech: bool = True) -> VADResult:
+    return VADResult(
+        is_speech=is_speech,
+        energy=0.05,
+        noise_floor=0.005,
+        snr=10.0,
+        speech_started=started,
+        speech_ended=ended,
+    )
+
+
+SILENCE = VADResult(is_speech=False, energy=0.001, noise_floor=0.005, snr=0.2)
+
+
+def detector(**overrides) -> TurnDetector:
+    return TurnDetector(TurnDetectionConfig(**overrides))
+
+
+def say(
+    det: TurnDetector,
+    text: str,
+    *,
+    endpoint: bool = True,
+    final: bool = True,
+) -> None:
+    """Deliver caller speech, then the provider's verdict on it."""
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text=text, is_final=final, endpoint=endpoint, provider="deepgram")
+    )
+    det.on_vad(speech(ended=True, is_speech=False))
+
+
+def advance(det: TurnDetector, ms: float) -> None:
+    """Rewind the detector's clocks, standing in for the passage of time."""
+    seconds = ms / 1000
+    det._last_speech_at -= seconds
+    det._turn_started_at -= seconds
+    if det._endpoint_pending_since is not None:
+        det._endpoint_pending_since -= seconds
+
+
+# --------------------------------------------------------------------------- #
+#  The observed failure
+# --------------------------------------------------------------------------- #
+
+
+def test_trailing_sentence_is_not_committed_on_a_provider_endpoint() -> None:
+    """The exact utterance that was split on a live call.
+
+    Deepgram reported end-of-utterance 300 ms into a pause. The caller was
+    mid-thought, and the words say so.
+    """
+    det = detector(incomplete_sentence_silence_ms=1_400, provider_endpoint_silence_ms=250)
+    say(det, "I had a problem while playing your")
+
+    assert not looks_complete("I had a problem while playing your")
+
+    # Deepgram's own endpoint has already fired at this point.
+    advance(det, 300)
+    assert not det.evaluate().should_commit, "committed mid-sentence on a provider endpoint"
+
+    # Still protected well past the old behaviour.
+    advance(det, 600)  # 900ms total
+    assert not det.evaluate().should_commit
+
+    # Once the full incomplete-sentence window has passed, the caller really
+    # has stopped, and holding the turn open any longer is its own bug.
+    advance(det, 600)  # 1500ms total
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.text == "I had a problem while playing your"
+
+
+def test_one_sentence_across_two_finals_becomes_one_turn() -> None:
+    """The split itself: both halves must land in a single commit."""
+    det = detector(incomplete_sentence_silence_ms=1_400, provider_endpoint_silence_ms=250)
+
+    say(det, "I had a problem while playing your")
+    advance(det, 300)
+    assert not det.evaluate().should_commit
+
+    # The caller carries on; the rest of the sentence arrives.
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text="treasure hunt.", is_final=True, endpoint=True, provider="deepgram")
+    )
+    det.on_vad(speech(ended=True, is_speech=False))
+
+    advance(det, 300)
+    decision = det.evaluate()
+    assert decision.should_commit, "the completed sentence should now commit"
+    assert decision.text == "I had a problem while playing your treasure hunt."
+
+
+# --------------------------------------------------------------------------- #
+#  Snappiness must survive
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("text", ["Yes.", "Okay.", "Next Tuesday.", "Twelve thirty."])
+def test_short_complete_answers_stay_fast(text: str) -> None:
+    """The fix must not make the agent sluggish on ordinary short replies."""
+    det = detector(provider_endpoint_silence_ms=250, incomplete_sentence_silence_ms=1_400)
+    say(det, text)
+
+    advance(det, 100)
+    assert not det.evaluate().should_commit, "committed before the floor"
+
+    advance(det, 200)  # 300ms total
+    decision = det.evaluate()
+    assert decision.should_commit, f"{text!r} should commit promptly"
+    assert decision.reason == "provider_endpoint"
+
+
+def test_a_zero_floor_restores_the_old_immediate_commit() -> None:
+    """The knob genuinely controls the behaviour, including all the way off."""
+    det = detector(provider_endpoint_silence_ms=0)
+    say(det, "Yes.")
+    assert det.evaluate().should_commit
+
+
+# --------------------------------------------------------------------------- #
+#  The VAD-disagreement path
+# --------------------------------------------------------------------------- #
+
+
+def test_disagreement_path_also_respects_completeness() -> None:
+    """9.2% of turns took this path, and it committed after 400ms regardless.
+
+    VAD still reporting speech while the provider says the turn is over is
+    usually our energy threshold latched onto noise - but not when the words
+    themselves say more is coming.
+    """
+    det = detector(incomplete_sentence_silence_ms=1_400)
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(
+            text="I wanted to ask about the", is_final=True, endpoint=True, provider="deepgram"
+        )
+    )
+    # VAD never drops out - noise keeps it latched.
+    det.on_vad(speech())
+
+    advance(det, 500)  # past the old 400ms grace
+    assert not det.evaluate().should_commit, "committed mid-sentence on VAD disagreement"
+
+    advance(det, 1_000)  # 1500ms total
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint_vad_disagree"
+
+
+def test_disagreement_still_rescues_a_finished_sentence() -> None:
+    """The deadlock this path exists for must keep working.
+
+    A quiet caller whose speech never clears our energy threshold, or a line
+    where noise keeps VAD latched: the provider is the only signal, and
+    refusing to trust it is how the agent goes silent for the rest of the call.
+    """
+    det = detector()
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text="That works for me.", is_final=True, endpoint=True, provider="deepgram")
+    )
+    det.on_vad(speech())  # VAD disagrees, permanently
+
+    advance(det, 500)
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint_vad_disagree"
+
+
+# --------------------------------------------------------------------------- #
+#  Guards on the surrounding behaviour
+# --------------------------------------------------------------------------- #
+
+
+def test_silence_timer_path_is_untouched() -> None:
+    """No provider endpoint: the original timer behaviour must be unchanged."""
+    det = detector(silence_ms=600)
+    say(det, "That works for me.", endpoint=False)
+
+    advance(det, 300)
+    assert not det.evaluate().should_commit
+
+    advance(det, 400)  # 700ms total
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "silence_complete"
+
+
+def test_commit_cooldown_still_raises_the_floor() -> None:
+    """Back-to-back endpoints inside the cooldown need real silence."""
+    det = detector(silence_ms=600, provider_endpoint_silence_ms=250)
+
+    say(det, "Yes.")
+    advance(det, 300)
+    assert det.evaluate().should_commit
+
+    # A second endpoint immediately after: the cooldown lifts the floor from
+    # 250ms to silence_ms, so the short window is not enough.
+    say(det, "Okay.")
+    advance(det, 300)
+    assert not det.evaluate().should_commit
+
+    advance(det, 400)  # 700ms total
+    assert det.evaluate().should_commit
+
+
+def test_max_turn_duration_still_wins() -> None:
+    """The monologue ceiling must not be blocked by the new floor."""
+    det = detector(max_turn_ms=5_000, incomplete_sentence_silence_ms=6_000)
+    say(det, "so I was thinking that maybe we could")
+
+    advance(det, 6_000)
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "max_turn_duration"
+
+
+def test_empty_transcript_never_commits() -> None:
+    det = detector()
+    det.on_vad(speech(started=True))
+    det.on_vad(speech(ended=True, is_speech=False))
+    advance(det, 5_000)
+    assert not det.evaluate().should_commit

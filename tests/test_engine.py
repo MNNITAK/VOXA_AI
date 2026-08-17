@@ -72,6 +72,20 @@ def _clean_state():
     BREAKERS.reset()
 
 
+#: Trailing quiet long enough to close a turn.
+#:
+#: Endpointing now applies a silence floor even when the STT provider reports
+#: end-of-utterance, so a turn needs real silence after it rather than just a
+#: provider endpoint. These tests used to feed 120-200ms because the endpoint
+#: committed instantly; that bypass is the defect fixed in
+#: tests/test_turn_endpointing.py, and this is what the contract costs.
+CLOSING_QUIET_MS = 400
+
+#: Same, for an utterance with no terminal punctuation - it gets the longer
+#: incomplete-sentence window before the provider is believed.
+CLOSING_QUIET_INCOMPLETE_MS = 1_300
+
+
 async def feed(session: VoiceSession, audio: bytes, *, chunk_ms: float = 20.0) -> None:
     """Push audio in realistic frame-sized pieces."""
     frame = int(session.input_format.bytes_per_second * chunk_ms / 1000)
@@ -129,7 +143,7 @@ async def test_full_turn_produces_a_response():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("I'd like to book an appointment.")
-    await feed(session, quiet(200))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.5)
 
     said = " ".join(fakes.FakeTTS.spoken)
@@ -153,7 +167,7 @@ async def test_llm_failover_switches_provider_mid_call():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("Are you still there?")
-    await feed(session, quiet(200))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.6)
 
     assert failovers, "expected a failover event"
@@ -174,7 +188,7 @@ async def test_circuit_breaker_opens_and_skips_dead_provider():
     assert stream is not None
     for i in range(4):
         stream.inject(f"message {i}")
-        await feed(session, quiet(150))
+        await feed(session, quiet(CLOSING_QUIET_MS))
         await settle(0.3)
 
     breaker = next(b for k, b in BREAKERS.all().items() if "fake_llm" in k)
@@ -214,7 +228,7 @@ async def test_barge_in_truncates_history_to_what_was_heard():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("Tell me about your services.")
-    await feed(session, quiet(150))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.3)
 
     assert session.state is SessionState.SPEAKING, "agent should be mid-utterance"
@@ -268,7 +282,7 @@ async def test_back_to_back_utterances_both_deliver_audio():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("I'd like to book a table.")
-    await feed(session, quiet(120))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     # The reply is two sentences at 50 ms/slice, and the turn is not complete
     # until every one has been written to playback.
     await settle(2.5)
@@ -315,7 +329,7 @@ async def test_no_barge_in_before_any_audio_reaches_the_caller():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("I'd like to book a table.")
-    await feed(session, quiet(120))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.15)
 
     # Caller talks while the agent is mid-synthesis but before audio played.
@@ -347,12 +361,15 @@ async def test_superseded_generation_does_not_leak_audio():
     assert stream is not None
 
     stream.inject("first question")
-    await feed(session, quiet(120))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await asyncio.sleep(0.08)
 
     generation_before = session._generation
     stream.inject("second question")  # supersedes the first mid-flight
-    await feed(session, quiet(120))
+    # Enough silence to close the second turn. `feed` pushes audio faster than
+    # real time, so the first reply is still being synthesised when this lands -
+    # which is the collision this test is about.
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.6)
 
     assert session._generation > generation_before
@@ -390,7 +407,7 @@ async def test_tool_call_round_trip():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("What time is it?")
-    await feed(session, quiet(150))
+    await feed(session, quiet(CLOSING_QUIET_MS))
     await settle(0.7)
 
     assert "get_current_time" in tool_events
@@ -592,6 +609,10 @@ async def test_provider_endpoint_storm_does_not_produce_a_turn_per_fragment():
         stream.inject(fragment)
         await feed(session, quiet(80))
         await asyncio.sleep(0.05)
+
+    # None of those short gaps may close a turn. Only now, once the caller has
+    # genuinely stopped, should the assembled utterance commit - exactly once.
+    await feed(session, quiet(CLOSING_QUIET_INCOMPLETE_MS))
     await settle(0.4)
 
     assert len(turns) == 1, f"expected one turn for one utterance, got {[t['text'] for t in turns]}"
