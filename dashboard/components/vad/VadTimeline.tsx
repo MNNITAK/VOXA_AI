@@ -7,7 +7,7 @@
  * exists to answer one question - *why did the detector decide that?* - and
  * the layout follows from it:
  *
- * * **One time axis, many panels.** Energy, noise floor, SNR and the counters
+ * * **One time axis, many panels.** Energy, the decision signal and the counters
  *   are separate charts because overlaying signals with different units hides
  *   the relationship between them. They share an x-scale and a crosshair, so
  *   reading across is free.
@@ -305,13 +305,26 @@ export function VadTimeline({
     return peak * 1.08;
   }, [points, config.min_energy]);
 
+  // Two detectors write this trace, and the `snr` column means something
+  // different in each. The energy VAD puts a ratio there - energy over an
+  // adaptive floor, unbounded. Silero puts a speech probability, 0..1, and has
+  // no noise floor at all. Labelling both "SNR ×" would put a number on screen
+  // that does not mean what it says, which is the one thing a debugger may
+  // never do. `algorithm` is recorded on every trace precisely so this is
+  // answerable.
+  const neural = config.algorithm === "silero-onnx";
+  const signalLabel = neural ? "Speech probability" : "SNR";
+  const fmtSignal = (v: number) => (neural ? v.toFixed(2) : `${v.toFixed(1)}×`);
+
   // SNR spikes toward the ceiling whenever the floor collapses on a silent
   // line. Clipping at a multiple of the start ratio keeps the thresholds -
   // the only part anyone reads - from being squashed into the bottom pixel.
+  // A probability needs none of that: it is already bounded at 1.
   const snrMax = useMemo(() => {
+    if (neural) return 1;
     const observed = Math.max(...points.map((p) => p.snr_max ?? p.snr), config.start_ratio);
     return Math.min(observed * 1.1, config.start_ratio * 5);
-  }, [points, config.start_ratio]);
+  }, [points, config.start_ratio, neural]);
 
   const runMax = Math.max(config.onset_frames, config.hangover_frames) * 1.25;
 
@@ -547,6 +560,9 @@ export function VadTimeline({
           </Panel>
 
           {/* -- noise floor ------------------------------------------- */}
+          {/* Silero has no ambient-level estimate, so this panel would plot a
+              flat zero and invite someone to read meaning into it. */}
+          {!neural && (
           <Panel
             title="Noise floor"
             hint="how the adaptive baseline moved"
@@ -581,14 +597,19 @@ export function VadTimeline({
               );
             }}
           </Panel>
+          )}
 
-          {/* -- SNR ---------------------------------------------------- */}
+          {/* -- decision signal ---------------------------------------- */}
           <Panel
-            title="SNR against the thresholds"
-            hint="energy ÷ noise floor — the test that actually decides"
+            title={`${signalLabel} against the thresholds`}
+            hint={
+              neural
+                ? "what the model thinks — the test that actually decides"
+                : "energy ÷ noise floor — the test that actually decides"
+            }
             height={140}
             legend={[
-              { label: "SNR", colour: COL.snr },
+              { label: signalLabel, colour: COL.snr },
               { label: `start ${config.start_ratio}`, colour: COL.threshold, dash: true },
               { label: `continue ${config.continue_ratio}`, colour: COL.threshold2, dash: true },
             ]}
@@ -598,7 +619,7 @@ export function VadTimeline({
               const y = (v: number) => h - 12 - (Math.min(v, snrMax) / snrMax) * (h - 22);
               return (
                 <g>
-                  <YAxis h={h} max={snrMax} format={(v) => `${v.toFixed(1)}×`} />
+                  <YAxis h={h} max={snrMax} format={fmtSignal} />
                   <path
                     d={points.map((p, i) => `${i ? "L" : "M"}${x(p.t)},${y(p.snr)}`).join("")}
                     fill="none"
@@ -726,7 +747,7 @@ export function VadTimeline({
               <dl className="space-y-1 text-xs">
                 <Readout label="Energy" value={fmtEnergy(at.e)} colour={COL.energy} />
                 <Readout label="Noise floor" value={fmtEnergy(at.nf)} colour={COL.floor} />
-                <Readout label="SNR" value={`${at.snr.toFixed(2)}×`} colour={COL.snr} />
+                <Readout label={signalLabel} value={fmtSignal(at.snr)} colour={COL.snr} />
                 <Readout label="Threshold" value={`${at.r.toFixed(2)}×`} />
                 <Readout label="State" value={at.st} />
                 <Readout label="Speech run" value={`${at.cs} / ${config.onset_frames}`} />
@@ -737,7 +758,7 @@ export function VadTimeline({
                   <Readout label="Energy fails" value={`${at.ep_fail}/${at.n}`} />
                 )}
                 {at.sp_fail !== undefined && (
-                  <Readout label="SNR fails" value={`${at.sp_fail}/${at.n}`} />
+                  <Readout label={`${signalLabel} fails`} value={`${at.sp_fail}/${at.n}`} />
                 )}
               </dl>
             ) : (

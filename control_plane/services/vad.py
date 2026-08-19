@@ -408,6 +408,11 @@ def find_issues(
     segments = speech_segments(frames, frame_ms=frame_ms)
     min_energy = float(config.get("min_energy", 0.0))
     hangover_frames = int(config.get("hangover_frames", 0))
+    # Two detectors write these traces. Most rules read the same either way -
+    # a run that flaps is a run that flaps - but the ones that explain
+    # *why* in terms of an adaptive floor only make sense for the energy VAD.
+    neural = str(config.get("algorithm", "")) == "silero-onnx"
+    signal = "the model" if neural else "the SNR threshold"
 
     def add(kind: str, t0: float, t1: float, title: str, detail: str, severity: str) -> None:
         issues.append(
@@ -469,7 +474,7 @@ def find_issues(
                 "danger",
             )
 
-    # 4. Loud enough, but not above the floor.
+    # 4. Audible, but not speech.
     run_start: float | None = None
     run = 0
     for f in frames:
@@ -483,8 +488,12 @@ def find_issues(
                     run_start,
                     f.t_ms,
                     "Possible background noise",
-                    f"{run} consecutive frames cleared the energy threshold but not the SNR "
-                    "threshold. The floor had risen to meet the signal.",
+                    f"{run} consecutive frames were audible but did not clear {signal}. "
+                    + (
+                        "Something on the line is making sound that is not speech."
+                        if neural
+                        else "The floor had risen to meet the signal."
+                    ),
                     "warn",
                 )
             run = 0
@@ -494,7 +503,7 @@ def find_issues(
             run_start,
             frames[-1].t_ms,
             "Possible background noise",
-            f"{run} consecutive frames cleared energy but not SNR.",
+            f"{run} consecutive frames were audible but did not clear {signal}.",
             "warn",
         )
 
@@ -512,8 +521,12 @@ def find_issues(
                     "info",
                 )
 
-    # 6. Speech that only just cleared the bar.
+    # 6. Speech that only just cleared the bar. Energy detector only: Silero's
+    # min_energy is a digital-silence guard set far below any real speech, so
+    # this would never fire and, if it did, would say nothing about why.
     for s in segments:
+        if neural:
+            break
         if min_energy and s["median_energy"] < min_energy * 1.3 and s["duration_ms"] >= 200:
             add(
                 "low_energy_speech",
