@@ -13,8 +13,10 @@ phone line, where background level varies by 30 dB between a quiet office and a
 car), it continuously tracks the ambient level and treats speech as energy that
 rises meaningfully above it.
 
-Anything implementing :class:`VADProtocol` can be substituted - see
-``worker/`` for how a neural VAD is plugged in when one is available.
+Anything implementing :class:`VADProtocol` can be substituted, and one thing
+does: :mod:`core.engine.silero` wraps Silero's ONNX model and is what a session
+uses when ``onnxruntime`` is present. This detector is the fallback for when it
+is not.
 """
 
 from __future__ import annotations
@@ -106,8 +108,16 @@ class VADResult:
 
 
 class VADProtocol(Protocol):
+    """What the engine requires of a detector.
+
+    ``config_snapshot`` is part of the contract, not an extra: the session
+    records it on every trace, so a detector without one crashes at
+    construction rather than at some later interesting moment.
+    """
+
     def process(self, frame: bytes) -> VADResult: ...
     def reset(self) -> None: ...
+    def config_snapshot(self) -> dict[str, float | int | str]: ...
 
 
 class EnergyVAD:

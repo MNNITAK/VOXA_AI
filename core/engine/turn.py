@@ -509,7 +509,13 @@ class BargeInGate:
         if self.config.require_transcript or in_echo_window:
             return BargeInDecision()
 
-        if vad.snr >= 2.5:
+        # Comfortably clear of the threshold in force, rather than a constant.
+        # This used to read `vad.snr >= 2.5`, which is 1.25x the energy
+        # detector's continue_ratio of 2.0 - identical arithmetic, but written
+        # so it survives a detector whose numbers are probabilities rather than
+        # ratios. Hardcoding 2.5 against a neural VAD would silently disable
+        # this path, since no probability ever reaches it.
+        if vad.snr >= vad.active_ratio * 1.25:
             self._triggered = True
             return BargeInDecision(should_interrupt=True, reason="sustained_speech")
 

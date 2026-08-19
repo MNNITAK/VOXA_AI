@@ -42,7 +42,8 @@ from core.engine.events import EventBus, EventType
 from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
 from core.engine.turn import BargeInGate, TurnDetector
-from core.engine.vad import EnergyVAD
+from core.engine import silero
+from core.engine.vad import EnergyVAD, VADProtocol
 from core.telemetry.vad_trace import VADTraceRecorder
 from core.providers import registry
 from core.providers.base import (
@@ -122,7 +123,17 @@ class VoiceSession:
         self.playback = PlaybackBuffer(self.output_format)
 
         # -- detection -----------------------------------------------------
-        self.vad = EnergyVAD.from_sensitivity(
+        # Silero where it loads, energy where it does not. The neural detector
+        # answers "does this sound like a human talking?" instead of "is this
+        # louder than the room?", which is the question that actually matters
+        # on a line with a fan, a television or a quiet caller. `load()` returns
+        # None rather than raising, because a missing wheel must not stop a call
+        # connecting - it degrades to a worse detector, not to no service.
+        self.vad: VADProtocol = silero.load(
+            sensitivity=config.barge_in.sensitivity,
+            sample_rate=self.input_format.sample_rate,
+            frame_ms=FRAME_MS,
+        ) or EnergyVAD.from_sensitivity(
             config.barge_in.sensitivity,
             sample_rate=self.input_format.sample_rate,
             frame_ms=FRAME_MS,

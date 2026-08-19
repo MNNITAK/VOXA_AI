@@ -20,6 +20,15 @@ certifi>=2024.8
 # if it is unavailable.
 numpy>=1.26
 
+# Voice activity detection. Runs Silero's 2.2 MB ONNX graph directly - the
+# PyPI `silero-vad` package pulls torch and torchaudio, some 2 GB, to do the
+# same thing. The model itself is vendored at core/engine/models/.
+#
+# Not a hard requirement: core/engine/silero.py imports it lazily and the
+# session falls back to the energy detector when it is absent, so a platform
+# without a wheel still takes calls.
+onnxruntime>=1.20
+
 # --- control plane ---------------------------------------------------------
 fastapi>=0.115
 uvicorn[standard]>=0.32
