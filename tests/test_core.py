@@ -160,6 +160,12 @@ def test_truncate_at_played_is_proportional():
         ("What time?", True),
         ("okay", True),
         ("I was wondering if you could", False),
+        # Unpunctuated and short is no longer the same as finished: STT sends
+        # these mid-answer, and treating them as complete is what cut callers
+        # off partway through a time, a name or a phone number.
+        ("twelve thirty", False),
+        ("Ravi Kumar", False),
+        ("415 555 1234", False),
         ("我想预约。", True),
         ("send it to me and", False),
     ],

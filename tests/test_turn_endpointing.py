@@ -31,12 +31,27 @@ import time
 import pytest
 
 from core.config.schemas import TurnDetectionConfig
-from core.engine.turn import TurnDetector, looks_complete
-from core.engine.vad import VADResult
+from core.engine.turn import TurnDetector, ends_in_number, looks_complete
+from core.engine.vad import VADResult, VADState
 from core.providers.base import Transcript
 
 
-def speech(*, started: bool = False, ended: bool = False, is_speech: bool = True) -> VADResult:
+def speech(
+    *,
+    started: bool = False,
+    ended: bool = False,
+    is_speech: bool = True,
+    state: VADState | None = None,
+    consecutive_speech: int = 0,
+) -> VADResult:
+    """One VAD verdict.
+
+    ``state`` and ``consecutive_speech`` matter to the detector now that the
+    hangover is long: "in speech" alone no longer says whether the caller is
+    talking or whether our own timer is simply still running.
+    """
+    if state is None:
+        state = VADState.SPEAKING if is_speech else VADState.QUIET
     return VADResult(
         is_speech=is_speech,
         energy=0.05,
@@ -44,6 +59,8 @@ def speech(*, started: bool = False, ended: bool = False, is_speech: bool = True
         snr=10.0,
         speech_started=started,
         speech_ended=ended,
+        state_after=state,
+        consecutive_speech=consecutive_speech,
     )
 
 
@@ -263,3 +280,150 @@ def test_empty_transcript_never_commits() -> None:
     det.on_vad(speech(ended=True, is_speech=False))
     advance(det, 5_000)
     assert not det.evaluate().should_commit
+
+
+# --------------------------------------------------------------------------- #
+#  Completeness: the three tiers
+# --------------------------------------------------------------------------- #
+
+
+def test_an_unpunctuated_short_answer_is_not_treated_as_finished() -> None:
+    """The rule that replaced "three words or fewer means done".
+
+    STT sends "next tuesday" without punctuation partway through an answer.
+    The old rule called that complete and gave it the 250 ms floor, so the
+    caller adding "...at ten" was talking over the agent's reply.
+    """
+    det = detector(incomplete_sentence_silence_ms=1_400, provider_endpoint_silence_ms=250)
+    assert not looks_complete("next tuesday")
+    say(det, "next tuesday")
+
+    advance(det, 400)
+    assert not det.evaluate().should_commit, "committed on a phrase that was still going"
+
+    advance(det, 1_100)  # 1500ms total
+    assert det.evaluate().should_commit
+
+
+def test_a_bare_acknowledgement_still_commits_fast() -> None:
+    """The allowlist exists so the fix above does not tax "okay"."""
+    det = detector(provider_endpoint_silence_ms=250)
+    assert looks_complete("okay")
+    say(det, "okay")
+
+    advance(det, 300)
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint"
+
+
+@pytest.mark.parametrize(
+    "text,is_number",
+    [
+        ("my number is 415 555", True),
+        ("it's 12:30.", True),
+        ("call me on 555-0134.", True),
+        ("next tuesday", False),
+        ("that works for me.", False),
+    ],
+)
+def test_ends_in_number(text: str, is_number: bool) -> None:
+    assert ends_in_number(text) is is_number
+
+
+def test_a_number_keeps_its_window_even_when_punctuated() -> None:
+    """A caller reading out digits pauses between groups, and STT punctuates.
+
+    Without this tier "my number is 415 555." reads as a finished sentence and
+    commits at the short floor - which puts half a phone number in the CRM.
+    """
+    det = detector(number_silence_ms=500, provider_endpoint_silence_ms=250)
+    say(det, "my number is 415 555.")
+
+    advance(det, 300)
+    assert not det.evaluate().should_commit, "committed after the first group of a number"
+
+    advance(det, 300)  # 600ms total
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint"
+
+
+def test_the_silence_timer_has_a_number_tier_too() -> None:
+    """Both places that choose a window must agree on the tiers."""
+    det = detector(silence_ms=600, number_silence_ms=500)
+    say(det, "it's 415 555 1234", endpoint=False)
+
+    advance(det, 300)
+    assert not det.evaluate().should_commit
+
+    advance(det, 300)  # 600ms total
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "silence_number"
+
+
+# --------------------------------------------------------------------------- #
+#  Living with an 800 ms hangover
+# --------------------------------------------------------------------------- #
+
+
+def test_an_endpoint_inside_the_hangover_is_labelled_as_such() -> None:
+    """Not every "VAD still hears speech" is a disagreement.
+
+    With the hangover at 800 ms, an endpoint routinely arrives while the run is
+    merely being held open. Collapsing that into
+    ``provider_endpoint_vad_disagree`` would make the commit-reason mix - the
+    only instrument we have for judging endpointing - unreadable.
+    """
+    det = detector()
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text="That works for me.", is_final=True, endpoint=True, provider="deepgram")
+    )
+    det.on_vad(speech(state=VADState.STOPPING))
+
+    advance(det, 500)
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint_hangover"
+
+
+def test_a_resumed_sentence_drops_the_stale_endpoint() -> None:
+    """The failure a long hangover would otherwise introduce.
+
+    ``_provider_endpoint`` is only cleared on commit, and the disagreement
+    branch counts from when the endpoint arrived regardless of what the caller
+    is doing since. Pause, then carry on: without this the turn commits
+    mid-word, which is the exact bug the longer hangover was meant to fix.
+    """
+    det = detector(provider_endpoint_silence_ms=250)
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text="Okay.", is_final=True, endpoint=True, provider="deepgram")
+    )
+
+    # The pause. The run is held open by the hangover, not by speech.
+    det.on_vad(speech(state=VADState.STOPPING))
+    advance(det, 300)
+    assert not det.evaluate().should_commit
+
+    # The caller carries on before the hangover expires.
+    det.on_vad(speech(state=VADState.SPEAKING, consecutive_speech=2))
+    advance(det, 600)  # well past the 400ms disagreement grace
+    assert not det.evaluate().should_commit, "committed mid-word on a stale endpoint"
+
+
+def test_one_stray_frame_does_not_drop_the_endpoint() -> None:
+    """Two frames, not one - a single noise spike must not reset the timer."""
+    det = detector(provider_endpoint_silence_ms=250)
+    det.on_vad(speech(started=True))
+    det.on_transcript(
+        Transcript(text="Okay.", is_final=True, endpoint=True, provider="deepgram")
+    )
+    det.on_vad(speech(state=VADState.SPEAKING, consecutive_speech=1))
+
+    advance(det, 500)
+    decision = det.evaluate()
+    assert decision.should_commit
+    assert decision.reason == "provider_endpoint_vad_disagree"
