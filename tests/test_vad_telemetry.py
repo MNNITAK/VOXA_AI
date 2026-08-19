@@ -20,7 +20,7 @@ import time
 import pytest
 
 from control_plane.services import vad as vad_service
-from core.engine.vad import EnergyVAD, VADState
+from core.engine.vad import VAD_CONFIG_VERSION, EnergyVAD, VADState
 from core.telemetry.vad_trace import (
     _STATE_NAMES,
     VADTraceRecorder,
@@ -143,6 +143,23 @@ def test_config_snapshot_matches_the_live_object() -> None:
     # A hand-built detector must record its own values, not the mapping's.
     custom = EnergyVAD(start_ratio=9.0, min_energy=0.05)
     assert custom.config_snapshot()["start_ratio"] == 9.0
+
+
+def test_the_hangover_is_pinned_to_its_chosen_value() -> None:
+    """800 ms at the default sensitivity, and the version says so.
+
+    The number is a deliberate choice, not a Vapi default - Vapi has no
+    equivalent knob, and its nearest transcript-side value is 1.5 s. Pinned
+    here because it is the single value this whole change turns on, and
+    because a trace is only readable against the thresholds that were in
+    force when it was recorded.
+    """
+    assert EnergyVAD.from_sensitivity(0.5).config_snapshot()["hangover_ms"] == 800
+    assert EnergyVAD.from_sensitivity(0.0).config_snapshot()["hangover_ms"] == 1_000
+    assert EnergyVAD.from_sensitivity(1.0).config_snapshot()["hangover_ms"] == 600
+
+    # Bumped alongside the mapping, so an older trace is not read against it.
+    assert VAD_CONFIG_VERSION == 2
 
 
 # --------------------------------------------------------------------------- #
