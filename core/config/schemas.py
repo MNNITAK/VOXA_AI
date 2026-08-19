@@ -256,6 +256,15 @@ class TurnDetectionConfig(_Base):
     #: pauses mid-thought is still protected by
     #: :attr:`incomplete_sentence_silence_ms`.
     provider_endpoint_silence_ms: int = Field(default=250, ge=0, le=2_000)
+    #: Window for an utterance that ends in digits, whatever its punctuation.
+    #:
+    #: Callers read phone numbers, card numbers and times out in groups, with a
+    #: pause between each. STT runs with ``smart_format``, so those arrive as
+    #: digits - and often with a full stop after a group, which every other rule
+    #: here reads as "finished". Vapi carries the same rule as
+    #: ``onNumberSeconds`` (0.5s) and applies it ahead of its punctuation test;
+    #: so do we.
+    number_silence_ms: int = Field(default=500, ge=0, le=3_000)
 
 
 # --------------------------------------------------------------------------- #
