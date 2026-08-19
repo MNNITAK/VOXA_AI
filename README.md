@@ -263,7 +263,7 @@ audio in ─▶ VAD ─▶ STT ─▶ turn detection ─▶ LLM ─▶ sentences
 
 | Concern | Where |
 |---|---|
-| Voice activity detection | [`vad.py`](core/engine/vad.py) — adaptive noise floor, hysteresis, hangover |
+| Voice activity detection | [`silero.py`](core/engine/silero.py) — Silero ONNX, onnxruntime only, no torch; [`vad.py`](core/engine/vad.py) is the energy fallback |
 | Turn detection | [`turn.py`](core/engine/turn.py) — provider endpoint + silence timer + sentence completeness |
 | Barge-in | [`turn.py`](core/engine/turn.py) — sustained-speech gate, multilingual backchannel filter |
 | Session orchestration | [`session.py`](core/engine/session.py) — generation guarding, cancellation, recovery |

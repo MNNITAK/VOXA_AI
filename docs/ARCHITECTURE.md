@@ -261,12 +261,15 @@ Consequences:
 Stated plainly, because a demo that hides its edges is worse than one that
 names them.
 
-- **Energy-based VAD, not neural.** Neural VADs (Silero, WebRTC) ship as native
-  wheels that lag new Python releases; a voice platform that will not start
-  because its VAD has no wheel is worse than one using a simpler detector. The
-  implementation compensates with an adaptive noise floor and hysteresis, and
-  `VADProtocol` makes substitution a one-line change where a neural VAD is
-  available.
+- **VAD is neural where it can be, energy where it cannot.** Silero's ONNX
+  model is vendored at `core/engine/models/` and runs through `onnxruntime`
+  alone — the PyPI `silero-vad` package pulls torch and torchaudio, roughly
+  2 GB, to run the same 2.2 MB graph. It costs ~0.3 ms per inference against a
+  20 ms frame budget. `core/engine/silero.py` imports onnxruntime lazily and
+  `load()` returns `None` on any failure, so a platform without a wheel falls
+  back to the energy detector and still takes calls. That fallback is the
+  reason `EnergyVAD` remains: a voice platform that will not start because its
+  VAD has no wheel is worse than one using a simpler detector.
 - **Interruption-point estimation is proportional within a segment.** Segment
   boundaries are exact (real audio durations); the position *within* a partially
   played segment is estimated by word count. Word-level timing would need
