@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import pathlib
 import struct
 from collections.abc import AsyncIterator
 from typing import Any
@@ -42,8 +43,34 @@ from core.providers.registry import register
 # --------------------------------------------------------------------------- #
 
 
+#: Four seconds of a real speaker, 16 kHz s16le. See tests/fixtures/README.md.
+_SPEECH_PCM = (pathlib.Path(__file__).parent / "fixtures" / "speech_16k_mono.pcm").read_bytes()
+
+
+def speech(duration_ms: float, *, sample_rate: int = 16_000) -> bytes:
+    """Audio a speech detector will actually accept as speech.
+
+    ``tone`` no longer serves for this. The engine runs Silero, which is asked
+    "does this sound like a human talking?" rather than "is this loud?" - and a
+    300 Hz sine correctly scores near zero. Any test that needs the VAD to fire
+    needs real speech; a test that only needs energy on the line can keep using
+    a tone.
+
+    Looped if more is asked for than the recording holds.
+    """
+    if sample_rate != 16_000:
+        raise ValueError(f"the speech fixture is 16 kHz; got {sample_rate}")
+    want = int(sample_rate * duration_ms / 1000) * 2
+    reps = -(-want // len(_SPEECH_PCM))
+    return (_SPEECH_PCM * reps)[:want]
+
+
 def tone(duration_ms: float, *, sample_rate: int = 16_000, amplitude: float = 0.35) -> bytes:
-    """A 300 Hz sine - stands in for speech energy so VAD fires."""
+    """A 300 Hz sine: energy on the line, but not speech.
+
+    Kept deliberately. It is now the *negative* case - what a neural VAD must
+    not mistake for a caller.
+    """
     count = int(sample_rate * duration_ms / 1000)
     peak = int(amplitude * 32_767)
     return b"".join(

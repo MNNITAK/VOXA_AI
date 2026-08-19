@@ -23,7 +23,7 @@ from core.engine.session import SessionState, VoiceSession
 from core.providers.chain import BREAKERS
 from core.providers.registry import DictCredentialResolver
 from tests import fakes
-from tests.fakes import quiet, tone
+from tests.fakes import quiet, speech, tone
 
 CREDENTIALS = DictCredentialResolver(
     {
@@ -233,8 +233,9 @@ async def test_barge_in_truncates_history_to_what_was_heard():
 
     assert session.state is SessionState.SPEAKING, "agent should be mid-utterance"
 
-    # Caller talks over the agent.
-    await feed(session, tone(400))
+    # Caller talks over the agent. Real speech, not a tone: the engine runs a
+    # neural VAD now, and a 300 Hz sine correctly is not a person talking.
+    await feed(session, speech(400))
     await settle(0.2)
 
     assert interrupts, "barge-in should have fired"
@@ -333,7 +334,7 @@ async def test_no_barge_in_before_any_audio_reaches_the_caller():
     await settle(0.15)
 
     # Caller talks while the agent is mid-synthesis but before audio played.
-    await feed(session, tone(400))
+    await feed(session, speech(400))
     await settle(0.2)
 
     assert not interrupts, (
@@ -512,7 +513,7 @@ async def test_interrupting_the_greeting_does_not_end_the_call():
     await settle(0.15)
 
     # Cut in while the greeting is still playing.
-    await feed(session, tone(400))
+    await feed(session, speech(400))
     await settle(0.25)
 
     # start() must return normally rather than raising CancelledError.
@@ -524,11 +525,12 @@ async def test_interrupting_the_greeting_does_not_end_the_call():
     # And the session must still work afterwards. Enough trailing silence to
     # clear the VAD hangover left by the tone burst - the turn detector only
     # evaluates on incoming frames, so wall-clock waiting alone commits nothing.
-    # The hangover is 800 ms at the default sensitivity, so this must exceed it.
+    # The hangover is 800 ms at the default sensitivity, and the endpoint floor
+    # runs only after it, so this must comfortably exceed the two together.
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("I need an appointment.")
-    await feed(session, quiet(1_100))
+    await feed(session, quiet(1_400))
     await settle(0.5)
 
     # Assert on what was actually synthesised rather than on the transcript:
