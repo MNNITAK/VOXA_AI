@@ -204,12 +204,20 @@ The number that matters is caller-stops-speaking → caller-hears-agent. Under
 
 ```
 caller stops
-  │  ~100-300ms   endpoint detection      ← our turn detector
+  │  ~750-2200ms  endpoint detection      ← our turn detector
   │  ~200-500ms   LLM first token         ← model choice dominates
   │  ~150-350ms   TTS first byte          ← provider choice dominates
   ▼
 caller hears the agent
 ```
+
+Endpointing is the widest term and deliberately so. It is not one number: the
+detector spends the VAD hangover (800 ms at the default sensitivity) plus a
+window chosen from what the caller actually said. A punctuated answer clears in
+about 750 ms; one ending in digits, or trailing off mid-sentence, is given up to
+2.2 s. Measured across 130 turns of real calls, committing on the fast path
+regardless was splitting single sentences into two turns and two replies — a
+caller cut off mid-thought costs far more than the milliseconds it saved.
 
 Design choices that buy latency:
 
