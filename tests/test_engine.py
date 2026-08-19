@@ -360,12 +360,12 @@ async def test_superseded_generation_does_not_leak_audio():
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
 
-    stream.inject("first question")
+    stream.inject("First question.")
     await feed(session, quiet(CLOSING_QUIET_MS))
     await asyncio.sleep(0.08)
 
     generation_before = session._generation
-    stream.inject("second question")  # supersedes the first mid-flight
+    stream.inject("Second question.")  # supersedes the first mid-flight
     # Enough silence to close the second turn. `feed` pushes audio faster than
     # real time, so the first reply is still being synthesised when this lands -
     # which is the collision this test is about.
@@ -524,10 +524,11 @@ async def test_interrupting_the_greeting_does_not_end_the_call():
     # And the session must still work afterwards. Enough trailing silence to
     # clear the VAD hangover left by the tone burst - the turn detector only
     # evaluates on incoming frames, so wall-clock waiting alone commits nothing.
+    # The hangover is 800 ms at the default sensitivity, so this must exceed it.
     stream = fakes.FakeSTT.last_stream
     assert stream is not None
     stream.inject("I need an appointment.")
-    await feed(session, quiet(600))
+    await feed(session, quiet(1_100))
     await settle(0.5)
 
     # Assert on what was actually synthesised rather than on the transcript:
