@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 #: that were actually in force when it happened - a threshold comparison is
 #: meaningless without knowing which thresholds applied.
 VAD_ALGORITHM = "energy-adaptive-floor"
-VAD_CONFIG_VERSION = 1
+VAD_CONFIG_VERSION = 2
 
 
 class VADState(StrEnum):
@@ -139,8 +139,10 @@ class EnergyVAD:
         min_energy: float = 0.006,
         #: Consecutive speech frames needed to confirm onset.
         onset_frames: int = 2,
-        #: Silence tolerated inside one speech run before it is closed.
-        hangover_ms: float = 300.0,
+        #: Silence tolerated inside one speech run before it is closed. Long
+        #: enough to sit through an ordinary mid-sentence breath - see
+        #: :meth:`from_sensitivity`, which is where production values come from.
+        hangover_ms: float = 800.0,
         #: Window used to estimate the ambient level.
         noise_window_ms: float = 1_500.0,
         #: The slider this instance was derived from, when it was. Recorded for
@@ -187,7 +189,22 @@ class EnergyVAD:
             continue_ratio=2.6 - 1.2 * sensitivity,
             min_energy=0.012 - 0.008 * sensitivity,
             onset_frames=3 - int(2 * sensitivity),
-            hangover_ms=400 - 200 * sensitivity,
+            # 1000ms at sensitivity 0 down to 600ms at sensitivity 1.
+            #
+            # Was 400-200ms. That is shorter than an ordinary mid-sentence
+            # breath, so the detector closed speech runs while the caller was
+            # still mid-thought and handed the turn detector a boundary that
+            # was not one. Vapi has no directly comparable knob - its nearest
+            # equivalents are transcript-side (onNoPunctuationSeconds 1.5s) -
+            # but LiveKit's Silero default (min_silence_duration 0.55s) sits in
+            # the same range, and 800ms at the default sensitivity is the
+            # deliberate choice made here.
+            #
+            # This is additive latency on turns that reach the silence timer:
+            # `TurnDetector.on_vad` restarts its clocks at `speech_ended`, so
+            # the endpoint floor only begins counting once the hangover is
+            # spent. See the table in the endpointing tests.
+            hangover_ms=1000 - 400 * sensitivity,
         )
 
     # -- detection ---------------------------------------------------------
