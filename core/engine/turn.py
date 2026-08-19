@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from core.config.schemas import BargeInConfig, TurnDetectionConfig
-from core.engine.vad import VADResult
+from core.engine.vad import VADResult, VADState
 from core.providers.base import Transcript
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,24 @@ logger = logging.getLogger(__name__)
 #: Sentence-final punctuation across the supported scripts (Latin, CJK, Arabic,
 #: Devanagari). A transcript ending in one of these is treated as complete.
 _TERMINAL_PUNCTUATION = frozenset(".!?。！？…۔؟।॥")
+
+#: Single words that genuinely end a turn on their own. Replaces a blanket
+#: "three words or fewer is finished" rule, which was calling "twelve thirty",
+#: "Ravi Kumar" and "415 555" complete and giving them the short window - the
+#: caller reading out a number then being cut off after the first group.
+#:
+#: An allowlist rather than nothing at all: STT does not reliably punctuate a
+#: bare acknowledgement, and making the agent sit through the full
+#: incomplete-sentence window after "okay" is its own bug. Mirrors the
+#: multilingual set in :attr:`BargeInConfig.backchannel_phrases`.
+_SHORT_COMPLETE_WORDS = frozenset(
+    {
+        "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay",
+        "sure", "right", "correct", "exactly", "perfect", "thanks",
+        "是", "对", "好", "不", "हाँ", "नहीं", "sí", "no", "oui", "non",
+        "ja", "nein", "نعم", "لا",
+    }
+)
 
 #: Words that commonly *precede* more speech. Ending a turn right after one of
 #: these usually means we cut the caller off.
@@ -97,6 +115,11 @@ class TurnDetector:
     #: Previous value of the VAD's own silence accumulator, so we can take
     #: deltas off it rather than duplicating the frame arithmetic.
     _last_vad_silence_ms: float = 0.0
+    #: True while the VAD is inside its hangover window - still reporting
+    #: speech, but only because silence has not yet run long enough to close
+    #: the run. The caller has stopped; our own timer has not caught up.
+    #: Distinguished from real speech so the commit reason stays honest.
+    _vad_hangover: bool = False
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
@@ -121,6 +144,23 @@ class TurnDetector:
         delta = max(0.0, result.silence_duration_ms - self._last_vad_silence_ms)
         self._last_vad_silence_ms = result.silence_duration_ms
         self._audio_silence_ms = 0.0 if result.is_speech else self._audio_silence_ms + delta
+
+        self._vad_hangover = result.state_after is VADState.STOPPING
+
+        # The caller started talking again, so the provider's end-of-utterance
+        # is about a turn that is no longer over. It is only cleared on commit
+        # otherwise, and the disagreement branch below counts from
+        # `_endpoint_pending_since` regardless of what the caller is doing - so
+        # left standing it commits mid-word. The longer the hangover, the wider
+        # that window: at 300ms it was ~100ms, at 800ms it spans an ordinary
+        # pause-and-continue.
+        if (
+            self._provider_endpoint
+            and result.state_after is VADState.SPEAKING
+            and result.consecutive_speech >= 2
+        ):
+            self._provider_endpoint = False
+            self._endpoint_pending_since = None
 
         if result.speech_started:
             if self.state in (TurnState.IDLE, TurnState.COMMITTED):
@@ -256,7 +296,18 @@ class TurnDetector:
             )
             grace_ms = max(self.VAD_DISAGREEMENT_GRACE_MS, floor_ms)
             if waited_ms >= grace_ms:
-                return self._commit(text, "provider_endpoint_vad_disagree", duration_ms)
+                # Same decision either way; the label separates "our hangover
+                # has not expired yet", which is routine once the hangover is
+                # long, from "VAD genuinely still hears speech", which is the
+                # deadlock this branch was written for. Collapsing them would
+                # make the commit-reason mix - the only instrument we have for
+                # judging endpointing - unreadable.
+                reason = (
+                    "provider_endpoint_hangover"
+                    if self._vad_hangover
+                    else "provider_endpoint_vad_disagree"
+                )
+                return self._commit(text, reason, duration_ms)
             return TurnDecision()
 
         # No provider endpoint: fall back to our own silence timer. A sentence
@@ -265,13 +316,16 @@ class TurnDetector:
         if self._vad_speech:
             return TurnDecision()
 
-        threshold = (
-            self.config.silence_ms
-            if looks_complete(text)
-            else self.config.incomplete_sentence_silence_ms
-        )
+        if ends_in_number(text):
+            threshold, reason = self.config.number_silence_ms, "silence_number"
+        elif looks_complete(text):
+            threshold, reason = self.config.silence_ms, "silence_complete"
+        else:
+            threshold, reason = (
+                self.config.incomplete_sentence_silence_ms,
+                "silence_incomplete",
+            )
         if silence_ms >= threshold:
-            reason = "silence_complete" if looks_complete(text) else "silence_incomplete"
             return self._commit(text, reason, duration_ms)
 
         return TurnDecision()
@@ -284,7 +338,12 @@ class TurnDetector:
         a token pause, so "yes" and "next Tuesday" stay snappy; one that trails
         off gets the full incomplete-sentence window, because the provider
         calling it done is exactly the judgement we do not trust mid-thought.
+
+        Digits are checked first and get their own window: a caller reading out
+        a phone number pauses between groups, and STT punctuates those pauses.
         """
+        if ends_in_number(text):
+            return float(self.config.number_silence_ms)
         if looks_complete(text):
             return float(self.config.provider_endpoint_silence_ms)
         return float(self.config.incomplete_sentence_silence_ms)
@@ -333,6 +392,7 @@ class TurnDetector:
         self._provider_endpoint = False
         self._last_speech_at = time.monotonic()
         self._audio_silence_ms = 0.0
+        self._vad_hangover = False
 
 
 def looks_complete(text: str) -> bool:
@@ -353,8 +413,24 @@ def looks_complete(text: str) -> bool:
     # Ending on a conjunction or article almost always means more is coming.
     if words[-1].strip(".,;:") in _CONTINUATION_WORDS:
         return False
-    # Very short utterances ("yes", "okay", "twelve") are usually complete.
-    return len(words) <= 3
+    # A bare acknowledgement stands on its own. Anything else without
+    # punctuation is treated as unfinished - see _SHORT_COMPLETE_WORDS.
+    return len(words) == 1 and words[0].strip(".,;:") in _SHORT_COMPLETE_WORDS
+
+
+def ends_in_number(text: str) -> bool:
+    """Does this transcript trail off on digits?
+
+    A digit test rather than a word list because STT runs with
+    ``smart_format`` (``core/providers/stt/deepgram.py``), which renders spoken
+    numerals as digits: "four one five" arrives as "415". Checked before
+    punctuation, matching Vapi's ``onNumberSeconds`` precedence - "my number is
+    415 555." reads as a finished sentence and is not one.
+    """
+    words = text.strip().split()
+    if not words:
+        return False
+    return any(c.isdigit() for c in words[-1])
 
 
 # --------------------------------------------------------------------------- #
