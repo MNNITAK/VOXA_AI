@@ -36,6 +36,7 @@ from core.config.enums import (
     TranslationMode,
     TTSProviderId,
 )
+from core.config.languages import INDIAN_LANGUAGE_CODES
 from core.config.schemas import (
     AgentConfig,
     LanguageConfig,
@@ -163,11 +164,11 @@ def demo_agents() -> list[tuple[str, str, AgentConfig]]:
                     input_language="hi-IN",
                     output_language="hi-IN",
                     auto_detect=True,
-                    detect_candidates=["hi-IN", "en-IN"],
+                    detect_candidates=list(INDIAN_LANGUAGE_CODES),
                 ),
-                voice=VoiceConfig(voice_id="anushka", voice_name="Anushka", sample_rate=22_050),
-                stt=_chain((STTProviderId.SARVAM, "saarika:v2"), (STTProviderId.DEEPGRAM, "nova-2")),
-                tts=_chain((TTSProviderId.SARVAM, "bulbul:v2"), (TTSProviderId.ELEVENLABS, "eleven_flash_v2_5")),
+                voice=VoiceConfig(voice_id="ritu_hi_customer", voice_name="Ritu"),
+                stt=_chain((STTProviderId.SARVAM, "saaras:v4"), (STTProviderId.DEEPGRAM, "nova-3")),
+                tts=_chain((TTSProviderId.SARVAM, "bulbul:v4-flash")),
                 llm=_chain((LLMProviderId.GROQ, "llama-3.3-70b-versatile"), (LLMProviderId.OPENAI, "gpt-4o-mini")),
                 tools=[BUILTIN_TOOL_CONFIGS["end_call"], BUILTIN_TOOL_CONFIGS["get_current_time"]],
             ),

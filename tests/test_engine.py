@@ -495,6 +495,36 @@ async def test_language_switch_is_detected_and_reported():
 
 
 @pytest.mark.asyncio
+async def test_language_without_a_voice_is_answered_in_hindi():
+    """Assamese is understood, but there is no Assamese voice: reply in Hindi.
+
+    Both halves matter. The model has to be told to answer in Hindi, or it
+    writes Assamese that a Hindi voice then mispronounces; and TTS has to be
+    asked for Hindi, or Sarvam rejects the request outright.
+    """
+    session = VoiceSession("call-as", build_config(), CREDENTIALS)
+    await session.start()
+    await settle(0.3)
+    greeting_count = len(fakes.FakeTTS.spoken)
+
+    stream = fakes.FakeSTT.last_stream
+    assert stream is not None
+    stream.inject("মই এটা এপইণ্টমেণ্ট বুক কৰিব বিচাৰো।", language="as-IN")
+    await feed(session, quiet(CLOSING_QUIET_MS))
+    await settle(0.6)
+
+    assert session.context.active_language == "as-IN"
+
+    system = " ".join(m.content for m in fakes.FakeLLM.last_messages if m.role == "system")
+    assert "Assamese" in system and "reply in Hindi" in system
+
+    replies = fakes.FakeTTS.spoken_languages[greeting_count:]
+    assert replies, "the agent should have answered"
+    assert set(replies) == {"hi-IN"}
+    await session.aclose()
+
+
+@pytest.mark.asyncio
 async def test_session_survives_stt_outage_at_start():
     """No STT at all is fatal, and must fail cleanly rather than hang."""
     fakes.FakeSTT.fail = True

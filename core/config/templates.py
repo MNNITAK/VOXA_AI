@@ -25,6 +25,7 @@ from core.config.enums import (
     ResponseLength,
     SpeakingStyle,
 )
+from core.config.languages import INDIAN_LANGUAGE_CODES
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,27 @@ _COMMON_QUESTIONS: list[dict[str, Any]] = [
         "required": False,
     },
 ]
+
+
+#: The stack every template ships with: Sarvam hears and speaks the Indian
+#: languages, Deepgram backs up hearing. The greeting is English, so the agent
+#: opens in Indian English and then follows the caller's language.
+_INDIAN_STACK: dict[str, Any] = {
+    "stt": {
+        "links": [
+            {"provider": "sarvam", "model": "saaras:v4", "timeout_ms": 5_000},
+            {"provider": "deepgram", "model": "nova-3", "timeout_ms": 5_000},
+        ]
+    },
+    "tts": {"links": [{"provider": "sarvam", "model": "bulbul:v4-flash", "timeout_ms": 6_000}]},
+    "language": {
+        "input_language": "en-IN",
+        "output_language": "en-IN",
+        "auto_detect": True,
+        "detect_candidates": list(INDIAN_LANGUAGE_CODES),
+        "translation_mode": "mirror_caller",
+    },
+}
 
 
 GENERAL = AgentTemplate(
@@ -232,8 +254,7 @@ GENERAL = AgentTemplate(
         ],
         # Same stack as the vertical templates, and for the same reason: an
         # agent that cannot dial on day one defeats a ten-minute setup.
-        "stt": {"links": [{"provider": "deepgram", "model": "nova-3"}]},
-        "tts": {"links": [{"provider": "deepgram", "model": "aura-2-thalia-en"}]},
+        **_INDIAN_STACK,
         "llm": {
             "links": [
                 {"provider": "groq", "model": "llama-3.3-70b-versatile", "timeout_ms": 3_500},
@@ -391,8 +412,7 @@ DENTAL = AgentTemplate(
         # AgentConfig's ElevenLabs/OpenAI defaults. A template whose whole
         # promise is "working in ten minutes" must not produce an agent that
         # refuses to dial because it points at a vendor nobody has a key for.
-        "stt": {"links": [{"provider": "deepgram", "model": "nova-3"}]},
-        "tts": {"links": [{"provider": "deepgram", "model": "aura-2-thalia-en"}]},
+        **_INDIAN_STACK,
         # Two links, not one. Measured on a live call: a single Groq stall burned
         # the full 8s timeout and then failed the turn outright, because there
         # was nowhere to fail over to. A shorter deadline plus a faster model

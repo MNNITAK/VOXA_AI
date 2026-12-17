@@ -265,12 +265,14 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
 
     # The launcher refuses agents with no usable provider before it ever
     # dispatches, so without a credential this would assert on the readiness
-    # error and never reach the carrier rejection it exists to test. OpenAI
-    # appears in all three default chains, so one key makes the agent runnable.
-    stored = await client.put(
-        f"{API}/credentials", json={"provider": "openai", "secret": "sk-test-key"}
-    )
-    assert stored.status_code == 200, stored.text
+    # error and never reach the carrier rejection it exists to test. The default
+    # chains are Sarvam for STT/TTS and OpenAI for the LLM, so those two keys
+    # make the agent runnable.
+    for provider, secret in (("openai", "sk-test-key"), ("sarvam", "sv-test-key")):
+        stored = await client.put(
+            f"{API}/credentials", json={"provider": provider, "secret": secret}
+        )
+        assert stored.status_code == 200, stored.text
 
     response = await client.post(
         f"{API}/calls",

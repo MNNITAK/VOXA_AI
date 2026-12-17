@@ -48,6 +48,12 @@ _SHORT_COMPLETE_WORDS = frozenset(
         "sure", "right", "correct", "exactly", "perfect", "thanks",
         "是", "对", "好", "不", "हाँ", "नहीं", "sí", "no", "oui", "non",
         "ja", "nein", "نعم", "لا",
+        # Indian languages - yes / no / okay, romanised and native.
+        "haan", "haanji", "nahi", "nahin", "ji", "achha", "accha", "theek",
+        "हां", "जी", "अच्छा", "ठीक", "aamaa", "illa", "sari", "ஆமா", "இல்லை",
+        "சரி", "avunu", "ledu", "sare", "అవును", "లేదు", "సరే", "হ্যাঁ", "না",
+        "ঠিক", "हो", "नाही", "ಹೌದು", "ಇಲ್ಲ", "ಸರಿ", "അതെ", "ഇല്ല", "ശരി",
+        "હા", "ના", "ਹਾਂ", "ਨਹੀਂ",
     }
 )
 
@@ -579,7 +585,7 @@ class BargeInGate:
         return len(heard_words & agent_words) / len(heard_words) >= overlap
 
     def _is_backchannel(self, text: str) -> bool:
-        cleaned = text.lower().strip(" .,!?。！？").strip()
+        cleaned = text.lower().strip(" .,!?。！？।॥").strip()
         if cleaned in self._backchannels:
             return True
         # "yeah yeah", "ok ok" - repeated acknowledgement is still listening.

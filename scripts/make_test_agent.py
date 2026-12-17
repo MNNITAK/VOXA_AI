@@ -175,20 +175,18 @@ def build_config(name: str) -> AgentConfig:
                 ),
             ]
         ),
+        # Sarvam is the only voice: it is the one that speaks the Indian
+        # languages, so a test on any other TTS proves nothing about production.
         tts=ProviderChain(
             links=[
                 ProviderLink(
-                    provider=TTSProviderId.DEEPGRAM,
-                    model="aura-2-apollo-en",
-                    timeout_ms=8_000,
-                ),
-                ProviderLink(
-                    provider=TTSProviderId.RUMIK, model="mulberry", timeout_ms=8_000
+                    provider=TTSProviderId.SARVAM, model="bulbul:v4-flash", timeout_ms=8_000
                 ),
             ]
         ),
         stt=ProviderChain(
             links=[
+                ProviderLink(provider=STTProviderId.SARVAM, model="saaras:v4", timeout_ms=8_000),
                 ProviderLink(
                     provider=STTProviderId.DEEPGRAM,
                     model="nova-3",
@@ -198,12 +196,10 @@ def build_config(name: str) -> AgentConfig:
                     # two turns whenever the caller pauses to think, and each
                     # half fires its own reply.
                     options={"endpointing_ms": 700, "utterance_end_ms": 1_400},
-                )
+                ),
             ]
         ),
-        language=LanguageConfig(
-            input_language="en-IN", output_language="en-IN", locale="en-IN"
-        ),
+        language=LanguageConfig.indian("en-IN"),
         voice=VoiceConfig(sample_rate=24_000, speed=1.0),
         # PSTN values. There is no acoustic echo cancellation on a phone leg,
         # so the agent hears its own voice coming back: an interruption has to

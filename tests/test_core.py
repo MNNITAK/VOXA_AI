@@ -659,3 +659,25 @@ async def test_abandoned_tts_socket_is_drained_before_it_is_reused():
     assert played == [b"B0", b"B1", b"B2", b"B3", b"B4"], (
         f"sentence B played {played} - audio from the abandoned sentence leaked into it"
     )
+
+
+@pytest.mark.parametrize(
+    "heard",
+    ["haan", "haan ji", "achha", "theek hai।", "हाँ जी", "ठीक है", "சரி", "సరే", "ಹೌದು", "ho"],
+)
+def test_indian_acknowledgements_do_not_interrupt_the_agent(heard: str):
+    """"haan", "achha", "theek hai" while the agent talks mean "go on"."""
+    from core.config.schemas import BargeInConfig
+    from core.engine.turn import BargeInGate
+
+    gate = BargeInGate(BargeInConfig())
+    decision = gate.evaluate(
+        _loud_speech(), heard, played_ms=1500.0, agent_text="Aapka appointment kal subah hai."
+    )
+    assert not decision.should_interrupt
+
+
+@pytest.mark.parametrize("word", ["haan", "nahi", "achha", "सरी", "சரி", "అవును"])
+def test_indian_one_word_answers_end_the_turn(word: str):
+    # "सरी" is not a word: it guards against the list matching everything.
+    assert looks_complete(word) is (word != "सरी")

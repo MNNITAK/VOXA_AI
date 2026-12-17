@@ -125,6 +125,24 @@ def _language_block(cfg: AgentConfig) -> str:
         names = ", ".join(languages.get(c).name for c in lang.detect_candidates)
         lines.append(f"The caller is most likely speaking one of: {names}.")
 
+    # Languages this agent can understand but has no voice for. Only relevant
+    # where the agent would otherwise follow the caller into them.
+    if lang.translation_mode == TranslationMode.MIRROR_CALLER:
+        candidates = languages.resolve_many(
+            [lang.input_language, lang.output_language, *lang.detect_candidates]
+        )
+        if any(spec.flag == "🇮🇳" for spec in candidates):
+            by_reply: dict[str, list[str]] = {}
+            for spec in languages.LANGUAGES:
+                if spec.speaks_as:
+                    by_reply.setdefault(spec.speaks_as, []).append(spec.name)
+            for reply_code, names in by_reply.items():
+                reply = languages.get(reply_code).name
+                lines.append(
+                    f"You cannot speak {', '.join(names)} aloud. If the caller uses one of "
+                    f"them, understand them but reply in {reply}."
+                )
+
     if lang.accent:
         lines.append(f"Use a {lang.accent} accent and regional vocabulary.")
     if lang.locale and lang.locale != lang.output_language:
