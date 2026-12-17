@@ -223,9 +223,16 @@ class DeepgramSTT(STTProvider):
                     # Deepgram's own endpointing, in ms of trailing silence. The
                     # engine still runs its own timer as a backstop, but this
                     # fires first and is the reason turns feel snappy.
-                    "endpointing": str(self.options.get("endpointing_ms", 300)),
+                    # 300 ms is Deepgram's default and it is tuned for
+                    # transcription, not conversation: it ends an utterance in
+                    # the pause between two halves of one sentence, so "I'd
+                    # like to book" and "an appointment for Tuesday" arrive as
+                    # separate turns and fire two replies, the first answering
+                    # half a question. Waiting longer costs response time and
+                    # buys a turn that is actually a whole thought.
+                    "endpointing": str(self.options.get("endpointing_ms", 550)),
                     "vad_events": "true",
-                    "utterance_end_ms": str(self.options.get("utterance_end_ms", 1000)),
+                    "utterance_end_ms": str(self.options.get("utterance_end_ms", 1200)),
                 }
             )
 

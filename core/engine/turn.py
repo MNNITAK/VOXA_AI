@@ -98,7 +98,14 @@ class TurnDetector:
     _interim: str = ""
     _language: str | None = None
     _turn_started_at: float = 0.0
-    _last_speech_at: float = 0.0
+    #: Wall clock, not zero. `idle_ms()` counts from here, and it is only
+    #: assigned once the caller actually speaks - so a literal 0.0 meant every
+    #: call began with `idle_ms()` returning the machine's uptime. The monitor
+    #: loop compared that against `silence_timeout_ms` on its first tick and
+    #: fired "Are you still there?" a few seconds into every single call,
+    #: before the caller had said a word. Matches `_last_audio_at` below,
+    #: which had it right.
+    _last_speech_at: float = field(default_factory=time.monotonic)
     _last_audio_at: float = field(default_factory=time.monotonic)
     _provider_endpoint: bool = False
     #: Live VAD verdict. Tracked separately from ``state`` because the two can
@@ -457,6 +464,28 @@ class BargeInGate:
     couple of hundred milliseconds.
     """
 
+    #: Audio the caller must actually have heard before *anything* counts as an
+    #: interruption.
+    #:
+    #: An interruption is a reaction, and there has to be something to react to.
+    #: STT needs 200-400 ms to produce a first word, so a transcript that
+    #: arrives while only a few tens of milliseconds have played describes
+    #: speech the caller uttered *before the agent started* - the tail of their
+    #: own last sentence, not a response to this one.
+    #:
+    #: Without this floor that tail cancelled the reply it had never heard. A
+    #: live call interrupted at played_ms=40 - a twentieth of a second, less
+    #: than one phoneme. The reply was discarded, the caller's continuing
+    #: speech committed as a fresh turn carrying words that had already been
+    #: answered, and the agent answered them again. It compounds: every
+    #: discarded reply leaves the caller waiting, so they talk more, so the
+    #: next reply is discarded too, and the agent runs a question behind for
+    #: the rest of the call.
+    #:
+    #: 400 ms is roughly a short word - enough to be heard and reacted to,
+    #: short enough that a real interruption still feels immediate.
+    MIN_AUDIBLE_MS: float = 400.0
+
     def __init__(self, config: BargeInConfig) -> None:
         self.config = config
         self._backchannels = {p.lower().strip() for p in config.backchannel_phrases}
@@ -488,6 +517,13 @@ class BargeInGate:
         if vad.speech_duration_ms < self.config.min_speech_ms:
             return BargeInDecision()
 
+        # Nothing audible yet, so nothing to interrupt. See MIN_AUDIBLE_MS.
+        # Applies to both paths below: `echo_guard_ms` already covers the
+        # energy-only path at a longer window, but the transcript path had no
+        # floor of its own and that is the one that fired at 40 ms.
+        if played_ms < self.MIN_AUDIBLE_MS:
+            return BargeInDecision()
+
         in_echo_window = played_ms < self.config.echo_guard_ms
 
         text = transcript_text.strip()
@@ -499,7 +535,7 @@ class BargeInGate:
             # Echo does not just trip the VAD, it also transcribes - as the
             # agent's own words. Treating that as an interruption makes the
             # agent cut itself off and then answer itself.
-            if self._echoes(text, agent_text):
+            if self.is_echo(text, agent_text):
                 return BargeInDecision()
             self._triggered = True
             return BargeInDecision(should_interrupt=True, reason="speech_with_transcript")
@@ -522,7 +558,7 @@ class BargeInGate:
         return BargeInDecision()
 
     @staticmethod
-    def _echoes(heard: str, agent_text: str, *, overlap: float = 0.6) -> bool:
+    def is_echo(heard: str, agent_text: str, *, overlap: float = 0.6) -> bool:
         """True when the transcript looks like the agent's own audio coming back.
 
         Compares word sets rather than substrings: echo is degraded by the

@@ -544,9 +544,17 @@ def test_echoed_transcript_is_not_an_interruption():
 def test_echo_guard_does_not_block_a_genuine_early_interruption():
     """Inside the echo window a distinct transcript still gets through.
 
-    Otherwise the guard would make the agent un-interruptible for its first
-    700 ms, which is exactly when people cut in on a greeting they have heard
-    before.
+    Otherwise the guard would make the agent un-interruptible for its whole
+    700 ms window, which is exactly when people cut in on a greeting they have
+    heard before.
+
+    ``played_ms`` is 500 rather than 150: comfortably inside the echo window,
+    which is what this test is about, but past ``BargeInGate.MIN_AUDIBLE_MS``.
+    Below that floor nothing interrupts at all, because words transcribed that
+    early describe speech from before the agent opened its mouth - see
+    ``test_transcript_does_not_interrupt_before_the_caller_has_heard_anything``.
+    A caller talking over the greeting from its first syllable is now held off
+    until 400 ms rather than 150 ms; the reply they cut into is the same one.
     """
     from core.config.schemas import BargeInConfig
     from core.engine.turn import BargeInGate
@@ -554,7 +562,100 @@ def test_echo_guard_does_not_block_a_genuine_early_interruption():
     gate = BargeInGate(BargeInConfig())
     decision = gate.evaluate(
         _loud_speech(), "stop I just want the opening hours",
-        played_ms=150.0, agent_text="Good day, Smile Dental Care, how can I help you?",
+        played_ms=500.0, agent_text="Good day, Smile Dental Care, how can I help you?",
     )
     assert decision.should_interrupt
     assert decision.reason == "speech_with_transcript"
+    assert 500.0 < BargeInConfig().echo_guard_ms, "must still be inside the echo window"
+
+
+@pytest.mark.asyncio
+async def test_abandoned_tts_socket_is_drained_before_it_is_reused():
+    """A pooled Deepgram socket must never carry one sentence's audio into the next.
+
+    Deepgram's ``/v1/speak`` sockets are pooled across sentences. When the
+    engine stops consuming a sentence - barge-in, or a new caller turn
+    superseding the reply - the rest of that sentence's audio and its
+    ``Flushed`` marker are already in the client's receive buffer. Releasing
+    the socket there meant the next sentence sent its ``Speak``, read the
+    *previous* sentence's leftovers, played them, and stopped at the stale
+    ``Flushed`` before any of its own audio arrived.
+
+    The offset never healed: after the first interruption every reply was one
+    sentence behind for the rest of the call, which is heard as the agent
+    answering the previous question, with a click at each splice.
+    """
+    import asyncio
+    import json
+
+    import aiohttp
+
+    from core.providers.base import VoiceSettings
+    from core.providers.tts.deepgram import DeepgramTTS
+
+    class Msg:
+        def __init__(self, type_, data):
+            self.type, self.data = type_, data
+
+    class FakeSocket:
+        """Faithful on the one point that matters: frames the server has already
+        sent stay in the client's buffer, whatever it is told afterwards."""
+
+        def __init__(self) -> None:
+            self.closed = False
+            self.inbox: asyncio.Queue = asyncio.Queue()
+            self.text = "?"
+
+        async def send_str(self, payload: str) -> None:
+            message = json.loads(payload)
+            kind = message["type"]
+            if kind == "Speak":
+                self.text = message["text"]
+            elif kind == "Flush":
+                for index in range(5):
+                    self.inbox.put_nowait(
+                        Msg(aiohttp.WSMsgType.BINARY, f"{self.text}{index}".encode())
+                    )
+                self.inbox.put_nowait(
+                    Msg(aiohttp.WSMsgType.TEXT, json.dumps({"type": "Flushed"}))
+                )
+            elif kind == "Clear":
+                self.inbox.put_nowait(
+                    Msg(aiohttp.WSMsgType.TEXT, json.dumps({"type": "Cleared"}))
+                )
+
+        async def receive(self):
+            return await self.inbox.get()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    socket = FakeSocket()
+
+    async def connect(*args, **kwargs):
+        return socket
+
+    tts = DeepgramTTS(credential="k", model="aura-2-thalia-en")
+    tts._http.ws_connect = connect  # type: ignore[method-assign]
+    voice = VoiceSettings(sample_rate=24_000)
+
+    # Sentence A: the caller interrupts two frames in, so it is abandoned.
+    first = tts.stream("A", voice=voice)
+    heard = []
+    async for chunk in first:
+        heard.append(chunk.data)
+        if len(heard) == 2:
+            break
+    await first.aclose()
+
+    # Let the background reclaim finish draining before the socket is reused.
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+    # Sentence B: a brand new sentence, on the socket that just came back.
+    played = [chunk.data async for chunk in tts.stream("B", voice=voice) if chunk.data]
+
+    assert heard == [b"A0", b"A1"]
+    assert played == [b"B0", b"B1", b"B2", b"B3", b"B4"], (
+        f"sentence B played {played} - audio from the abandoned sentence leaked into it"
+    )

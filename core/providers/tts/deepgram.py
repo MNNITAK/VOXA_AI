@@ -59,6 +59,11 @@ _WS_URL = "wss://api.deepgram.com/v1/speak"
 #: Give up on a sentence that produces nothing - the chain then fails over.
 _FIRST_AUDIO_TIMEOUT_S = 10.0
 
+#: How long a socket abandoned mid-sentence gets to come back clean before it
+#: is thrown away instead. Generous: reclaiming is off the critical path, and a
+#: reconnect costs the next sentence real latency.
+_RECLAIM_TIMEOUT_S = 2.0
+
 _VOICES = (
     ("aura-2-thalia-en", "Thalia", "female"),
     ("aura-2-andromeda-en", "Andromeda", "female"),
@@ -98,6 +103,9 @@ class DeepgramTTS(TTSProvider):
         #: Sample rate the pooled sockets were opened with. A change means the
         #: whole pool must be rebuilt - the rate is a connection parameter.
         self._pool_rate: int | None = None
+        #: Background reclaim tasks, held so they are not garbage collected
+        #: mid-drain. See :meth:`_reclaim`.
+        self._reclaiming: set[asyncio.Task[None]] = set()
 
     # -- shared ------------------------------------------------------------
 
@@ -172,6 +180,71 @@ class DeepgramTTS(TTSProvider):
         with contextlib.suppress(Exception):
             await ws.close()
 
+    def _reclaim(self, ws: aiohttp.ClientWebSocketResponse, rate: int) -> None:
+        """Return a socket abandoned mid-sentence to the pool - once it is empty.
+
+        This is the fix for the worst failure mode this class has.
+
+        A sentence the engine stops consuming - a barge-in, or a new caller turn
+        superseding the reply - leaves the rest of that sentence's audio, and
+        its ``Flushed`` marker, sitting in the client's receive buffer. Putting
+        the socket straight back in the pool means the *next* sentence sends its
+        ``Speak``, reads the *previous* sentence's leftover audio, plays it, and
+        stops at the stale ``Flushed`` before a single byte of its own audio
+        arrives. Its real audio then waits for the sentence after that.
+
+        So the offset does not heal: from the first interruption onward every
+        reply is one sentence behind, which on a live call sounds exactly like
+        the agent answering the previous question, with a click at each splice.
+        Sending ``Clear`` alone does not help - it stops the *server*, while the
+        frames already in flight are the problem.
+
+        Draining happens on a background task because this runs during the
+        abandon path, where the caller is waiting for the agent to stop talking
+        and nothing may block.
+        """
+        task = asyncio.create_task(self._drain_and_release(ws, rate))
+        self._reclaiming.add(task)
+        task.add_done_callback(self._reclaiming.discard)
+
+    async def _drain_and_release(
+        self, ws: aiohttp.ClientWebSocketResponse, rate: int
+    ) -> None:
+        try:
+            await asyncio.wait_for(self._drain_to_cleared(ws), timeout=_RECLAIM_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - a timeout is as disqualifying as an error
+            # A socket whose state we cannot prove is worse than no socket.
+            logger.debug("deepgram TTS socket did not come back clean; dropping it")
+            await self._discard(ws)
+            return
+
+        async with self._pool_lock:
+            # The pool may have been rebuilt at a different rate while we drained.
+            if self._pool_rate is not None and self._pool_rate != rate:
+                await self._discard(ws)
+                return
+            self._release(ws)
+
+    async def _drain_to_cleared(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Discard everything the abandoned sentence left behind."""
+        await ws.send_str(json.dumps({"type": "Clear"}))
+
+        while True:
+            msg = await ws.receive()
+
+            if msg.type is aiohttp.WSMsgType.TEXT:
+                if json.loads(msg.data).get("type") == "Cleared":
+                    return
+                # A stale `Flushed`, a Warning, a Metadata frame: all belong to
+                # the sentence we abandoned. Keep draining.
+            elif msg.type in (
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.ERROR,
+            ):
+                raise ProviderError("socket closed while draining", provider=self.id)
+            # BINARY: leftover audio from the abandoned sentence. Dropped.
+
     async def _drain_pool(self) -> None:
         while not self._pool.empty():
             with contextlib.suppress(Exception):
@@ -186,6 +259,9 @@ class DeepgramTTS(TTSProvider):
 
         ws = await self._acquire(voice)
         healthy = True
+        #: True only once `Flushed` has been read, which is the one and only
+        #: proof that this socket has nothing of ours left on it.
+        drained = False
         try:
             produced = False
             try:
@@ -204,6 +280,7 @@ class DeepgramTTS(TTSProvider):
                         event = json.loads(msg.data)
                         kind = event.get("type")
                         if kind == "Flushed":
+                            drained = True
                             break
                         if kind in ("Warning", "Error"):
                             raise ProviderError(
@@ -233,17 +310,18 @@ class DeepgramTTS(TTSProvider):
                 raise ProviderError(f"socket failed: {exc}", provider=self.id) from exc
             except GeneratorExit:
                 # The consumer abandoned this utterance - almost always a
-                # barge-in. Tell Deepgram to discard whatever it still has
-                # buffered, or those samples would prepend the *next* sentence
-                # that reuses this socket.
-                with contextlib.suppress(Exception):
-                    await ws.send_str(json.dumps({"type": "Clear"}))
+                # barge-in. `drained` stays False, so the socket goes to
+                # `_reclaim` rather than back into the pool: whatever Deepgram
+                # already sent is still queued on it, and the next sentence
+                # would play that instead of its own text.
                 raise
         finally:
-            if healthy:
+            if not healthy:
+                await self._discard(ws)
+            elif drained:
                 self._release(ws)
             else:
-                await self._discard(ws)
+                self._reclaim(ws, voice.sample_rate)
 
     # -- rest --------------------------------------------------------------
 
@@ -287,6 +365,10 @@ class DeepgramTTS(TTSProvider):
         ]
 
     async def aclose(self) -> None:
+        for task in list(self._reclaiming):
+            task.cancel()
+        if self._reclaiming:
+            await asyncio.gather(*self._reclaiming, return_exceptions=True)
         async with self._pool_lock:
             await self._drain_pool()
         await self._http.aclose()

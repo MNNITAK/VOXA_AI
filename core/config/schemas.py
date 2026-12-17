@@ -210,6 +210,23 @@ class BargeInConfig(_Base):
     #: caller heard nothing at all. Within this window an interruption must be
     #: corroborated by a transcript that is not the agent's own words.
     echo_guard_ms: int = Field(default=700, ge=0, le=5_000)
+    #: Discard caller transcripts that are the agent's own voice coming back.
+    #:
+    #: This is the single biggest difference between a browser call and a phone
+    #: call. A browser runs acoustic echo cancellation, so the agent's voice
+    #: never reaches the microphone stream. A PSTN leg has none: the agent
+    #: hears itself, STT transcribes it as if the caller had spoken, and the
+    #: turn detector accumulates it into a turn. That turn then commits and the
+    #: model is asked to reply to the agent's *own previous sentence* - which is
+    #: heard as the agent answering the question before the one just asked.
+    #:
+    #: `echo_guard_ms` and `require_transcript` only ever governed whether echo
+    #: could *interrupt*. Neither stopped it becoming a turn.
+    #:
+    #: Safe to leave on for a browser leg: it only applies while the agent is
+    #: audible, and only to text that substantially repeats the agent's own
+    #: words, so a caller answering normally is never affected.
+    suppress_echo_transcripts: bool = True
     #: Phrases that never count as an interruption, per language.
     backchannel_phrases: list[str] = Field(
         default_factory=lambda: [

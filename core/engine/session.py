@@ -73,6 +73,16 @@ SpeechItem = tuple[dict[str, Any], "asyncio.Queue[tuple[bytes, str] | None]", "a
 #: Without it a confused model can loop tool calls while the caller waits.
 MAX_TOOL_ITERATIONS = 5
 
+#: How long after the agent's audio stops that its echo can still arrive.
+#:
+#: Echo lags the audio that caused it - the round trip through the carrier and
+#: the far-end handset is not instant, and STT adds its own delay on top. A
+#: window that closed the moment playback drained would let the tail of the
+#: agent's own last sentence through as caller speech, which is precisely the
+#: text most likely to commit a turn, because it arrives during the silence the
+#: endpointer is waiting for.
+ECHO_TAIL_MS = 800.0
+
 #: How long to wait for the media path before greeting anyway. Long enough for
 #: a carrier to finish setting up RTP, short enough that a caller on a silent
 #: line is not left wondering whether anyone picked up.
@@ -190,6 +200,12 @@ class VoiceSession:
         self._segments: list[dict[str, Any]] = []
         #: Total audio duration pushed to playback for the current utterance.
         self._pushed_audio_ms = 0.0
+        #: Whether the utterance described by ``_segments`` has already been
+        #: written to history. Distinguishes "this reply was cancelled before
+        #: anything recorded it" from "this reply finished and was recorded" -
+        #: which look identical from ``_segments`` alone, because segments
+        #: outlive the turn that produced them.
+        self._utterance_recorded = False
         #: In-flight synthesis tasks for the current utterance. The queue they
         #: feed is owned by its writer, not stored here - see _begin_pipeline.
         self._synth_tasks: list[asyncio.Task[Any]] = []
@@ -204,6 +220,11 @@ class VoiceSession:
         )
         self._input_residue = bytearray()
         self._speech_ended_at: float | None = None
+        #: When the agent was last audible to the caller, and what it was
+        #: saying. Together these are what an incoming transcript is tested
+        #: against to decide whether it is the caller or the agent's own echo.
+        self._agent_audible_at: float | None = None
+        self._recent_agent_text = ""
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ #
@@ -427,11 +448,13 @@ class VoiceSession:
         # can actually hear us", and recording it per frame is what makes echo
         # and false barge-in diagnosable later: reconstructing it afterwards
         # from coarse speech events loses exactly the edges that matter.
-        self.vad_trace.record_live(
-            vad_result,
-            agent_audible=self.playback.played_ms > 0
-            and (self.state is SessionState.SPEAKING or self.playback.is_draining),
-        )
+        agent_audible = self._agent_audible
+        if agent_audible:
+            # Stamped every frame, so `_is_agent_echo` can tell how long ago
+            # the caller last had the agent's voice in their ear.
+            self._agent_audible_at = time.perf_counter()
+
+        self.vad_trace.record_live(vad_result, agent_audible=agent_audible)
 
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
@@ -451,9 +474,7 @@ class VoiceSession:
         # A live call deadlocked exactly this way: the caller said "hello?"
         # three times and every response was killed at played_ms=0.
         # There is nothing to interrupt until the caller has heard something.
-        if self.playback.played_ms > 0 and (
-            self.state is SessionState.SPEAKING or self.playback.is_draining
-        ):
+        if agent_audible:
             decision = self.barge_in.evaluate(
                 vad_result,
                 self.turn_detector.current_text,
@@ -549,6 +570,19 @@ class VoiceSession:
                 self.turn_detector.on_transcript(transcript)
             return
 
+        if self._is_agent_echo(transcript.text):
+            # The agent hearing itself. Dropped before the turn detector sees
+            # it, because once it is in a turn it becomes a question the model
+            # is asked to answer.
+            self.events.emit(
+                EventType.PROVIDER_ERROR,
+                modality="stt",
+                error="echo suppressed",
+                text=transcript.text,
+            )
+            logger.debug("call %s: dropped echo transcript %r", self.call_id, transcript.text)
+            return
+
         self.turn_detector.on_transcript(transcript)
         self.events.emit(
             EventType.USER_TRANSCRIPT_FINAL
@@ -562,6 +596,62 @@ class VoiceSession:
 
         if transcript.language:
             self._maybe_switch_language(transcript.language)
+
+    @property
+    def _agent_audible(self) -> bool:
+        """Is the caller hearing the agent right now?
+
+        ``played_ms > 0`` rather than a state check alone: the state flips to
+        SPEAKING when synthesis starts, which can be a second before any audio
+        reaches the caller.
+        """
+        return self.playback.played_ms > 0 and (
+            self.state is SessionState.SPEAKING or self.playback.is_draining
+        )
+
+    def _is_agent_echo(self, text: str) -> bool:
+        """Is this transcript the agent's own voice coming back?
+
+        The difference between a browser call and a phone call, in one method.
+
+        A browser runs acoustic echo cancellation, so the agent's voice never
+        reaches the microphone stream and every transcript really is the
+        caller. A PSTN leg has no echo cancellation at all: the agent hears
+        itself, Deepgram transcribes it, and - before this check existed - the
+        turn detector accumulated it into a caller turn. That turn committed,
+        and the model was asked to reply to the agent's own previous sentence.
+        The caller hears an answer to something they never said, one beat
+        behind the conversation.
+
+        The existing guards did not cover this. ``echo_guard_ms`` and
+        ``require_transcript`` decide whether echo may *interrupt*; neither
+        stops it becoming a turn.
+
+        Two conditions, both required. The agent has to have been audible
+        within ``ECHO_TAIL_MS`` - echo cannot precede the sound that caused it,
+        and it arrives late, not instantly. And the words have to substantially
+        repeat what the agent has been saying, which is what makes this safe to
+        leave on: a caller answering in their own words is never suppressed,
+        and a caller who does happen to parrot the agent loses one transcript,
+        not the call.
+        """
+        if not self.config.barge_in.suppress_echo_transcripts:
+            return False
+        if not self._agent_audible:
+            # Not audible now, but echo of what just played is still in flight.
+            # Checked live rather than from the stamp alone, because the stamp
+            # is written by the inbound audio callback - so a stalled or
+            # not-yet-flowing caller stream would silently disable the guard at
+            # exactly the moment the agent is talking.
+            if self._agent_audible_at is None:
+                return False
+            if (time.perf_counter() - self._agent_audible_at) * 1000 > ECHO_TAIL_MS:
+                return False
+
+        # Both the utterance in progress and the one just finished: echo of the
+        # final sentence arrives after the agent has already stopped.
+        reference = f"{self._attempted_text} {self._recent_agent_text}".strip()
+        return BargeInGate.is_echo(text, reference)
 
     def _maybe_switch_language(self, detected: str) -> None:
         """React to the caller speaking a different language."""
@@ -603,6 +693,16 @@ class VoiceSession:
             endpoint_ms=round(endpoint_ms, 1),
         )
 
+        # Before the caller's line goes into history, not after. The agent
+        # spoke first, so its (possibly cut short) turn has to be recorded
+        # first - a history that reads caller, caller, agent tells the model
+        # the second question is the one still unanswered.
+        #
+        # `_respond` calls this too, for the paths that do not come through a
+        # committed turn. It is idempotent: the second call finds no segments
+        # and no task and returns immediately.
+        await self._stop_speaking()
+
         self.context.add_user(
             text,
             language=language or self.context.active_language,
@@ -617,7 +717,7 @@ class VoiceSession:
         self, *, user_text: str | None, reason: str, endpoint_ms: float = 0.0
     ) -> None:
         """Start a new agent response, superseding any in flight."""
-        await self._cancel_response()
+        await self._stop_speaking()
         if self._closed:
             return
 
@@ -639,6 +739,75 @@ class VoiceSession:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+    async def _stop_speaking(self) -> None:
+        """Stop the current reply because a *new* caller turn is starting.
+
+        Barge-in has its own path. This is the one the engine takes when the
+        gate declined to interrupt but the turn committed anyway - an
+        echo-guarded interruption, a backchannel that turned out to be a real
+        question, or a turn that closed while the reply was still rendering.
+        It is also the path taken when the caller answers over the tail of a
+        reply that has finished generating but not finished playing.
+
+        Two things have to happen here, and neither did before. Both showed up
+        on live calls as the agent answering the question *before* the one just
+        asked:
+
+        * **Drop the audio the caller has not heard yet.** It belongs to the
+          previous question. Left in the buffer it keeps playing over the new
+          one until the new reply's first sentence reaches ``_begin_utterance``
+          and resets playback - so the caller asks something, hears the tail of
+          the last answer, then hears it cut off mid-word.
+        * **Write what the caller actually heard into history.**
+          ``_cancel_response`` kills the response task inside
+          ``_generate_and_speak``, so the ``add_agent`` at the end of
+          ``_run_response`` never runs and the reply disappears from the
+          history entirely. The model then sees two caller turns back to back
+          with nothing in between, and answers the older one again.
+
+        Clear the buffer *before* cancelling: ``played_ms`` has to count only
+        what actually reached the transport, and anything still queued here
+        never will.
+        """
+        # Clear first: `played_ms` must count only what actually reached the
+        # transport, and anything still queued here never will.
+        dropped = self.playback.clear()
+        played_ms = self.playback.played_ms
+
+        await self._cancel_response()
+
+        if not self._segments:
+            return
+
+        heard = self._heard_text(played_ms)
+
+        if not self._utterance_recorded:
+            # Cancelled before anything wrote it to history. Record what the
+            # caller got, so the model does not read two questions in a row and
+            # conclude the first one is still unanswered.
+            #
+            # `_utterance_recorded`, not "is a task in flight": segments outlive
+            # the turn that produced them, so a reply that finished and was
+            # recorded looks identical from `_segments` alone. Superseding a
+            # *stalled* reply - one still in THINKING, with no audio of its own
+            # yet - would otherwise re-record the previous reply's segments as a
+            # second, phantom assistant turn.
+            self.context.add_agent(heard, interrupted=True)
+            self._utterance_recorded = True
+        elif dropped:
+            # Already recorded in full, but its tail was still queued and has
+            # just been dropped. Correct the record to what was delivered.
+            self.context.truncate_last_agent_turn(heard)
+        else:
+            # Finished and fully delivered - the caller heard all of it.
+            return
+
+        # Also drops whatever the media transport has already queued.
+        self.events.emit(EventType.AGENT_SPEECH_TRUNCATED, text=heard)
+
+        self._segments = []
+        self._pushed_audio_ms = 0.0
 
     # ------------------------------------------------------------------ #
     #  Generation
@@ -664,11 +833,13 @@ class VoiceSession:
                             provider=self.tts_chain.active_provider,
                             latency_ms=turn.response_ms,
                         )
+                        self._utterance_recorded = True
                     break
 
                 self.context.add_agent(
                     spoken, tool_calls=tool_calls, provider=self.tts_chain.active_provider
                 )
+                self._utterance_recorded = True
                 await self._run_tools(tool_calls, generation, turn)
                 if generation != self._generation or self._closed:
                     return
@@ -855,8 +1026,14 @@ class VoiceSession:
 
     def _begin_utterance(self) -> None:
         self.state = SessionState.SPEAKING
+        # Keep what was just said. Echo of the last sentence arrives after the
+        # agent has stopped, so `_is_agent_echo` needs the previous utterance
+        # as well as the current one to recognise it.
+        if previous := self._attempted_text:
+            self._recent_agent_text = previous
         self._segments = []
         self._pushed_audio_ms = 0.0
+        self._utterance_recorded = False
         self.playback.reset()
         self.barge_in.arm()
         self.events.emit(EventType.AGENT_SPEECH_STARTED)
@@ -1084,6 +1261,7 @@ class VoiceSession:
 
         if self._segments:
             self.context.add_agent(heard, interrupted=True)
+            self._utterance_recorded = True
 
         if interrupted_turn is not None:
             interrupted_turn.interrupted = True
@@ -1125,6 +1303,7 @@ class VoiceSession:
                 await self._speak_text(text, generation, turn)
                 if generation == self._generation:
                     self.context.add_agent(text, provider=self.tts_chain.active_provider)
+                    self._utterance_recorded = True
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -1154,6 +1333,7 @@ class VoiceSession:
             turn = self.metrics.current_turn or self.metrics.begin_turn()
             await self._speak_text(message, generation, turn)
             self.context.add_agent(message)
+            self._utterance_recorded = True
 
     # ------------------------------------------------------------------ #
     #  Silence & hangup

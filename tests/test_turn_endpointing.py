@@ -427,3 +427,76 @@ def test_one_stray_frame_does_not_drop_the_endpoint() -> None:
     decision = det.evaluate()
     assert decision.should_commit
     assert decision.reason == "provider_endpoint_vad_disagree"
+
+
+# --------------------------------------------------------------------------- #
+#  Barge-in: an interruption is a reaction, so there must be something to react to
+# --------------------------------------------------------------------------- #
+
+
+def gate(**overrides):
+    from core.config.schemas import BargeInConfig
+    from core.engine.turn import BargeInGate
+
+    return BargeInGate(BargeInConfig(**overrides))
+
+
+def sustained(ms: float = 500.0) -> VADResult:
+    """Caller speech well past ``min_speech_ms`` - the primary gate is satisfied."""
+    result = speech(is_speech=True)
+    result.speech_duration_ms = ms
+    return result
+
+
+def test_transcript_does_not_interrupt_before_the_caller_has_heard_anything():
+    """A transcript at 40 ms of playback is not an interruption.
+
+    STT needs 200-400 ms to produce a first word, so words that land this early
+    describe speech the caller uttered *before* the agent started - the tail of
+    their own previous sentence. Acting on it cancelled a reply the caller had
+    never heard: on a live call, `user.interrupted played_ms=40.0`. The caller
+    then kept talking, their continuation committed as a new turn carrying words
+    that had already been answered, and the agent answered them a second time -
+    which is what "it is replying to my last question" actually was.
+    """
+    decision = gate().evaluate(
+        sustained(), "I'm calling to book an appointment", played_ms=40.0
+    )
+    assert not decision.should_interrupt, decision.reason
+
+
+def test_transcript_interrupts_once_the_caller_has_actually_heard_the_agent():
+    """The same words, once there is something to have reacted to."""
+    decision = gate().evaluate(
+        sustained(), "actually wait, sorry", played_ms=600.0
+    )
+    assert decision.should_interrupt
+    assert decision.reason == "speech_with_transcript"
+
+
+def test_the_audible_floor_does_not_swallow_a_late_interruption():
+    """Deep into a long reply, barge-in must still be immediate."""
+    decision = gate().evaluate(sustained(), "stop stop stop", played_ms=8_000.0)
+    assert decision.should_interrupt
+
+
+# --------------------------------------------------------------------------- #
+#  Silence prompts
+# --------------------------------------------------------------------------- #
+
+
+def test_a_fresh_detector_reports_no_idle_time():
+    """`idle_ms()` counted from 0.0, so it returned the machine's uptime.
+
+    `_last_speech_at` is only assigned once the caller speaks, so before their
+    first word `idle_ms()` was `time.monotonic() * 1000` - hours, on any
+    machine that had been up a while. The monitor loop compares it against
+    `silence_timeout_ms` on its first tick, so "Are you still there?" fired a
+    few seconds into every call, before the caller had said anything. It then
+    supersedes the greeting and talks over the caller, feeding the barge-in
+    problem above.
+    """
+    det = detector(silence_timeout_ms=10_000)
+    assert det.idle_ms() < 1_000, (
+        f"idle_ms() reports {det.idle_ms() / 1000 / 60:.0f} minutes on a new call"
+    )

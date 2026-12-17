@@ -32,7 +32,13 @@ logger = logging.getLogger(__name__)
 
 #: Engine input rate. LiveKit resamples for us on the way in.
 INPUT_RATE = 16_000
-#: Rate we publish at. Matches the default TTS output, avoiding a resample.
+#: Rate we publish at when the agent does not say otherwise. Matches the
+#: default TTS output, avoiding a resample.
+#:
+#: The *actual* rate comes from the session, because `voice.sample_rate` is
+#: configurable per agent (8-48 kHz). Publishing a fixed 24 kHz while the engine
+#: rendered at some other rate does not resample anything - it just mislabels
+#: the samples, so the whole call plays back at the wrong speed and tears.
 OUTPUT_RATE = 24_000
 #: Frame duration we hand to LiveKit.
 FRAME_MS = 10.0
@@ -68,7 +74,9 @@ class LiveKitTransport:
         self._api = lkapi
         self.participant_identity = participant_identity
 
-        self.output_format = AudioFormat(sample_rate=OUTPUT_RATE, encoding="pcm_s16le")
+        self.output_format = session.output_format or AudioFormat(
+            sample_rate=OUTPUT_RATE, encoding="pcm_s16le"
+        )
         self._frame_bytes = int(self.output_format.bytes_per_second * FRAME_MS / 1000)
         self._slicer = FrameSlicer(self._frame_bytes)
 
@@ -84,7 +92,7 @@ class LiveKitTransport:
 
     async def start(self) -> None:
         """Publish the agent's audio track and start pumping both directions."""
-        self._source = rtc.AudioSource(OUTPUT_RATE, 1)
+        self._source = rtc.AudioSource(self.output_format.sample_rate, 1)
         self._track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._source)
 
         await self.room.local_participant.publish_track(
@@ -192,7 +200,7 @@ class LiveKitTransport:
     def _to_frame(self, data: bytes) -> rtc.AudioFrame:
         return rtc.AudioFrame(
             data=data,
-            sample_rate=OUTPUT_RATE,
+            sample_rate=self.output_format.sample_rate,
             num_channels=1,
             samples_per_channel=len(data) // 2,
         )

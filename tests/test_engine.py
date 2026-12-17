@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,6 +21,7 @@ import pytest
 from core.config.schemas import AgentConfig, ProviderChain, ProviderLink
 from core.engine.events import EventType
 from core.engine.session import SessionState, VoiceSession
+from core.providers.base import Transcript
 from core.providers.chain import BREAKERS
 from core.providers.registry import DictCredentialResolver
 from tests import fakes
@@ -96,6 +98,38 @@ async def feed(session: VoiceSession, audio: bytes, *, chunk_ms: float = 20.0) -
 
 async def settle(seconds: float = 0.3) -> None:
     await asyncio.sleep(seconds)
+
+
+async def wait_for(predicate, *, timeout: float = 6.0, interval: float = 0.02) -> bool:
+    """Wait for a condition instead of guessing at a sleep.
+
+    Fixed sleeps in these tests are the difference between a suite that passes
+    on an idle laptop and one that fails in CI: a stalled-LLM scenario needs
+    the stall to expire *and* the next reply to land, and neither has a
+    predictable duration under load.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(interval)
+    return predicate()
+
+
+async def wait_until_audible(
+    session: VoiceSession, *, ms: float = 500.0, timeout: float = 4.0
+) -> None:
+    """Wait until the caller has actually heard ``ms`` of the agent.
+
+    ``BargeInGate.MIN_AUDIBLE_MS`` refuses to interrupt a reply the caller
+    cannot have heard yet, so a test that interrupts the instant the state
+    flips to SPEAKING is asserting on a barge-in that will never fire. Waiting
+    on ``played_ms`` rather than on a sleep keeps it off the wall clock, so a
+    slow machine does not make it flaky.
+    """
+    deadline = time.monotonic() + timeout
+    while session.playback.played_ms < ms and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
 
 
 def start_transport(session: VoiceSession) -> asyncio.Task[None]:
@@ -233,8 +267,10 @@ async def test_barge_in_truncates_history_to_what_was_heard():
 
     assert session.state is SessionState.SPEAKING, "agent should be mid-utterance"
 
-    # Caller talks over the agent. Real speech, not a tone: the engine runs a
-    # neural VAD now, and a 300 Hz sine correctly is not a person talking.
+    # Caller talks over the agent, once there is something to talk over. Real
+    # speech, not a tone: the engine runs a neural VAD now, and a 300 Hz sine
+    # correctly is not a person talking.
+    await wait_until_audible(session)
     await feed(session, speech(400))
     await settle(0.2)
 
@@ -620,3 +656,216 @@ async def test_provider_endpoint_storm_does_not_produce_a_turn_per_fragment():
 
     assert len(turns) == 1, f"expected one turn for one utterance, got {[t['text'] for t in turns]}"
     await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_superseded_reply_does_not_bleed_into_the_next_turn():
+    """A new turn that supersedes a reply must not leave that reply playing.
+
+    Barge-in clears the playback buffer; superseding did not. So whenever the
+    barge-in gate declined - echo guard, backchannel, or the reply not yet
+    audible - but the turn committed anyway, the previous answer's audio stayed
+    queued and played on top of the new question until the new reply's first
+    sentence happened to reset playback. The caller asked something and heard
+    the tail of the last answer, cut off mid-word.
+    """
+    fakes.FakeLLM.replies = [
+        "We open at nine. Parking is free at the back. Ask for Ravi at reception.",
+        "Yes, we are open on Saturday.",
+    ]
+    fakes.FakeTTS.chunk_delay_s = 0.02
+
+    session = VoiceSession("call-supersede-audio", build_config(first_message=""), CREDENTIALS)
+    pump = start_transport(session)
+    try:
+        await session._on_turn_committed("What time do you open?", "silence", "en-US")
+        await settle(0.5)
+        assert session.playback.pending_ms > 0, "first reply should still be playing"
+
+        await session._on_turn_committed("Are you open on Saturday?", "silence", "en-US")
+
+        assert session.playback.pending_ms == 0, (
+            "audio answering the previous question is still queued against the new one"
+        )
+    finally:
+        pump.cancel()
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_superseded_reply_is_recorded_before_the_next_question():
+    """Cancelling a reply must not erase it from the history.
+
+    ``_cancel_response`` kills the response task inside ``_generate_and_speak``,
+    so the ``add_agent`` that normally runs at the end of ``_run_response``
+    never happened. The model was handed two caller turns back to back with no
+    answer between them, concluded the first was still unanswered, and answered
+    it again - the agent sounding a question behind.
+    """
+    fakes.FakeLLM.replies = [
+        "We open at nine. Parking is free at the back. Ask for Ravi at reception.",
+        "Yes, we are open on Saturday.",
+    ]
+    fakes.FakeTTS.chunk_delay_s = 0.02
+
+    session = VoiceSession("call-supersede-history", build_config(first_message=""), CREDENTIALS)
+    pump = start_transport(session)
+    try:
+        await session._on_turn_committed("What time do you open?", "silence", "en-US")
+        await settle(0.5)
+        await session._on_turn_committed("Are you open on Saturday?", "silence", "en-US")
+        await settle(1.5)
+
+        roles = [m.role for m in session.context.messages_for_llm() if m.role != "system"]
+        assert roles == ["user", "assistant", "user", "assistant"], roles
+
+        cut = session.context.messages_for_llm()[2]
+        assert cut.interrupted, "the superseded reply must be marked interrupted"
+        assert "Ravi" not in cut.content, (
+            "history claims the caller heard text that was never played"
+        )
+    finally:
+        pump.cancel()
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_superseding_a_stalled_reply_does_not_re_record_the_previous_one():
+    """Segments outlive the turn that produced them.
+
+    A caller who gives up waiting on a slow model and repeats themselves
+    supersedes a reply that is still in THINKING - it has produced no audio of
+    its own, so ``_segments`` still describes the *previous*, already-recorded
+    reply. Salvaging on "was a task in flight" writes that reply into history a
+    second time, and the model then answers as though it had said it twice.
+    """
+    fakes.FakeLLM.replies = ["We open at nine.", "Let me check that.", "Yes, Saturday too."]
+
+    session = VoiceSession("call-stalled", build_config(first_message=""), CREDENTIALS)
+    pump = start_transport(session)
+    try:
+        await session._on_turn_committed("What time do you open?", "silence", "en-US")
+        # Reply one has to be recorded *and* fully delivered before turn two
+        # supersedes it. Waiting only for the message to exist leaves audio
+        # still queued, so `_stop_speaking` truncates it to what was heard -
+        # which is nothing yet - and the scenario under test never happens.
+        await wait_for(
+            lambda: session.state is SessionState.LISTENING
+            and session.playback.pending_ms == 0
+            and any(m.role == "assistant" for m in session.context.messages_for_llm())
+        )
+
+        fakes.FakeLLM.ttft_s = 3.0              # reply two stalls before any audio
+        await session._on_turn_committed("And Saturday?", "silence", "en-US")
+        assert await wait_for(lambda: session.state is SessionState.THINKING), (
+            "reply two should be stalled in THINKING with no audio of its own"
+        )
+
+        await session._on_turn_committed("Hello? Saturday?", "silence", "en-US")
+        fakes.FakeLLM.ttft_s = 0.0
+
+        def assistant_turns() -> list[str]:
+            return [
+                m.content
+                for m in session.context.messages_for_llm()
+                if m.role == "assistant"
+            ]
+
+        # Reply three has to land before the count means anything.
+        await wait_for(lambda: any("Saturday" in t for t in assistant_turns()))
+        spoken = assistant_turns()
+        # Once, whether in full or truncated. Reply one may legitimately be cut
+        # short if turn two lands while it is still playing - what must never
+        # happen is it appearing a second time, re-recorded from segments that
+        # outlived it.
+        assert sum("We open" in text for text in spoken) == 1, spoken
+    finally:
+        fakes.FakeLLM.ttft_s = 0.0
+        pump.cancel()
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_agent_echo_never_becomes_a_caller_turn():
+    """A phone line has no echo cancellation, so the agent hears itself.
+
+    This is the difference between a browser call, which works, and a PSTN
+    call, which did not. Chrome cancels the agent's voice before it reaches the
+    microphone stream. A carrier does not, so the agent's own audio comes back
+    on the caller's track, Deepgram transcribes it, and it used to flow
+    straight into the turn detector - `_on_transcript` fed everything through
+    unconditionally. The turn committed and the model was asked to answer the
+    agent's own previous sentence, which the caller hears as an answer to the
+    question before the one they asked.
+
+    `echo_guard_ms` and `require_transcript` did not cover this. They decide
+    whether echo may *interrupt*; neither stopped it becoming a turn.
+    """
+    reply = "We open at nine in the morning and close at six in the evening."
+    fakes.FakeLLM.replies = [reply, "Second reply."]
+    fakes.FakeTTS.chunk_delay_s = 0.02
+
+    session = VoiceSession("call-echo", build_config(first_message=""), CREDENTIALS)
+    pump = start_transport(session)
+    turns: list[str] = []
+    session.events.subscribe(
+        EventType.TURN_COMPLETED, lambda e: turns.append(e.data["text"])
+    )
+    try:
+        await session._on_turn_committed("What time do you open?", "silence", "en-US")
+        await wait_until_audible(session)
+
+        # The carrier loops the agent's own words back as caller audio.
+        session._on_transcript(
+            Transcript(
+                text="we open at nine in the morning and close at six",
+                is_final=True,
+                endpoint=True,
+                provider="deepgram",
+            )
+        )
+        await settle(0.2)
+
+        assert not session.turn_detector.has_pending_text, (
+            f"the agent's own words were accumulated as caller speech: "
+            f"{session.turn_detector.current_text!r}"
+        )
+        assert "we open at nine" not in " ".join(turns).lower(), turns
+    finally:
+        pump.cancel()
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_caller_is_still_heard_while_the_agent_is_speaking():
+    """Echo suppression must not deafen the agent to a real interruption.
+
+    The guard keys on the words matching what the agent is saying, not on the
+    agent being audible - otherwise every genuine barge-in would be swallowed
+    along with the echo, which is a worse bug than the one being fixed.
+    """
+    fakes.FakeLLM.replies = ["We open at nine in the morning.", "Yes, Saturday too."]
+    fakes.FakeTTS.chunk_delay_s = 0.02
+
+    session = VoiceSession("call-echo-2", build_config(first_message=""), CREDENTIALS)
+    pump = start_transport(session)
+    try:
+        await session._on_turn_committed("What time do you open?", "silence", "en-US")
+        await wait_until_audible(session)
+
+        session._on_transcript(
+            Transcript(
+                text="actually what about Saturday",
+                is_final=True,
+                endpoint=True,
+                provider="deepgram",
+            )
+        )
+
+        assert session.turn_detector.has_pending_text, (
+            "a genuine interruption was suppressed as echo"
+        )
+        assert "saturday" in session.turn_detector.current_text.lower()
+    finally:
+        pump.cancel()
+        await session.aclose()
