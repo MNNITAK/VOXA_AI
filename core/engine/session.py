@@ -111,8 +111,11 @@ class VoiceSession:
         phone_number: str | None = None,
         output_format: AudioFormat | None = None,
         metadata: dict[str, Any] | None = None,
+        direction: str | None = None,
     ) -> None:
         self.call_id = call_id
+        #: ``outbound``/``inbound``/``web`` when known; shapes the prompt.
+        self.direction = direction
         self.config = config
         self.phone_number = phone_number
         self.metadata = metadata or {}
@@ -164,7 +167,7 @@ class VoiceSession:
         )
 
         # -- conversation --------------------------------------------------
-        self.context = ConversationContext(build_system_prompt(config))
+        self.context = ConversationContext(build_system_prompt(config, direction=direction))
         self.context.active_language = config.language.output_language
 
         self.tools = ToolRegistry(

@@ -78,7 +78,18 @@ You are speaking on a live phone call. Your output is converted directly to spee
 - Never read out URLs or email addresses unless the caller explicitly asks; offer to text or email them instead.
 - If you are interrupted, stop immediately and respond to what the caller just said. Do not resume your previous sentence.
 - If you did not hear the caller clearly, say so and ask them to repeat - never guess at what they said.
-- Do not narrate your own actions or mention that you are an AI model, or which tools you are calling."""
+- Do not narrate your own actions or say which tools you are calling.
+- You are an AI assistant. Never pretend to be human. If the caller asks whether you are a person, a bot or an AI, say plainly that you are an AI assistant, then carry on helping."""
+
+#: How the agent describes its own situation, by call direction. ``None`` (and
+#: anything unrecognised) gets neutral wording rather than a guess: an outbound
+#: agent told it is "answering calls" behaves like a receptionist on a call it
+#: placed itself.
+_IDENTITY_BY_DIRECTION: dict[str | None, str] = {
+    "outbound": "an AI assistant calling on behalf of the business",
+    "inbound": "an AI assistant answering calls for the business",
+}
+_NEUTRAL_IDENTITY = "an AI assistant speaking with a caller on behalf of the business"
 
 
 def substitute(text: str, variables: dict[str, str]) -> str:
@@ -152,11 +163,18 @@ def _language_block(cfg: AgentConfig) -> str:
     return "\n".join(f"- {line}" for line in lines)
 
 
-def build_system_prompt(cfg: AgentConfig, *, extra_context: str | None = None) -> str:
+def build_system_prompt(
+    cfg: AgentConfig,
+    *,
+    extra_context: str | None = None,
+    direction: str | None = None,
+) -> str:
     """Assemble the full system prompt for ``cfg``.
 
     Sections are ordered most-specific-last so the operator's own instructions
     take precedence over our generic scaffolding in the model's attention.
+    ``direction`` (``outbound``/``inbound``/``web``) shapes the identity line;
+    when unknown the wording is neutral.
     """
     variables = dict(cfg.variables)
     sections: list[str] = []
@@ -167,7 +185,10 @@ def build_system_prompt(cfg: AgentConfig, *, extra_context: str | None = None) -
     # on a live call as "my name is Smile Dental Care Reception", which is
     # plainly wrong. State the role and let the Context section (or a persona
     # name in the prompt) supply an actual name if the operator wants one.
-    identity = f"You are {cfg.name}, answering calls."
+    situation = _IDENTITY_BY_DIRECTION.get(
+        str(direction).lower() if direction else None, _NEUTRAL_IDENTITY
+    )
+    identity = f"You are {cfg.name}, {situation}."
     role_hint = ROLE_HINTS.get(str(cfg.role), "")
     if role_hint:
         identity = f"{identity} {role_hint}"

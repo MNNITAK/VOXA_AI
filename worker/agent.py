@@ -210,6 +210,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         credentials=resolver,
         phone_number=phone_number,
         metadata=payload.get("metadata") or {},
+        direction=payload.get("direction"),
     )
 
     transport = LiveKitTransport(
