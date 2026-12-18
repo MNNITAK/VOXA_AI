@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+#: Local development database (docker compose ``postgres`` service).
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -37,7 +40,16 @@ class Settings(BaseSettings):
     log_json: bool = False
 
     # -- control plane -----------------------------------------------------
-    database_url: str = Field(default=f"sqlite+aiosqlite:///{REPO_ROOT / 'data' / 'voiceos.db'}")
+    #: Runtime role (``voxa_app``): no DDL. Postgres 16 + pgvector only (A5).
+    database_url: str = Field(default=DEFAULT_DATABASE_URL)
+    #: Owner role (``voxa_owner``) used by the ``migrate`` service and by
+    #: development boots that run ``alembic upgrade head``. Falls back to
+    #: :attr:`database_url` when unset.
+    migrate_database_url: str | None = None
+    #: Open a fresh connection per use instead of pooling. The test suite sets
+    #: it because each test runs on its own event loop and asyncpg connections
+    #: cannot cross loops.
+    db_null_pool: bool = False
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     #: Comma-separated origins allowed to call the API.
@@ -131,7 +143,7 @@ class Settings(BaseSettings):
         "use the default".
         """
         if v is None or (isinstance(v, str) and not v.strip()):
-            return f"sqlite+aiosqlite:///{REPO_ROOT / 'data' / 'voiceos.db'}"
+            return DEFAULT_DATABASE_URL
         return v
 
     @field_validator(
@@ -148,6 +160,7 @@ class Settings(BaseSettings):
         "auth_jwks_url",
         "auth_audience",
         "service_token",
+        "migrate_database_url",
         mode="before",
     )
     @classmethod
