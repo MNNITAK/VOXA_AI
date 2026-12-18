@@ -111,14 +111,29 @@ class LiveKitTransport:
 
         self.room.on("track_subscribed", self._on_track_subscribed)
         self.room.on("participant_disconnected", self._on_participant_disconnected)
+        self.room.on("participant_connected", self._check_answered)
+        self.room.on(
+            "participant_attributes_changed",
+            lambda _changed, participant: self._check_answered(participant),
+        )
 
         # A caller may already be in the room before we subscribed.
         for participant in self.room.remote_participants.values():
+            self._check_answered(participant)
             for publication in participant.track_publications.values():
                 if publication.track and publication.kind == rtc.TrackKind.KIND_AUDIO:
                     self._start_input(publication.track, participant)
 
         self._tasks.append(asyncio.create_task(self._output_pump(), name="lk-output"))
+
+    def _check_answered(self, participant: rtc.RemoteParticipant) -> None:
+        """Start the conversation once the SIP leg is answered.
+
+        LiveKit adds the callee to the room while the phone still rings, and
+        moves ``sip.callStatus`` from ``dialing``/``ringing`` to ``active``.
+        """
+        if participant.attributes.get("sip.callStatus") == "active":
+            self.session.mark_answered()
 
     # ------------------------------------------------------------------ #
     #  Input: caller → engine
@@ -139,6 +154,9 @@ class LiveKitTransport:
         logger.info(
             "call %s: receiving audio from %s", self.session.call_id, participant.identity
         )
+        if "sip.callStatus" not in participant.attributes:
+            # Not a ringing phone: a caller who sends audio is on the call.
+            self.session.mark_answered()
         self._tasks.append(
             asyncio.create_task(self._input_pump(track), name="lk-input")
         )
@@ -253,6 +271,7 @@ class LiveKitTransport:
     def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity == self.participant_identity:
             logger.info("call %s: caller hung up", self.session.call_id)
+            self.session.mark_caller_gone()
             self._caller_left.set()
 
     async def wait_for_caller_hangup(self) -> None:

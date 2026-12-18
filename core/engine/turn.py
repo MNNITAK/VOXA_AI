@@ -615,7 +615,3 @@ class BargeInGate:
     def arm(self) -> None:
         """Re-arm for a new agent utterance."""
         self._triggered = False
-
-    def disarm(self) -> None:
-        """Suppress interruption (e.g. while playing a legally-required notice)."""
-        self._triggered = True

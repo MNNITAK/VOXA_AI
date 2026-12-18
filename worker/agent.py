@@ -211,6 +211,11 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         phone_number=phone_number,
         metadata=payload.get("metadata") or {},
         direction=payload.get("direction"),
+        extra_context=payload.get("extra_context"),
+        first_message_interruptible=payload.get("first_message_interruptible", True),
+        # Dialled calls are dispatched before they ring; the transport reports
+        # the answer. Inbound and browser callers are already there.
+        await_answer=payload.get("direction") == "outbound",
     )
 
     transport = LiveKitTransport(
