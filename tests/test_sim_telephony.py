@@ -7,6 +7,7 @@ import asyncio
 import os
 import uuid
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 import pytest  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
+from control_plane.compliance.gate import can_dial  # noqa: E402
 from control_plane.compliance.permit import (  # noqa: E402
     PERMIT_TTL_S,
     AttemptJournal,
@@ -52,6 +54,7 @@ from core.sim import (  # noqa: E402
     run_virtual,
     sim_agent_config,
 )
+from core.sim.vtime import DEFAULT_START  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
 
 PHONE = "+919800000001"
@@ -192,6 +195,63 @@ async def test_cancel_before_and_after_dispatch():
         result = await place_call(permit, plan, journal, clock=clock)
         assert result.sip_call_id is None and journal.state is AttemptState.ABANDONED
         assert fake.rooms == {} and fake.sip_requests == []
+
+
+async def test_a_permit_for_another_attempt_is_not_consumed():
+    clock = FakeClock()
+    plan, permit, _ = attempt(clock)
+    journal = MemoryJournal("attempt-2", permit.nonce, clock=clock)
+    assert not await journal.consume_permit(permit)
+    assert journal.state is AttemptState.CLAIMED
+
+
+@pytest.mark.parametrize("report,state", [("answered", AttemptState.ANSWERED), ("no_answer", AttemptState.ENDED)])
+async def test_whichever_report_comes_first_wins(report, state):
+    clock = FakeClock()
+    plan, permit, journal = attempt(clock)
+    dialer_records = journal.record_sip_outcome
+
+    async def worker_was_faster(**outcome):
+        journal.worker_report(report)
+        await dialer_records(**outcome)
+
+    journal.record_sip_outcome = worker_was_faster
+    with fake_telephony(clock=clock, default=Outcome.BUSY):
+        await place_call(permit, plan, journal, clock=clock)
+    assert (journal.state, journal.call_status) == (state, report)
+
+    # And the other way round: the dialer was first.
+    plan, permit, journal = attempt(clock)
+    with fake_telephony(clock=clock):
+        await place_call(permit, plan, journal, clock=clock)
+    journal.worker_report("answered")
+    assert (journal.state, journal.sip_status_code) == (AttemptState.ANSWERED, 200)
+    journal.worker_report("completed")
+    journal.worker_report("answered")
+    assert (journal.state, journal.call_status) == (AttemptState.ENDED, "answered")
+
+
+def test_cancelling_while_the_phone_rings_ends_the_call_unanswered():
+    async def main():
+        clock = LoopClock()
+        answered = []
+
+        async def worker(room):
+            await room.answered.wait()
+            answered.append(room)
+
+        with fake_telephony(worker=worker, default=Dial(ring_s=20)) as fake:
+            plan, permit, journal = attempt(clock)
+            dial = asyncio.create_task(place_call(permit, plan, journal, clock=clock))
+            await asyncio.sleep(5)
+            journal.cancel()
+            await dial
+            return clock.monotonic() - 1_000, journal, answered, fake.rooms
+
+    elapsed, journal, answered, rooms = run_virtual(main)
+    assert elapsed <= 6 and answered == [] and rooms == {}
+    assert (journal.state, journal.call_status) == (AttemptState.ENDED, "no_answer")
+    assert journal.steps == FULL_DIAL
 
 
 async def test_lost_lease_aborts():
@@ -354,13 +414,13 @@ def test_the_simulator_dials_only_through_place_call():
 # --------------------------------------------------------------------------- #
 
 
-async def headless(outcome, brain, steps, **plan_overrides):
+async def headless(dial, brain, steps, call_kwargs=None, **plan_overrides):
     await init_db()
     plan = make_plan(**plan_overrides)
 
     async def main():
-        with fake_telephony(default=outcome) as fake:
-            return await run_headless_call(plan, brain, ScriptedCaller(steps), fake=fake)
+        with fake_telephony(default=dial) as fake:
+            return await run_headless_call(plan, brain, ScriptedCaller(steps), fake=fake, **(call_kwargs or {}))
 
     result = await in_virtual_time(main)
     async with session_scope() as session:
@@ -372,9 +432,15 @@ async def headless(outcome, brain, steps, **plan_overrides):
     return plan, result, row
 
 
+#: Today's engine greets 2.5 s after dispatch, answered or not, so conversations
+#: are tested with a quick pick-up. ``test_nothing_is_said_while_the_phone_rings``
+#: covers the rest.
+QUICK = Dial(ring_s=2)
+
+
 async def test_a_full_headless_call_from_gate_to_stored_record():
     plan, result, row = await headless(
-        Outcome.ANSWERED,
+        QUICK,
         ScriptedAgent(
             ["Thursday at four is free."],
             analysis={"summary": "Offered Thursday.", "outcome": "goal_achieved"},
@@ -385,9 +451,13 @@ async def test_a_full_headless_call_from_gate_to_stored_record():
     )
     assert result.journal.state is AttemptState.ANSWERED
     assert result.journal.steps == FULL_DIAL
-    # Six seconds of ringing happen before the conversation starts.
-    ring = result.conversation.events[0].timestamp - result.journal.sip_requested_at.timestamp()
-    assert ring == pytest.approx(6.0, abs=0.1)
+    assert result.conversation.while_ringing == []
+    # Every stored time is on the simulated clock.
+    assert row.started_at == DEFAULT_START
+    assert (row.answered_at - row.started_at).total_seconds() == pytest.approx(2, abs=0.01)
+    assert row.started_at + timedelta(seconds=row.duration_s) == pytest.approx(
+        row.ended_at, abs=timedelta(seconds=1)
+    )
 
     assert row.status == "completed" and row.outcome == "goal_achieved"
     assert row.summary == "Offered Thursday." and row.cost_total > 0
@@ -402,10 +472,61 @@ async def test_headless_unanswered_call_is_recorded_without_a_conversation():
     _, result, row = await headless(Outcome.BUSY, ScriptedAgent(), [])
     assert result.conversation is None
     assert (row.status, row.transcript) == ("busy", [])
+    assert row.answered_at is None and row.duration_s == pytest.approx(6, abs=0.01)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the engine greets and re-prompts before the phone is answered (E1, W0-4)"
+)
+async def test_nothing_is_said_while_the_phone_rings():
+    """The session exists from dispatch, as in ``worker/agent.py``; the phone rings for 25 s."""
+    _, result, _ = await headless(Dial(ring_s=25), ScriptedAgent(), ["Haan ji?", HangUp()])
+    assert result.conversation is not None
+    assert [str(e.type) for e in result.conversation.while_ringing] == []
+    assert result.conversation.lines("agent")[0] == "Hello, this is the Voxa assistant."
+
+
+async def test_the_gate_is_told_the_truth_about_the_call(monkeypatch):
+    from control_plane.db.models import Agent, CallBrief, Contact
+    from control_plane.sim import headless as module
+
+    await init_db()
+    async with session_scope() as session:
+        agent = Agent(workspace_id=DEFAULT_WORKSPACE_ID, name="Sim", config={})
+        contact = Contact(workspace_id=DEFAULT_WORKSPACE_ID, phone_number="+919800000077")
+        session.add_all([agent, contact])
+        await session.flush()
+        brief = CallBrief(
+            workspace_id=DEFAULT_WORKSPACE_ID, kind="reminder", target_phone=PHONE, agent_id=agent.id,
+            contact_id=contact.id, self_demo=True, spec={"constraints": {"disclose_ai": False}},
+        )
+        session.add(brief)
+        await session.flush()
+        ids = (agent.id, contact.id, brief.id)
+
+    requests = []
+
+    async def spy(session, request):
+        requests.append(request)
+        return await can_dial(session, request)
+
+    monkeypatch.setattr(module, "can_dial", spy)
+    _, _, row = await headless(Outcome.BUSY, ScriptedAgent(), [], brief_id=ids[2])
+    await headless(Outcome.BUSY, ScriptedAgent(), [])
+    await headless(Outcome.BUSY, ScriptedAgent(), [], {"agent_id": ids[0], "disclose_ai": True})
+    seen = [(r.agent_id, r.contact_id, r.self_demo, r.disclose_ai) for r in requests]
+    assert seen == [(ids[0], ids[1], True, False), (None, None, False, False), (ids[0], None, False, True)]
+    assert (row.agent_id, row.contact_id, row.brief_id) == ids
+
+
+async def test_headless_refuses_a_backend_that_is_not_registered():
+    stray = FakeTelephony()
+    with fake_telephony(), pytest.raises(FakeTelephonyForbidden, match="registered"):
+        await run_headless_call(make_plan(), ScriptedAgent(), ScriptedCaller([]), fake=stray)
 
 
 async def test_headless_voicemail():
-    _, result, row = await headless(Outcome.VOICEMAIL, ScriptedAgent(), parse_steps(PERSONAS["voicemail"]))
+    _, result, row = await headless(Dial(Outcome.VOICEMAIL, ring_s=2), ScriptedAgent(), parse_steps(PERSONAS["voicemail"]))
     assert "leave a message" in row.transcript[1]["text"]
     assert result.conversation.ended_by == "agent"
 

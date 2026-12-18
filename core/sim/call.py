@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -16,6 +15,7 @@ from core.engine.analysis import analyse_call
 from core.engine.events import Event, EventType
 from core.engine.session import VoiceSession
 from core.engine.tools.context import ConnectorDispatcher, ToolHandler
+from core.providers.chain import BREAKERS
 from core.sim.agent import AgentBrain
 from core.sim.caller import Caller
 from core.sim.line import FRAME_S, Latency, SimLine, registered
@@ -67,6 +67,9 @@ class SimResult:
     transfers: list[str]
     #: Caller stops talking → first agent audio, for each exchange.
     response_gaps_ms: list[float]
+    #: What the agent did while the phone was still ringing, when nobody could
+    #: hear it: speech and silence prompts. Anything here is an engine bug.
+    while_ringing: list[Event]
     #: The closed session, for assertions this class does not cover.
     session: VoiceSession = field(repr=False)
     line: SimLine = field(repr=False)
@@ -124,6 +127,7 @@ class SimCall:
         connector_dispatcher: ConnectorDispatcher | None = None,
         on_session: Callable[[VoiceSession, SimLine], None] | None = None,
         analyse: bool = True,
+        answered: asyncio.Event | None = None,
     ) -> None:
         self.call_id = call_id or str(uuid.uuid4())
         self.config = config
@@ -137,9 +141,16 @@ class SimCall:
         #: (``line.on("sip_dtmf_received", ...)``) or event subscribers here.
         self.on_session = on_session
         self.analyse = analyse
+        #: Set when the callee picks up. The session starts at once, as the
+        #: worker's does, but no caller and no inbound audio exist until then.
+        #: None means the line is already up.
+        self.answered = answered
         self.line = SimLine(self.call_id, brain, latency or Latency())
 
     async def run(self) -> SimResult:
+        for key in BREAKERS.all():
+            if key.endswith(f":sim:{self.line.key}"):  # a previous call with this id
+                BREAKERS.reset(key)
         with registered(self.line) as line:
             session = VoiceSession(
                 call_id=self.call_id,
@@ -157,13 +168,26 @@ class SimCall:
             session.events.subscribe(None, events.append)
             if self.on_session is not None:
                 self.on_session(session, line)
-            if hasattr(session, "answered_at"):
-                # ARCHITECTURE E1: the transport says when the phone was answered.
-                session.answered_at = time.monotonic()
+            answered = self.answered
+            if answered is None:
+                answered = asyncio.Event()
+                answered.set()
+            while_ringing: list[Event] = []
 
-            media = asyncio.create_task(self._media(session, line), name="sim-media")
+            def unheard(event: Event) -> None:
+                if not answered.is_set():
+                    while_ringing.append(event)
+
+            session.events.subscribe(EventType.AGENT_SPEECH_STARTED, unheard)
+            session.events.subscribe(EventType.SILENCE_TIMEOUT, unheard)
+
+            async def talk() -> None:
+                await answered.wait()
+                await self.caller.run(session, line)
+
+            media = asyncio.create_task(self._media(session, line, answered), name="sim-media")
             engine = asyncio.create_task(self._engine(session), name="sim-engine")
-            caller = asyncio.create_task(self.caller.run(session, line), name="sim-caller")
+            caller = asyncio.create_task(talk(), name="sim-caller")
             hung_up = asyncio.create_task(line.hung_up.wait(), name="sim-hangup")
             tasks = (media, engine, caller, hung_up)
             try:
@@ -189,6 +213,7 @@ class SimCall:
                 dtmf=line.dtmf,
                 transfers=list(line.transfers),
                 response_gaps_ms=list(line.response_gaps_ms),
+                while_ringing=while_ringing,
                 session=session,
                 line=line,
             )
@@ -201,15 +226,21 @@ class SimCall:
         await _unstick_monitor(session)
 
     @staticmethod
-    async def _media(session: VoiceSession, line: SimLine) -> None:
-        """Both directions at exactly real-time rate, 20 ms at a time."""
+    async def _media(session: VoiceSession, line: SimLine, answered: asyncio.Event) -> None:
+        """Both directions at exactly real-time rate, 20 ms at a time.
+
+        While the phone rings the agent's audio is consumed and lost, and
+        nothing arrives from the other side.
+        """
         loop = asyncio.get_running_loop()
         out_bytes = int(session.output_format.bytes_per_second * FRAME_S)
         started, tick = loop.time(), 0
         while True:
-            if session.read_audio_nowait(out_bytes):
-                line.on_agent_audio()
-            await session.push_audio(line.next_frame())
+            heard = session.read_audio_nowait(out_bytes)
+            if answered.is_set():
+                if heard:
+                    line.on_agent_audio()
+                await session.push_audio(line.next_frame())
             tick += 1
             await asyncio.sleep(started + tick * FRAME_S - loop.time())
 

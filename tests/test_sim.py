@@ -449,6 +449,22 @@ async def test_payload_matches_the_worker_report():
     assert result.payload["summary"] == "Said hello."
 
 
+def test_an_outage_does_not_outlive_its_call():
+    """Same call id twice: the second must not start with an open breaker."""
+    from core.providers.chain import BREAKERS
+
+    def once(down: set[str]):
+        sim = call(["One.", "Two.", "Three.", "Four.", HangUp()], call_id="breakers")
+        sim.line.down |= down
+        return run_virtual(sim.run)
+
+    once({"sim_llm"})
+    assert BREAKERS.all()["llm:sim_llm:sim:breakers"].consecutive_failures > 0
+    again = once(set())
+    assert again.metrics["failovers"] == {}
+    assert again.metrics["providers"]["llm"] == "sim_llm"
+
+
 def test_costs_are_counted():
     result = run_virtual(lambda: call(["Hello there.", HangUp()]).run())
     cost = result.metrics["cost"]
@@ -473,20 +489,52 @@ def test_production_entry_points_never_load_the_simulator():
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT, env=env, timeout=60)
 
 
+def test_production_code_never_names_the_simulator():
+    """Also catches lazy imports and module names passed as strings."""
+    import ast
+
+    simulators = ("core.sim", "control_plane.sim")
+
+    def is_sim(name: str) -> bool:
+        return any(name == s or name.startswith(f"{s}.") for s in simulators)
+
+    def names(path: Path) -> list[str]:
+        package = path.relative_to(ROOT).parent.parts
+        found = []
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found += [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else ()
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                found += [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found.append(node.value)
+        return found
+
+    offenders = [
+        str(path.relative_to(ROOT))
+        for package in ("core", "control_plane", "worker", "scripts", "migrations")
+        for path in (ROOT / package).rglob("*.py")
+        if not is_sim(".".join(path.relative_to(ROOT).with_suffix("").parts)) and any(map(is_sim, names(path)))
+    ]
+    assert offenders == []
+
+
 # --------------------------------------------------------------------------- #
-#  Engine gaps the harness found. Owned by W0-4; not strict, so a fix shows up
-#  as XPASS and the marker can go.
+#  Engine gaps the harness found. Owned by W0-4. Strict: when the engine is fixed
+#  these fail until the marker is removed.
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(reason="aclose() from the monitor loop awaits itself and never finishes")
+@pytest.mark.xfail(strict=True, reason="aclose() from the monitor loop awaits itself and never finishes")
 def test_known_engine_gap_silence_hangup_closes_the_session():
     result = run_virtual(lambda: call([Silence(600)]).run())
     assert result.of_type(EventType.SILENCE_TIMEOUT)
     assert result.of_type(EventType.SESSION_ENDED)
 
 
-@pytest.mark.xfail(reason="barge-in is ignored once synthesis has finished, though audio is still playing")
+@pytest.mark.xfail(strict=True, reason="barge-in is ignored once synthesis has finished, though audio is still playing")
 def test_known_engine_gap_barge_in_while_the_buffer_drains():
     long_answer = "Our premium plan includes unlimited calls, a dedicated manager and weekly analytics for everyone."
     result = run_virtual(
@@ -499,7 +547,7 @@ def test_known_engine_gap_barge_in_while_the_buffer_drains():
     assert result.of_type(EventType.USER_INTERRUPTED_AGENT)
 
 
-@pytest.mark.xfail(reason="a backchannel is not a barge-in, but it still commits a turn and cuts the agent off")
+@pytest.mark.xfail(strict=True, reason="a backchannel is not a barge-in, but it still commits a turn and cuts the agent off")
 def test_known_engine_gap_backchannel_does_not_cut_the_agent():
     result = run_virtual(
         lambda: call(
@@ -510,7 +558,7 @@ def test_known_engine_gap_backchannel_does_not_cut_the_agent():
     assert result.agent_said("on every weekday")
 
 
-@pytest.mark.xfail(reason="a turn committed inside the VAD hangover reports the previous turn's speech end")
+@pytest.mark.xfail(strict=True, reason="a turn committed inside the VAD hangover reports the previous turn's speech end")
 def test_known_engine_gap_endpoint_metric_is_this_turns():
     lines = ["Hello there.", "What are your opening hours on weekdays?", "Can I come on Thursday at four?"]
     result = run_virtual(call([*lines, HangUp()]).run)
