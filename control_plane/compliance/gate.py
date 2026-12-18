@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.permit import DialPermit, issue_permit
-from core.briefs.contract import Purpose
+from core.briefs.contract import BriefKind, Purpose
 from core.config.enums import StrEnum
 
 if TYPE_CHECKING:
@@ -92,6 +92,12 @@ class DialRequest:
     #: Brief-level calling window, in ``recipient_tz``; the global one applies too.
     window: tuple[time, time] | None
     now: datetime
+    #: Optional context for checks and audit (``survey`` is promotional, a
+    #: wake-up may ring outside hours, and the spend reservation is bounded by
+    #: the call's length). None on paths that have no brief.
+    kind: BriefKind | None = None
+    preset: str | None = None
+    max_duration_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,8 @@ class Decision:
     audit_id: int | None = None
     #: Present only on ``allow`` dial decisions.
     permit: DialPermit | None = None
+    #: Present only on ``allow`` transfer decisions: the number the label resolved to.
+    destination_e164: str | None = None
     checks: tuple[dict, ...] = field(default=(), compare=False)
 
     @property
@@ -153,14 +161,18 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
     )
 
 
-async def can_transfer(session: AsyncSession, call: Call, destination: str) -> Decision:
+async def can_transfer(
+    session: AsyncSession, call: Call, destination: str, *, now: datetime
+) -> Decision:
     """Decide a live transfer (§6.6). Frozen signature; implemented by F3.
 
     ``destination`` is a *label* (``owner``, ``helpline``, ``front_desk``)
     mapped server-side to a number, never a raw number from the LLM. Allowed:
     the user's own verified phones and ``HELPLINE_NUMBER`` always; anything else
     only for approved workspaces with a registered DID, through the full gate
-    with purpose ``service``. Writes a ``compliance_audit`` row of kind
+    with purpose ``service``, including calling hours, which is what ``now`` is
+    for. An ``allow`` carries the resolved number in ``destination_e164``; every
+    other verdict leaves it None, so the caller cannot dial a refused one. Writes a ``compliance_audit`` row of kind
     ``transfer``.
     """
     raise NotImplementedError("can_transfer is implemented by F3 (feat/f3-compliance-gate)")
