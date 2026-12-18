@@ -9,6 +9,8 @@ route untrustworthy (PHASE0_FINDINGS D10).
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -128,6 +130,13 @@ _LEGACY_ROWS = (
     "created_at, updated_at, workspace_id) VALUES ('d1', 'a1', 'outbound', 'completed', "
     "'+919800000004', 61.5, '[]', '[]', 'unknown', 'neutral', '{}', '{}', 0.12, '{}', 0, 0, 0, "
     "'{}', '{}', '{}', 1, now(), now(), 'default')",
+    # Variables that are valid JSON but not an object, and an object with a null.
+    "INSERT INTO campaign_contacts (id, campaign_id, phone_number, name, variables, status, "
+    "attempts, created_at, updated_at) VALUES "
+    "('cc2', 'c1', '+919800000005', NULL, 'null', 'queued', 0, now(), now()), "
+    "('cc3', 'c1', '+919800000006', NULL, '[]', 'queued', 0, now(), now()), "
+    "('cc4', 'c1', '+919800000007', NULL, '{\"a\": null, \"b\": true}', 'queued', 0, "
+    "now(), now())",
 )
 
 
@@ -141,22 +150,29 @@ def test_backfills_turn_legacy_rows_into_drafts_dnc_and_ledger(scratch_url) -> N
 
     briefs, dnc, ledger, children, workspaces = _run(
         scratch_url,
-        "SELECT idempotency_key, status, kind, campaign_id, spec FROM call_briefs "
+        "SELECT idempotency_key, status, kind, campaign_id, spec, tz FROM call_briefs "
         "ORDER BY idempotency_key",
         "SELECT workspace_id, phone, source FROM dnc_entries",
         "SELECT source_id, category, amount FROM usage_ledger ORDER BY category",
-        "SELECT (SELECT workspace_id FROM campaign_contacts), (SELECT count(*) FROM calls)",
-        "SELECT id, trust_level FROM workspaces ORDER BY id",
+        "SELECT DISTINCT workspace_id FROM campaign_contacts",
+        "SELECT id, trust_level, timezone FROM workspaces ORDER BY id",
     )
 
     assert [(b[0], b[1], b[2], b[3]) for b in briefs] == [
         ("migrate:call:s1", "draft", "scheduled_intent", None),
         ("migrate:campaign_contact:cc1", "draft", "campaign", "c1"),
+        ("migrate:campaign_contact:cc2", "draft", "campaign", "c1"),
+        ("migrate:campaign_contact:cc3", "draft", "campaign", "c1"),
+        ("migrate:campaign_contact:cc4", "draft", "campaign", "c1"),
     ]
     # Every migrated spec is a valid brief, with variables carried as string facts.
     specs = [BriefCreate.model_validate(b[4]) for b in briefs]
     assert specs[0].context.facts == {"age": "42"}
     assert specs[1].target.name == "Asha"
+    assert [s.context.facts for s in specs[2:]] == [{}, {}, {"b": "true"}]
+    # The seeded 'UTC' was never chosen by anyone; calling windows are IST.
+    assert {b[5] for b in briefs} == {"Asia/Kolkata"}
+    assert {s.schedule.timezone for s in specs} == {"Asia/Kolkata"}
 
     assert dnc == [("default", "+919800000002", "manual")]
     # Only the placed call is metered; the scheduled one never dialled.
@@ -165,8 +181,11 @@ def test_backfills_turn_legacy_rows_into_drafts_dnc_and_ledger(scratch_url) -> N
         ("d1", "seconds", 61.5),
         ("d1", "usd", 0.12),
     ]
-    assert children == [("default", 2)]
-    assert workspaces == [("default", "approved"), ("platform", "approved")]
+    assert children == [("default",)]
+    assert workspaces == [
+        ("default", "approved", "Asia/Kolkata"),
+        ("platform", "approved", "Asia/Kolkata"),
+    ]
 
 
 def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
@@ -174,3 +193,169 @@ def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
     migrate.downgrade(scratch_url, "0006")
     migrate.upgrade(scratch_url, "head")
     migrate.check(scratch_url)
+
+
+# --------------------------------------------------------------------------- #
+#  Databases built by create_all and never stamped (§16.3)
+# --------------------------------------------------------------------------- #
+
+
+def _assert_at_head(url: str) -> None:
+    async def gate() -> None:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            await migrate.assert_at_head(engine)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(gate())
+
+
+def test_unstamped_database_is_refused_then_stamp_verify_works(scratch_url) -> None:
+    migrate.upgrade(scratch_url, migrate.LEGACY_REVISION)
+    _run(scratch_url, "DROP TABLE alembic_version")
+
+    with pytest.raises(migrate.UnstampedDatabase, match="16.3"):
+        migrate.upgrade_head(scratch_url)
+    with pytest.raises(migrate.UnstampedDatabase, match="16.3"):
+        _assert_at_head(scratch_url)
+    # Refused, not silently stamped.
+    assert _run(scratch_url, "SELECT to_regclass('alembic_version')") == [[(None,)]]
+
+    migrate.stamp(scratch_url, migrate.LEGACY_REVISION)
+    migrate.upgrade_head(scratch_url)
+    migrate.check(scratch_url)
+    _assert_at_head(scratch_url)
+
+
+def test_empty_database_is_behind_not_unstamped(scratch_url) -> None:
+    with pytest.raises(migrate.SchemaNotAtHead) as caught:
+        _assert_at_head(scratch_url)
+    assert not isinstance(caught.value, migrate.UnstampedDatabase)
+    assert "compose run --rm migrate" in str(caught.value)
+
+
+# --------------------------------------------------------------------------- #
+#  SHARED_DID (0007)
+# --------------------------------------------------------------------------- #
+
+_NUMBER = (
+    "INSERT INTO phone_numbers (id, e164, label, inbound_enabled, outbound_caller_id, provider, "
+    "monthly_cost_usd, is_active, created_at, updated_at, workspace_id) VALUES "
+    "('n1', '+918000000001', '', true, true, '', 0, true, now(), now(), 'default')"
+)
+
+
+def _with_shared_did(monkeypatch, value: str) -> None:
+    from core.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "shared_did", value)
+
+
+def test_shared_did_moves_to_the_platform_workspace(scratch_url, monkeypatch) -> None:
+    migrate.upgrade(scratch_url, "0006")
+    _run(scratch_url, _NUMBER)
+    _with_shared_did(monkeypatch, "+918000000001")
+    migrate.upgrade(scratch_url, "0007")
+    assert _run(
+        scratch_url, "SELECT workspace_id, is_shared, routing_strategy FROM phone_numbers"
+    ) == [[("platform", True, "by_caller_id")]]
+
+
+def test_shared_did_matching_no_number_aborts(scratch_url, monkeypatch) -> None:
+    migrate.upgrade(scratch_url, "0006")
+    _run(scratch_url, _NUMBER)
+    _with_shared_did(monkeypatch, "918000000001")
+    with pytest.raises(RuntimeError, match="SHARED_DID"):
+        migrate.upgrade(scratch_url, "0007")
+    assert _run(scratch_url, "SELECT version_num FROM alembic_version") == [[("0006",)]]
+
+
+# --------------------------------------------------------------------------- #
+#  Role split (§16.3). Roles are cluster-wide, so this needs a disposable server.
+# --------------------------------------------------------------------------- #
+
+ROLES_URL = os.environ.get("TEST_ROLES_DATABASE_URL")
+BOOTSTRAP = Path(__file__).resolve().parents[1] / "scripts" / "db" / "bootstrap_roles.sql"
+
+
+@pytest.mark.skipif(
+    not ROLES_URL,
+    reason="creates cluster-wide roles: set TEST_ROLES_DATABASE_URL to a disposable server",
+)
+@pytest.mark.parametrize("legacy", [False, True], ids=["empty", "stamped-legacy"])
+def test_role_split_migrates_as_owner_and_limits_the_app(legacy) -> None:
+    import secrets
+
+    import asyncpg
+    from sqlalchemy.engine import make_url
+
+    admin = make_url(ROLES_URL)
+    name = f"voxa_roles_{secrets.token_hex(4)}"
+    password = secrets.token_hex(12)
+
+    def dsn(url) -> str:
+        return url.set(drivername="postgresql").render_as_string(hide_password=False)
+
+    async def run(url, *statements: str):
+        conn = await asyncpg.connect(dsn(url))
+        try:
+            return [await conn.execute(sql) for sql in statements]
+        finally:
+            await conn.close()
+
+    db = admin.set(database=name)
+    owner = db.set(username="voxa_owner", password=password)
+    app = db.set(username="voxa_app", password=password)
+    owner_url = owner.render_as_string(hide_password=False)
+    asyncio.run(run(admin, f'CREATE DATABASE "{name}"'))
+    try:
+        if legacy:  # tables and alembic_version belong to the superuser, as in production
+            migrate.upgrade(db.render_as_string(hide_password=False), migrate.LEGACY_REVISION)
+        sql = BOOTSTRAP.read_text()
+        asyncio.run(run(db, sql))
+        asyncio.run(run(db, sql))  # idempotent
+        asyncio.run(
+            run(
+                db,
+                f"ALTER ROLE voxa_owner PASSWORD '{password}'",
+                f"ALTER ROLE voxa_app PASSWORD '{password}'",
+            )
+        )
+
+        migrate.upgrade_head(owner_url)
+        migrate.check(owner_url)
+        _assert_at_head(app.render_as_string(hide_password=False))
+
+        async def app_limits() -> None:
+            conn = await asyncpg.connect(dsn(app))
+            try:
+                await conn.execute(
+                    "INSERT INTO system_flags (key, value, updated_at) VALUES ('k', '1', now())"
+                )
+                await conn.execute("DELETE FROM system_flags WHERE key = 'k'")
+                await conn.execute(
+                    "INSERT INTO events (event_uid, type, occurred_at) VALUES ('e', 't', now())"
+                )
+                for sql in (
+                    "CREATE TABLE nope (id int)",
+                    "ALTER TABLE agents ADD COLUMN nope int",
+                    "UPDATE alembic_version SET version_num = 'x'",
+                    *(
+                        f"{verb} {table}{tail}"
+                        for table in ("compliance_audit", "consent_records", "tool_audit")
+                        for verb, tail in (
+                            ("DELETE FROM", ""),
+                            ("UPDATE", " SET workspace_id = 'x'"),
+                            ("TRUNCATE", ""),
+                        )
+                    ),
+                ):
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await conn.execute(sql)
+            finally:
+                await conn.close()
+
+        asyncio.run(app_limits())
+    finally:
+        asyncio.run(run(admin, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
