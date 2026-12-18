@@ -50,7 +50,11 @@ done
 docker exec "$id-pg" createdb -U voiceos dev
 
 docker run --rm --network "$id" -e DATABASE_URL="$(url voiceos)" "$image" alembic upgrade head
+# Production refuses to start without its access settings; none of these are real.
 docker run -d --name "$id-prod" --network "$id" -e ENVIRONMENT=production -e MASTER_KEY="$key" \
+  -e AUTH_PROVIDER=clerk -e AUTH_ISSUER=https://clerk.example.com \
+  -e AUTH_AUTHORIZED_PARTIES=https://app.example.com \
+  -e SERVICE_TOKEN="$key-service-token-000000000000" -e PROXY_SECRET="$key-proxy-secret-0000000000000" \
   -e TELEPHONY_BACKEND=fake -e DATABASE_URL="$(url voiceos)" "$image" >/dev/null
 wait_healthy "$id-prod"
 
