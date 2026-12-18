@@ -976,7 +976,9 @@ async def test_reprompt_still_fires_after_real_caller_silence():
         waited = prompts[0] - greeting_done
         # One silence window, give or take the monitor's 0.5s tick.
         assert 0.9 <= waited <= 2.0, f"re-prompt fired {waited:.2f}s after the agent finished"
-        assert "Are you still there?" in fakes.FakeTTS.spoken
+        # The event is emitted before the line is synthesised, so the prompt
+        # reaching TTS is a separate condition to wait for.
+        assert await wait_for(lambda: "Are you still there?" in fakes.FakeTTS.spoken)
     finally:
         pump.cancel()
         await session.aclose()
