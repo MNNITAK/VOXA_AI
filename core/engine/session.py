@@ -1547,7 +1547,6 @@ class VoiceSession:
                     >= self.config.max_call_duration_s
                 ):
                     logger.info("call %s: max duration reached", self.call_id)
-                    self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason="max_duration")
                     await self.end_call("max_duration")
                     return
 
