@@ -681,3 +681,31 @@ def test_indian_acknowledgements_do_not_interrupt_the_agent(heard: str):
 def test_indian_one_word_answers_end_the_turn(word: str):
     # "सरी" is not a word: it guards against the list matching everything.
     assert looks_complete(word) is (word != "सरी")
+
+
+# --------------------------------------------------------------------------- #
+#  Prompt variables
+# --------------------------------------------------------------------------- #
+
+
+def test_typed_variables_are_stringified_on_assignment():
+    """The worker merges dispatch variables by assignment; JSON types must not crash it."""
+    from core.config.schemas import AgentConfig, RuntimeOverrides
+
+    config = AgentConfig(name="Vars", variables={"seed": 1})
+    config.variables = {
+        **config.variables,
+        "age": 42,
+        "vip": False,
+        "score": 0.5,
+        "tags": ["a", "b"],
+        "missing": None,
+    }
+    assert config.variables == {
+        "seed": "1",
+        "age": "42",
+        "vip": "false",
+        "score": "0.5",
+        "tags": '["a", "b"]',
+    }
+    assert RuntimeOverrides(variables={"n": 7}).variables == {"n": "7"}
