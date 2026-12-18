@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -31,7 +32,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from control_plane.db.models.base import Base, TimestampMixin, WorkspaceMixin, _uuid
-from core.briefs.contract import AttemptState, BriefStatus
+from core.briefs.contract import AttemptKind, AttemptState, BriefStatus
 
 
 class CallBrief(Base, TimestampMixin, WorkspaceMixin):
@@ -59,8 +60,10 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
     root_brief_id: Mapped[str | None] = mapped_column(String(36))
 
     # -- links -----------------------------------------------------------------
-    campaign_id: Mapped[str | None] = mapped_column(ForeignKey("campaigns.id"), index=True)
-    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id"))
+    campaign_id: Mapped[str | None] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="SET NULL"), index=True
+    )
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
     contact_id: Mapped[str | None] = mapped_column(String(36), index=True)
     #: ``leads`` arrives in C2 (0014); no FK until then.
     lead_id: Mapped[str | None] = mapped_column(String(36), index=True)
@@ -110,14 +113,21 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
 
 
 class BriefAttempt(Base, TimestampMixin, WorkspaceMixin):
-    """One journalled dial of a brief (§5.2). ``state`` follows :class:`AttemptState`."""
+    """One journalled dial (§5.2). ``state`` follows :class:`AttemptState`.
+
+    Normally an attempt of a brief. A phone-verification call is not a brief
+    (§11.1 P1) but goes through the same journal, so it is an attempt with
+    ``kind='verification'`` and no ``brief_id``; the CHECK keeps the two apart.
+    """
 
     __tablename__ = "brief_attempts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    brief_id: Mapped[str] = mapped_column(
-        ForeignKey("call_briefs.id", ondelete="CASCADE"), nullable=False
+    #: An :class:`core.briefs.contract.AttemptKind` value.
+    kind: Mapped[str] = mapped_column(
+        String(16), default=AttemptKind.BRIEF, server_default=AttemptKind.BRIEF.value
     )
+    brief_id: Mapped[str | None] = mapped_column(ForeignKey("call_briefs.id", ondelete="CASCADE"))
     attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
     call_id: Mapped[str | None] = mapped_column(ForeignKey("calls.id"), unique=True)
     #: Purpose the gate derived for *this* attempt (§4.2).
@@ -142,6 +152,11 @@ class BriefAttempt(Base, TimestampMixin, WorkspaceMixin):
 
     __table_args__ = (
         UniqueConstraint("brief_id", "attempt_no", name="uq_attempt_brief_no"),
+        CheckConstraint(
+            "(kind = 'brief' AND brief_id IS NOT NULL) "
+            "OR (kind = 'verification' AND brief_id IS NULL)",
+            name="ck_attempt_kind_brief",
+        ),
         Index("ix_attempts_workspace_state", "workspace_id", "state"),
         Index("ix_attempts_lease", "lease_until"),
     )

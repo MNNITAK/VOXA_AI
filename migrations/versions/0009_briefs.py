@@ -71,8 +71,8 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('workspace_id', sa.String(length=36), nullable=False),
-    sa.ForeignKeyConstraint(['agent_id'], ['agents.id'], ),
-    sa.ForeignKeyConstraint(['campaign_id'], ['campaigns.id'], ),
+    sa.ForeignKeyConstraint(['agent_id'], ['agents.id'], ondelete='SET NULL'),
+    sa.ForeignKeyConstraint(['campaign_id'], ['campaigns.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('workspace_id', 'idempotency_key', name='uq_brief_idempotency')
     )
@@ -87,7 +87,8 @@ def upgrade() -> None:
     op.create_index(op.f('ix_call_briefs_workspace_id'), 'call_briefs', ['workspace_id'], unique=False)
     op.create_table('brief_attempts',
     sa.Column('id', sa.String(length=36), nullable=False),
-    sa.Column('brief_id', sa.String(length=36), nullable=False),
+    sa.Column('kind', sa.String(length=16), server_default='brief', nullable=False),
+    sa.Column('brief_id', sa.String(length=36), nullable=True),
     sa.Column('attempt_no', sa.Integer(), nullable=False),
     sa.Column('call_id', sa.String(length=36), nullable=True),
     sa.Column('effective_purpose', sa.String(length=16), nullable=True),
@@ -108,6 +109,7 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('workspace_id', sa.String(length=36), nullable=False),
+    sa.CheckConstraint("(kind = 'brief' AND brief_id IS NOT NULL) OR (kind = 'verification' AND brief_id IS NULL)", name='ck_attempt_kind_brief'),
     sa.ForeignKeyConstraint(['brief_id'], ['call_briefs.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['call_id'], ['calls.id'], ),
     sa.PrimaryKeyConstraint('id'),
@@ -136,10 +138,13 @@ def _pre_upgrade() -> None:
 
 
 def _post_upgrade() -> None:
-    # Prompt variables become brief facts (string values only, as BriefContext requires).
+    # Prompt variables become brief facts (string values only, as BriefContext
+    # requires). Old rows may hold JSON null or [] instead of an object, which
+    # json_each rejects; null values inside an object carry no fact.
     facts = (
         "COALESCE((SELECT jsonb_object_agg(key, value #>> '{{}}') "
-        "FROM json_each({col})), '{{}}'::jsonb)"
+        "FROM json_each(CASE WHEN json_typeof({col}) = 'object' THEN {col} "
+        "ELSE '{{}}'::json END) WHERE json_typeof(value) <> 'null'), '{{}}'::jsonb)"
     )
     op.execute(
         f"""

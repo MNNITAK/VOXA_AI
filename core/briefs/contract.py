@@ -293,6 +293,7 @@ class BriefEvent(StrEnum):
     NOT_ANSWERED = "not_answered"  # no_answer / busy / failed
     UNKNOWN_OUTCOME = "unknown_outcome"  # journal unresolved after sip_requested
     ENDED = "ended"  # call ended and analysed
+    SERIES_COMPLETE = "series_complete"  # recurrence exhausted, no occurrence still live
     RETRY = "retry"  # outcome in only_if and attempts remain
     EXHAUSTED = "exhausted"  # MAX_ATTEMPTS / UNKNOWN_OUTCOME / MISSED
     CANCEL = "cancel"
@@ -308,6 +309,10 @@ BRIEF_TRANSITIONS: dict[tuple[BriefStatus, BriefEvent], frozenset[BriefStatus]] 
     (_S.SCHEDULED, _E.DEFER): frozenset({_S.SCHEDULED}),
     (_S.SCHEDULED, _E.BLOCK): frozenset({_S.FAILED}),
     (_S.SCHEDULED, _E.EXHAUSTED): frozenset({_S.FAILED}),  # missed beyond grace (§5.3)
+    # Series briefs only (``is_series``): they never dial, so nothing else can
+    # finish them. The materialiser fires this once the RRULE has no further
+    # occurrence (or ``expires_at`` passed) and every occurrence is terminal.
+    (_S.SCHEDULED, _E.SERIES_COMPLETE): frozenset({_S.DONE}),
     (_S.DIALING, _E.ANSWERED): frozenset({_S.IN_PROGRESS}),
     (_S.DIALING, _E.RETRY): frozenset({_S.SCHEDULED}),
     (_S.DIALING, _E.EXHAUSTED): frozenset({_S.FAILED}),
@@ -370,6 +375,13 @@ def default_retry_policy(kind: BriefKind) -> RetryPolicy:
 # --------------------------------------------------------------------------- #
 
 
+class AttemptKind(StrEnum):
+    """What an attempt dials for: a brief, or a phone verification (not a brief, §11.1)."""
+
+    BRIEF = "brief"
+    VERIFICATION = "verification"
+
+
 class AttemptState(StrEnum):
     CLAIMED = "claimed"
     DISPATCHING = "dispatching"
@@ -413,6 +425,7 @@ def can_advance_attempt(current: AttemptState | str, target: AttemptState | str)
 __all__ = [
     "ATTEMPT_TRANSITIONS",
     "BRIEF_TRANSITIONS",
+    "AttemptKind",
     "AttemptState",
     "BriefConstraints",
     "BriefContext",
