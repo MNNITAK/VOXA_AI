@@ -1,0 +1,19 @@
+# Workstream status
+
+Live table maintained by the orchestrator. States: planned, in progress, in review,
+merged (to `integration`), blocked.
+
+| Workstream | Branch | State | Notes / blockers |
+|---|---|---|---|
+| Phase 0 docs | `chore/phase0-planning` | merged | PRODUCT_LAYERS, CURRENT_STATE, PHASE0_FINDINGS, BETA_SCOPE, HUMAN_TODO |
+| Architecture | integration (docs) | in review | Reviewer found 4 Critical / 9 High; revision in progress |
+| CI (part of W0-6) | `chore/ci` | merged | pytest, ruff, dashboard build, gitleaks; Postgres job pending |
+| Engine fixes B5/B6/B8 (part of W0-4, W0-3) | `fix/engine-turn-prompt` | merged | reviewer APPROVE; follow-ups: hold idle clock until answered, non-overridable honesty rule |
+| Test temp dir | `chore/test-tmpdir` | merged | parallel suites no longer collide |
+| W0-1 contracts | `chore/w0-contracts` | planned | waits for revised architecture |
+| W0-2 secure access | `fix/w0-secure-access` | planned | after W0-1 |
+| W0-T tenancy | `feat/w0-tenancy` | planned | after W0-1, W0-2 |
+| W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
+| W0-5 sim harness (F9) | `feat/f9-sim-harness` | planned | after W0-1 |
+| F1 public access | `feat/f1-public-access` | blocked | needs domain + Clerk keys (HUMAN_TODO) |
+| Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
