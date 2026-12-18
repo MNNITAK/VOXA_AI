@@ -90,9 +90,10 @@ jobs:
     name: Isolation matrix
     # W0-T: delete `needs` and `if` in the PR that adds the matrix, so that
     # removing the suite later fails the check instead of skipping it. GitHub
-    # counts a skipped required check as passed.
+    # counts a skipped required check as passed; for the same reason the job
+    # runs when `detect` itself did not succeed.
     needs: detect
-    if: needs.detect.outputs.isolation == 'true'
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.isolation == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -128,7 +129,7 @@ jobs:
     name: Engine latency benchmark (offline)
     # W0-5: delete `needs` and `if` in the PR that adds the benchmark.
     needs: detect
-    if: needs.detect.outputs.benchmark == 'true'
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.benchmark == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -140,11 +141,18 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: pip install -r requirements.txt
-      - name: Compare with the baseline
-        # The contract with bench/ (ARCHITECTURE §13): exit 0 within 10% of
-        # bench/baseline.json at p50 and p95, non-zero otherwise.
+      - name: Gate modelled latency (CPU time is advisory)
+        # Modelled latency runs in virtual time, so it is the same on every
+        # machine and is gated. The committed baseline was recorded on another
+        # platform, so the CPU numbers are printed and never fail this job.
+        # To gate CPU as well, record the base commit on this runner first
+        # (fetch-depth: 0 above), then compare with it in this job:
+        #   git worktree add ../base "$BASE_SHA"
+        #   (cd ../base && python -m bench.engine_latency --out "$RUNNER_TEMP/base.json")
+        #   python -m bench.engine_latency --check --baseline "$RUNNER_TEMP/base.json"
         run: |
           test -f bench/baseline.json
+          echo "::notice::gated: modelled latency. Advisory only: CPU time (baseline is from another machine)"
           python -m bench.engine_latency --check
 
   image:
