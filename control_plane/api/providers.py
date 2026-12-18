@@ -314,8 +314,12 @@ async def recommended_chains(language: str = "en-US") -> dict[str, Any]:
     on a live call.
     """
     spec = languages.get(language)
+    # A language we hear but cannot speak is voiced in its substitute (Hindi
+    # for Assamese), so its TTS ladder is the substitute's.
+    voice_spec = languages.get(languages.spoken_language(spec.code))
     return {
         "language": spec.code,
+        "spoken_as": voice_spec.code,
         "name": spec.name,
         "native_name": spec.native_name,
         "rtl": spec.rtl,
@@ -325,6 +329,6 @@ async def recommended_chains(language: str = "en-US") -> dict[str, Any]:
         ],
         "tts": [
             {"provider": p, "role": "primary" if i == 0 else f"fallback_{i}"}
-            for i, p in enumerate(spec.preferred_tts)
+            for i, p in enumerate(voice_spec.preferred_tts)
         ],
     }

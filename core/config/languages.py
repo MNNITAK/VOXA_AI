@@ -39,6 +39,10 @@ class LanguageSpec:
     preferred_stt: tuple[str, ...] = ()
     #: Providers known to synthesise this language well, best first.
     preferred_tts: tuple[str, ...] = ()
+    #: Locale the agent *replies* in when the caller speaks this one. Set for
+    #: languages we can transcribe but have no voice for (e.g. Assamese is
+    #: understood, answered in Hindi). ``None`` means "reply in this language".
+    speaks_as: str | None = None
 
     def code_for(self, provider: str) -> str:
         """Return the language code this ``provider`` expects."""
@@ -48,6 +52,76 @@ class LanguageSpec:
 # --------------------------------------------------------------------------- #
 #  Registry
 # --------------------------------------------------------------------------- #
+
+def _indic(
+    code: str,
+    name: str,
+    native_name: str,
+    *,
+    deepgram: str | None = None,
+    speaks_as: str | None = None,
+) -> LanguageSpec:
+    """An Indian language served by Sarvam.
+
+    Sarvam's Saaras STT hears all 22 scheduled languages; its Bulbul TTS speaks
+    eleven. Deepgram Nova-3 is the STT fallback only where it actually covers
+    the language - a fallback that cannot transcribe the caller is worse than
+    none, because it "succeeds" with garbage. Languages without a Sarvam voice
+    carry ``speaks_as`` and are answered in that language instead.
+    """
+    stt: tuple[str, ...] = (STTProviderId.SARVAM,)
+    codes: dict[str, str] = {STTProviderId.SARVAM: code}
+    if deepgram:
+        stt += (STTProviderId.DEEPGRAM,)
+        codes[STTProviderId.DEEPGRAM] = deepgram
+    return LanguageSpec(
+        code=code,
+        name=name,
+        native_name=native_name,
+        base=code.split("-")[0],
+        flag="🇮🇳",
+        provider_codes=codes,
+        preferred_stt=stt,
+        preferred_tts=() if speaks_as else (TTSProviderId.SARVAM,),
+        speaks_as=speaks_as,
+    )
+
+
+#: Indian languages beyond Hindi and Indian English (registered separately below
+#: because they predate this block). Codes are Sarvam's; Odia is ``or-IN`` here
+#: and the Sarvam TTS adapter translates it to the ``od-IN`` Bulbul expects.
+_INDIAN_LANGUAGES: tuple[LanguageSpec, ...] = (
+    # Heard and spoken by Sarvam.
+    _indic("bn-IN", "Bengali", "বাংলা", deepgram="bn"),
+    _indic("gu-IN", "Gujarati", "ગુજરાતી"),
+    _indic("kn-IN", "Kannada", "ಕನ್ನಡ", deepgram="kn"),
+    _indic("ml-IN", "Malayalam", "മലയാളം"),
+    _indic("mr-IN", "Marathi", "मराठी", deepgram="mr"),
+    _indic("or-IN", "Odia", "ଓଡ଼ିଆ"),
+    _indic("pa-IN", "Punjabi", "ਪੰਜਾਬੀ"),
+    _indic("ta-IN", "Tamil", "தமிழ்", deepgram="ta"),
+    _indic("te-IN", "Telugu", "తెలుగు", deepgram="te"),
+    # Heard by Sarvam, answered in Hindi: no Sarvam voice exists for these.
+    _indic("as-IN", "Assamese", "অসমীয়া", speaks_as="hi-IN"),
+    _indic("ur-IN", "Urdu", "اردو", speaks_as="hi-IN"),
+    _indic("ne-IN", "Nepali", "नेपाली", speaks_as="hi-IN"),
+    _indic("kok-IN", "Konkani", "कोंकणी", speaks_as="hi-IN"),
+    _indic("ks-IN", "Kashmiri", "کٲشُر", speaks_as="hi-IN"),
+    _indic("sd-IN", "Sindhi", "سنڌي", speaks_as="hi-IN"),
+    _indic("sa-IN", "Sanskrit", "संस्कृतम्", speaks_as="hi-IN"),
+    _indic("sat-IN", "Santali", "ᱥᱟᱱᱛᱟᱲᱤ", speaks_as="hi-IN"),
+    _indic("mni-IN", "Manipuri", "ꯃꯤꯇꯩꯂꯣꯟ", speaks_as="hi-IN"),
+    _indic("brx-IN", "Bodo", "बड़ो", speaks_as="hi-IN"),
+    _indic("mai-IN", "Maithili", "मैथिली", speaks_as="hi-IN"),
+    _indic("doi-IN", "Dogri", "डोगरी", speaks_as="hi-IN"),
+)
+
+#: Every Indian locale, Hindi and Indian English first - the default set an
+#: auto-detecting Indian agent chooses between.
+INDIAN_LANGUAGE_CODES: tuple[str, ...] = ("hi-IN", "en-IN") + tuple(
+    spec.code for spec in _INDIAN_LANGUAGES
+)
+
 
 LANGUAGES: tuple[LanguageSpec, ...] = (
     LanguageSpec(
@@ -91,8 +165,8 @@ LANGUAGES: tuple[LanguageSpec, ...] = (
             TTSProviderId.ELEVENLABS: "en",
             TTSProviderId.SARVAM: "en-IN",
         },
-        preferred_stt=(STTProviderId.DEEPGRAM, STTProviderId.SARVAM),
-        preferred_tts=(TTSProviderId.SARVAM, TTSProviderId.ELEVENLABS),
+        preferred_stt=(STTProviderId.SARVAM, STTProviderId.DEEPGRAM),
+        preferred_tts=(TTSProviderId.SARVAM,),
     ),
     LanguageSpec(
         code="zh-CN",
@@ -159,9 +233,10 @@ LANGUAGES: tuple[LanguageSpec, ...] = (
             TTSProviderId.ELEVENLABS: "hi",
             TTSProviderId.SARVAM: "hi-IN",
         },
-        preferred_stt=(STTProviderId.SARVAM, STTProviderId.DEEPGRAM, STTProviderId.OPENAI),
-        preferred_tts=(TTSProviderId.SARVAM, TTSProviderId.ELEVENLABS),
+        preferred_stt=(STTProviderId.SARVAM, STTProviderId.DEEPGRAM),
+        preferred_tts=(TTSProviderId.SARVAM,),
     ),
+    *_INDIAN_LANGUAGES,
     LanguageSpec(
         code="ar-SA",
         name="Arabic (Modern Standard)",
@@ -406,6 +481,16 @@ def resolve_many(codes: Iterable[str]) -> list[LanguageSpec]:
             seen.add(spec.code)
             out.append(spec)
     return out
+
+
+def spoken_language(code: str | None) -> str:
+    """The locale the agent should *reply* in when ``code`` is being spoken.
+
+    Identity for every language we have a voice for; Hindi for the Indian
+    languages that are understood but not spoken (see ``speaks_as``).
+    """
+    spec = get(code)
+    return spec.speaks_as or spec.code
 
 
 def supported_by(provider: str, modality: str) -> list[LanguageSpec]:

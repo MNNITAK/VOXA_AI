@@ -28,19 +28,19 @@ class GroqLLM(OpenAICompatibleLLM):
         # which Groq now 404s - so a blank model produced an agent that failed
         # every single turn and could only apologise. Whatever sits first here
         # has to be a model the account can actually call today.
+        # Checked against the live model list on 2026-12-18: the Llama 3.x,
+        # Kimi and Qwen3-32B models are gone. Qwen 3.8 with reasoning off was
+        # the fastest to first token in a Hindi test (~85 ms vs ~375 ms).
         models=(
+            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
             "openai/gpt-oss-120b",
-            "llama-3.1-8b-instant",
-            "moonshotai/kimi-k2-instruct",
-            "qwen/qwen3-32b",
         ),
         supports_streaming=True,
         supports_tools=True,
         pricing={
             "openai/gpt-oss-20b": Pricing(per_1m_input_tokens=0.10, per_1m_output_tokens=0.50),
             "openai/gpt-oss-120b": Pricing(per_1m_input_tokens=0.15, per_1m_output_tokens=0.75),
-            "llama-3.1-8b-instant": Pricing(per_1m_input_tokens=0.05, per_1m_output_tokens=0.08),
             "default": Pricing(per_1m_input_tokens=0.59, per_1m_output_tokens=0.79),
         },
         docs_url="https://console.groq.com/docs/api-reference",

@@ -206,7 +206,7 @@ vendor name.
 
 | Modality | Providers |
 |---|---|
-| **STT** | Deepgram, AssemblyAI, OpenAI, Google, Azure, Sarvam |
+| **STT** | Sarvam (streaming), Deepgram, AssemblyAI, OpenAI, Google, Azure |
 | **TTS** | ElevenLabs, Cartesia, OpenAI, Deepgram, Azure, Sarvam, Rumik |
 | **LLM** | OpenAI, Anthropic, Gemini, Groq, OpenRouter |
 
@@ -290,9 +290,26 @@ a pooled WebSocket implementation (1,141 ms → 355 ms time-to-first-byte).
 
 ### 10. Multilingual — [`core/config/languages.py`](core/config/languages.py)
 
-Twenty locales including Mandarin (Simplified and Traditional), Cantonese,
-Arabic (MSA and Gulf), Hindi, Spanish, French, German, Japanese, Korean,
-Vietnamese and Thai.
+Forty-one locales: all **22 scheduled Indian languages plus Indian English**,
+and Mandarin (Simplified and Traditional), Cantonese, Arabic (MSA and Gulf),
+Spanish, French, German, Japanese, Korean, Vietnamese, Thai and others.
+
+**The default stack is built for India.** Templates and new agents use:
+
+| | Provider | Covers |
+|---|---|---|
+| STT | **Sarvam Saaras v4** (streaming), then **Deepgram Nova-3** as fallback | Sarvam: all 23 Indian locales, auto-detect, Hinglish-style code-mixing. Deepgram backs up Hindi, Bengali, Marathi, Tamil, Telugu, Kannada and Indian English |
+| TTS | **Sarvam Bulbul v4-flash** only — no fallback | Hindi, Indian English, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu |
+
+Agents open in Indian English and follow the caller into whichever Indian
+language they speak. The twelve languages Sarvam understands but cannot speak
+(Assamese, Urdu, Nepali, Konkani, Kashmiri, Sindhi, Sanskrit, Santali,
+Manipuri, Bodo, Maithili, Dogri) are **understood and answered in Hindi**:
+`LanguageSpec.speaks_as` records the substitute, the prompt and the mid-call
+language directive tell the model, and TTS is asked for Hindi. Barge-in ignores
+Indian acknowledgements ("haan", "achha", "theek hai", "சரி", "సరే" …).
+
+Needs `SARVAM_API_KEY` (and `DEEPGRAM_API_KEY` for the STT fallback).
 
 The registry is data, not code. Each entry carries the per-provider language
 code — every vendor spells the same language differently (`zh-CN` for Deepgram,
@@ -359,7 +376,7 @@ apart under deuteranopia, indistinguishable to roughly 6% of men.
 ## Testing
 
 ```bash
-pytest -q                        # 76 tests, ~22s, no credentials required
+pytest -q                        # 260 tests, ~70s, no credentials required
 pytest tests/test_engine.py -q   # engine integration only
 pytest tests/test_core.py -q     # pure logic: audio, chunking, breakers, vault
 ```

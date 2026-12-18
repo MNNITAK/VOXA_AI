@@ -122,6 +122,13 @@ class LanguageConfig(_Base):
     def _known_locale(cls, v: str) -> str:
         return languages.get(v).code
 
+    @field_validator("output_language")
+    @classmethod
+    def _speakable(cls, v: str) -> str:
+        # An agent cannot be set to *speak* a language there is no voice for;
+        # it speaks the registered substitute (Hindi for Assamese, etc.).
+        return languages.spoken_language(v)
+
     @field_validator("detect_candidates")
     @classmethod
     def _known_candidates(cls, v: list[str]) -> list[str]:
@@ -140,6 +147,17 @@ class LanguageConfig(_Base):
     @property
     def output_spec(self) -> languages.LanguageSpec:
         return languages.get(self.output_language)
+
+    @classmethod
+    def indian(cls, default: str = "en-IN") -> "LanguageConfig":
+        """Open in ``default``, then follow the caller into any Indian language."""
+        return cls(
+            input_language=default,
+            output_language=default,
+            auto_detect=True,
+            detect_candidates=list(languages.INDIAN_LANGUAGE_CODES),
+            translation_mode=TranslationMode.MIRROR_CALLER,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -232,6 +250,19 @@ class BargeInConfig(_Base):
         default_factory=lambda: [
             "yeah", "yes", "ok", "okay", "mm", "mhm", "uh huh", "right", "sure",
             "嗯", "对", "好", "है", "हाँ", "sí", "oui", "ja", "نعم",
+            # Indian languages: how callers say "mm-hm" while the agent talks,
+            # romanised (as code-mixed STT often writes them) and native.
+            "haan", "ha", "haan ji", "haanji", "ji", "hmm", "hm", "achha", "accha",
+            "acha", "theek hai", "thik hai", "ok ji",
+            "हां", "हाँ जी", "जी", "अच्छा", "ठीक है", "हम्म",
+            "aamaa", "sari", "சரி", "ஆமா", "ம்",
+            "avunu", "sare", "అవును", "సరే",
+            "হ্যাঁ", "আচ্ছা", "ঠিক আছে",
+            "ho", "बरं", "हो",
+            "houdu", "ಹೌದು", "ಸರಿ",
+            "athe", "sheri", "അതെ", "ശരി",
+            "haa", "હા", "સારું",
+            "ਹਾਂ", "ਹਾਂ ਜੀ", "ਠੀਕ ਹੈ",
         ]
     )
     #: Stop audio playback the instant an interruption is confirmed.
@@ -388,6 +419,49 @@ RESPONSE_LENGTH_HINTS: dict[str, tuple[int, str]] = {
 }
 
 
+def indian_stt_chain() -> ProviderChain:
+    """Sarvam Saaras (all Indian languages) with Deepgram Nova-3 behind it."""
+    return ProviderChain(
+        links=[
+            ProviderLink(provider=STTProviderId.SARVAM, model="saaras:v4", timeout_ms=5_000),
+            ProviderLink(provider=STTProviderId.DEEPGRAM, model="nova-3", timeout_ms=5_000),
+        ]
+    )
+
+
+def default_llm_chain() -> ProviderChain:
+    """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
+
+    Reasoning is switched off (Qwen) or kept low (gpt-oss) because on a call
+    every token of hidden thinking is silence the caller sits through.
+    """
+    return ProviderChain(
+        links=[
+            ProviderLink(
+                provider=LLMProviderId.GROQ,
+                model="qwen/qwen3.8-27b",
+                timeout_ms=3_500,
+                options={"extra_body": {"reasoning_effort": "none"}},
+            ),
+            ProviderLink(
+                provider=LLMProviderId.GROQ,
+                model="openai/gpt-oss-20b",
+                timeout_ms=4_000,
+                options={"extra_body": {"reasoning_effort": "low"}},
+            ),
+        ]
+    )
+
+
+def indian_tts_chain() -> ProviderChain:
+    """Sarvam Bulbul only - the one voice that covers the Indian languages."""
+    return ProviderChain(
+        links=[
+            ProviderLink(provider=TTSProviderId.SARVAM, model="bulbul:v4-flash", timeout_ms=6_000),
+        ]
+    )
+
+
 class AgentConfig(_Base):
     """Everything that defines an agent's behaviour on a call."""
 
@@ -416,42 +490,20 @@ class AgentConfig(_Base):
     max_tokens: int = Field(default=250, ge=16, le=4_096)
 
     # -- sub-configs -------------------------------------------------------
-    language: LanguageConfig = Field(default_factory=LanguageConfig)
+    language: LanguageConfig = Field(default_factory=lambda: LanguageConfig.indian())
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     barge_in: BargeInConfig = Field(default_factory=BargeInConfig)
     turn_detection: TurnDetectionConfig = Field(default_factory=TurnDetectionConfig)
 
     # -- provider ladders --------------------------------------------------
-    stt: ProviderChain = Field(
-        default_factory=lambda: ProviderChain(
-            links=[
-                ProviderLink(provider=STTProviderId.DEEPGRAM, model="nova-2", timeout_ms=5_000),
-                ProviderLink(provider=STTProviderId.OPENAI, model="whisper-1", timeout_ms=8_000),
-            ]
-        )
-    )
-    tts: ProviderChain = Field(
-        default_factory=lambda: ProviderChain(
-            links=[
-                ProviderLink(provider=TTSProviderId.ELEVENLABS, model="eleven_turbo_v2_5", timeout_ms=6_000),
-                ProviderLink(provider=TTSProviderId.CARTESIA, model="sonic-2", timeout_ms=6_000),
-                ProviderLink(provider=TTSProviderId.OPENAI, model="tts-1", timeout_ms=8_000),
-            ]
-        )
-    )
+    #: Sarvam hears all 22 Indian languages; Deepgram covers the largest of
+    #: them if Sarvam is down. Sarvam is the only voice - no TTS fallback.
+    stt: ProviderChain = Field(default_factory=lambda: indian_stt_chain())
+    tts: ProviderChain = Field(default_factory=lambda: indian_tts_chain())
     #: Voice is latency-bound: the caller hears every millisecond before the
     #: first word. These defaults favour fast models; operators who want a more
     #: capable model can change it in the dashboard without touching code.
-    llm: ProviderChain = Field(
-        default_factory=lambda: ProviderChain(
-            links=[
-                ProviderLink(provider=LLMProviderId.OPENAI, model="gpt-4o-mini", timeout_ms=15_000),
-                ProviderLink(
-                    provider=LLMProviderId.ANTHROPIC, model="claude-haiku-4-5", timeout_ms=15_000
-                ),
-            ]
-        )
-    )
+    llm: ProviderChain = Field(default_factory=lambda: default_llm_chain())
 
     # -- CRM ---------------------------------------------------------------
     #: What this agent should learn about the caller. Defines the shape of the

@@ -192,6 +192,8 @@ class FakeTTS(TTSProvider):
     fail: bool = False
     #: Every text this provider was asked to speak.
     spoken: list[str] = []
+    #: The language each of those was requested in, in the same order.
+    spoken_languages: list[str | None] = []
     #: Artificial delay per chunk, for exercising barge-in mid-utterance.
     chunk_delay_s: float = 0.0
 
@@ -218,6 +220,7 @@ class FakeTTS(TTSProvider):
         if type(self).fail:
             raise ProviderError("simulated TTS outage", provider=self.id)
         type(self).spoken.append(text)
+        type(self).spoken_languages.append(language)
         rate = voice.sample_rate if voice else 24_000
         fmt = AudioFormat(sample_rate=rate)
 
@@ -276,6 +279,8 @@ class FakeLLM(LLMProvider):
     calls: int = 0
     #: Delay before the first token, for TTFT assertions.
     ttft_s: float = 0.0
+    #: The messages of the most recent streamed generation.
+    last_messages: list[Message] = []
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(credential=kwargs.pop("credential", "test"), **kwargs)
@@ -299,6 +304,7 @@ class FakeLLM(LLMProvider):
     async def stream(self, messages: list[Message], **kwargs: Any) -> AsyncIterator[LLMDelta]:
         if type(self).fail:
             raise ProviderError("simulated LLM outage", provider=self.id)
+        type(self).last_messages = list(messages)
         if type(self).ttft_s:
             await asyncio.sleep(type(self).ttft_s)
 
@@ -341,11 +347,13 @@ def reset_fakes() -> None:
     for cls in (FakeTTS, BackupTTS):
         cls.fail = False
         cls.spoken = []
+        cls.spoken_languages = []
         cls.chunk_delay_s = 0.0
     for cls in (FakeLLM, BackupLLM):
         cls.fail = False
         cls.calls = 0
         cls.next_tool_calls = []
         cls.ttft_s = 0.0
+        cls.last_messages = []
     FakeLLM.replies = ["Sure, I can help with that. What would you like to book?"]
     BackupLLM.replies = ["This is the backup model speaking."]

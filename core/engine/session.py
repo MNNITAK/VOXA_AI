@@ -949,11 +949,24 @@ class VoiceSession:
         return None
 
     def _language_directive(self) -> str | None:
-        """Nudge the model when the caller switched language mid-call."""
+        """Nudge the model when the caller switched language mid-call.
+
+        A language we can hear but not speak (Assamese, Bodo, ...) gets an
+        explicit "reply in Hindi" instead: left alone, the model answers in the
+        caller's language and the TTS reads that script with a Hindi voice.
+        """
         active = self.context.active_language
-        if not active or active == self.config.language.output_language:
+        if not active:
             return None
         spec = languages.get(active)
+        reply = languages.get(languages.spoken_language(active))
+        if reply.code != spec.code:
+            return (
+                f"The caller is speaking {spec.name}. Understand them, but reply in "
+                f"{reply.name}: this line cannot speak {spec.name} aloud."
+            )
+        if active == self.config.language.output_language:
+            return None
         return f"The caller is currently speaking {spec.name}. Reply in {spec.name}."
 
     def _record_llm_usage(self, text: str, messages: list[Any], turn: Any) -> None:
@@ -1079,7 +1092,10 @@ class VoiceSession:
         async with self._synth_limit:
             try:
                 voice = VoiceSettings.from_config(self.config.voice)
-                language = self.context.active_language or self.config.language.output_language
+                # The language we *speak* - Hindi for one we only understand.
+                language = languages.spoken_language(
+                    self.context.active_language or self.config.language.output_language
+                )
 
                 async for chunk, provider in self.tts_chain.stream(
                     lambda p, link: p.stream(text, voice=voice, language=language)
