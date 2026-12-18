@@ -180,6 +180,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     if variables := payload.get("variables"):
         config.variables = merge_variables(config.variables, variables)
 
+    # ``CallPlan.first_message`` replaces the agent's greeting. Its
+    # interruptible flag is about that message only, never the agent's own.
+    disclosure = payload.get("first_message")
+    if disclosure:
+        config.first_message = disclosure
+
     # Credentials arrive with the dispatch so the call does not need database
     # access on its critical path; the environment is a development fallback.
     resolver = ChainedCredentialResolver(
@@ -212,7 +218,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         metadata=payload.get("metadata") or {},
         direction=payload.get("direction"),
         extra_context=payload.get("extra_context"),
-        first_message_interruptible=payload.get("first_message_interruptible", True),
+        first_message_interruptible=(
+            not disclosure or payload.get("first_message_interruptible", False)
+        ),
         # Dialled calls are dispatched before they ring; the transport reports
         # the answer. Inbound and browser callers are already there.
         await_answer=payload.get("direction") == "outbound",
