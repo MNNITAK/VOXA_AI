@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from core.utils.clock import Clock, system_clock
+
 if TYPE_CHECKING:
     from core.config.schemas import ToolConfig
 
@@ -59,3 +61,4 @@ class ToolExecutionContext:
     call_control: CallControl | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     transfer_number: str | None = None
+    clock: Clock = system_clock
