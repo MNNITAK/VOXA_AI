@@ -18,19 +18,28 @@ Data:
 
 * ``default.trust_level = 'approved'`` (it is the admin's, claimed at §16.3).
 * Workspace ``platform`` (owns the shared DID and the "Voxa info" agent).
-* When ``SHARED_DID`` is set in the migrate environment, that number moves to
-  ``platform`` with ``is_shared`` and ``routing_strategy='by_caller_id'``.
+* ``timezone = 'UTC'`` becomes ``Asia/Kolkata``: UTC was only ever the column
+  default (no API or UI could set it), and 0009 copies the zone into briefs,
+  where UTC would shift every calling window by 5h30.
+* When ``SHARED_DID`` is set (environment or ``.env``, read via Settings), that
+  number moves to ``platform`` with ``is_shared`` and
+  ``routing_strategy='by_caller_id'``. A value matching none of the stored
+  numbers aborts the migration rather than leaving the DID in a tenant.
 
 Revision ID: 0007
 Revises: 0006
 """
 
-import os
+import logging
 from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
+
+from core.config.settings import get_settings
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 revision: str = "0007"
 down_revision: Union[str, Sequence[str], None] = "0006"
@@ -176,22 +185,41 @@ def upgrade() -> None:
 
     # -- data --------------------------------------------------------------------
     op.execute("UPDATE workspaces SET trust_level = 'approved' WHERE id = 'default'")
+    op.execute("UPDATE workspaces SET timezone = 'Asia/Kolkata' WHERE timezone = 'UTC'")
     op.execute(
         """
-        INSERT INTO workspaces (id, name, industry, api_key_hint, trust_level, settings,
+        INSERT INTO workspaces (id, name, industry, api_key_hint, trust_level, settings, timezone,
             rate_per_minute_usd, max_concurrent_calls, is_active, notes, created_at, updated_at)
-        VALUES ('platform', 'Voxa platform', '', '', 'approved', '{}', 0, 5, TRUE,
+        VALUES ('platform', 'Voxa platform', '', '', 'approved', '{}', 'Asia/Kolkata', 0, 5, TRUE,
             'Owns the shared DID and the Voxa info agent.', now(), now())
         ON CONFLICT (id) DO NOTHING
         """
     )
-    shared_did = (os.environ.get("SHARED_DID") or "").strip()
-    if shared_did:
-        op.execute(
-            sa.text(
-                "UPDATE phone_numbers SET workspace_id = 'platform', is_shared = TRUE, "
-                "routing_strategy = 'by_caller_id' WHERE e164 = :e164"
-            ).bindparams(e164=shared_did)
+    _move_shared_did((get_settings().shared_did or "").strip())
+
+
+def _move_shared_did(shared_did: str) -> None:
+    if op.get_context().as_sql:
+        return  # `--sql` has no database to look at
+    bind = op.get_bind()
+    has_numbers = bind.execute(sa.text("SELECT count(*) FROM phone_numbers")).scalar()
+    if not has_numbers:
+        return  # a new database: the admin registers the DID as shared later
+    if not shared_did:
+        logger.warning(
+            "SHARED_DID is not set: no phone number was moved to the platform workspace"
+        )
+        return
+    moved = bind.execute(
+        sa.text(
+            "UPDATE phone_numbers SET workspace_id = 'platform', is_shared = TRUE, "
+            "routing_strategy = 'by_caller_id' WHERE e164 = :e164"
+        ).bindparams(e164=shared_did)
+    ).rowcount
+    if not moved:
+        raise RuntimeError(
+            "SHARED_DID does not match any row of phone_numbers.e164. Fix the value "
+            "(E.164, with the leading +) or unset it, then run the migration again."
         )
 
 
