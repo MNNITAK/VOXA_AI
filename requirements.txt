@@ -33,9 +33,8 @@ onnxruntime>=1.20
 fastapi>=0.115
 uvicorn[standard]>=0.32
 sqlalchemy[asyncio]>=2.0
-aiosqlite>=0.20
-# Postgres driver. SQLite remains the default and the test backend; asyncpg is
-# what makes `DATABASE_URL=postgresql+asyncpg://…` work without a code change.
+# Postgres 16 + pgvector is the only supported database (ARCHITECTURE A2):
+# tests, dev and production all run on it, schema owned by Alembic.
 asyncpg>=0.30
 alembic>=1.14
 python-multipart>=0.0.12          # CSV upload
@@ -50,6 +49,12 @@ anthropic>=0.40
 # than leaned on as a livekit-api transitive dependency, because the control
 # plane uses it directly and must not break if that chain changes.
 pyjwt[crypto]>=2.9
+# PIN hashing (argon2id; ARCHITECTURE §7.3).
+argon2-cffi==25.1.0
+
+# --- scheduling ------------------------------------------------------------
+# RRULE recurrence for briefs and deferred batches (§4.3, §5.3).
+python-dateutil==4.0.0
 
 # --- media transport (worker only) -----------------------------------------
 livekit>=0.17
@@ -60,3 +65,5 @@ livekit-agents>=0.12
 pytest>=8.3
 pytest-asyncio>=0.24
 httpx>=0.27
+# Layering contract checks in CI (ARCHITECTURE §1.3; wired by W0-6).
+import-linter==2.18
