@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
-from control_plane.db.models import Agent
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent
 from control_plane.db.session import init_db, session_scope
 from core.config.enums import (
     CaptureType,
@@ -281,6 +281,8 @@ async def run(*, name: str, call: str | None) -> None:
             print(f"= updated {name}  (v{existing.version})")
         else:
             agent = Agent(
+                # TEMPORARY(W0-T): the pre-tenancy default workspace.
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 name=name,
                 description=DESCRIPTION,
                 config=config.model_dump(mode="json"),

@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, Contact
+from control_plane.db.models import Call, Contact
 from control_plane.services.telephony import TelephonyError, normalise_number
 from core.config.enums import ContactStage
 
@@ -44,7 +44,7 @@ async def resolve(
     session: AsyncSession,
     phone_number: str,
     *,
-    workspace_id: str = DEFAULT_WORKSPACE_ID,
+    workspace_id: str,
     source: str = "",
     name: str | None = None,
 ) -> Contact:
@@ -114,7 +114,7 @@ async def attach_to_call(
     contact = await resolve(
         session,
         call.phone_number,
-        workspace_id=call.workspace_id or DEFAULT_WORKSPACE_ID,
+        workspace_id=call.workspace_id,
         source=source,
         name=name,
     )
@@ -235,7 +235,7 @@ def _advance_stage(contact: Contact, call: Call) -> None:
 
 
 async def backfill_from_calls(
-    session: AsyncSession, *, workspace_id: str = DEFAULT_WORKSPACE_ID
+    session: AsyncSession, *, workspace_id: str
 ) -> int:
     """Create contacts for calls that predate the CRM.
 

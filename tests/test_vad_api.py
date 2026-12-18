@@ -62,11 +62,16 @@ async def _make_call(client: AsyncClient) -> str:
 
     # Straight to the DB: the launcher would try to reach LiveKit, and this
     # test is about telemetry, not telephony.
-    from control_plane.db.models import Call
+    from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call
     from control_plane.db.session import session_scope
 
     async with session_scope() as session:
-        call = Call(agent_id=agent.json()["id"], status="completed", direction="inbound")
+        call = Call(
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            agent_id=agent.json()["id"],
+            status="completed",
+            direction="inbound",
+        )
         session.add(call)
         await session.flush()
         return call.id

@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
 from core.config.schemas import AgentConfig, ProviderChain, ProviderLink
 from core.config.settings import get_settings
@@ -103,6 +103,8 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
         session.add(
             Call(
                 id=call_id,
+                # TEMPORARY(W0-T): the pre-tenancy default workspace.
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 agent_id=resolved_agent_id,
                 direction="outbound",
                 status="in_progress",

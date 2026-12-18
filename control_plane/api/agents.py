@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.schemas import AgentCreate, AgentOut, AgentUpdate
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import get_session
 from control_plane.services import credentials as credential_service
 from core.config.prompt import build_first_message, build_system_prompt, missing_variables
@@ -51,6 +51,9 @@ async def create_agent(
     config.name = payload.name
 
     agent = Agent(
+        # TEMPORARY(W0-T): routers are not scoped yet; the scope's workspace
+        # replaces this explicit default when every router takes `Scope`.
+        workspace_id=DEFAULT_WORKSPACE_ID,
         name=payload.name,
         description=payload.description,
         config=config.model_dump(mode="json"),
@@ -130,7 +133,10 @@ async def duplicate_agent(
     config["name"] = f"{source.name} (copy)"
 
     clone = Agent(
-        name=f"{source.name} (copy)", description=source.description, config=config
+        workspace_id=source.workspace_id,
+        name=f"{source.name} (copy)",
+        description=source.description,
+        config=config,
     )
     session.add(clone)
     await session.flush()

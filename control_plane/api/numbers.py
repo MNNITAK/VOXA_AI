@@ -21,7 +21,7 @@ from control_plane.api.schemas import (
     PhoneNumberOut,
     PhoneNumberUpdate,
 )
-from control_plane.db.models import Agent, PhoneNumber
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, PhoneNumber
 from control_plane.db.session import get_session
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.telephony import TelephonyError, normalise_number, telephony
@@ -56,6 +56,8 @@ async def add_number(
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {payload.agent_id} not found")
 
     number = PhoneNumber(
+        # TEMPORARY(W0-T): routers are not scoped yet; becomes scope.workspace_id.
+        workspace_id=DEFAULT_WORKSPACE_ID,
         e164=e164,
         label=payload.label,
         agent_id=payload.agent_id,

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
 from core.config.enums import (
     AgentRole,
@@ -269,6 +269,7 @@ async def seed_calls(agents: list[Agent], count: int = 140) -> int:
 
             session.add(
                 Call(
+                    workspace_id=agent.workspace_id,
                     agent_id=agent.id,
                     direction=CallDirection.OUTBOUND,
                     status=status,
@@ -336,7 +337,11 @@ async def run(*, reset: bool, agents_only: bool) -> None:
                 print(f"  = {name} (already exists)")
                 continue
             agent = Agent(
-                name=name, description=description, config=config.model_dump(mode="json")
+                # TEMPORARY(W0-T): seeds the pre-tenancy default workspace.
+                workspace_id=DEFAULT_WORKSPACE_ID,
+                name=name,
+                description=description,
+                config=config.model_dump(mode="json"),
             )
             session.add(agent)
             created.append(agent)
