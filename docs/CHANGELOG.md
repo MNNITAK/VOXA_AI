@@ -4,6 +4,18 @@ Newest first.
 
 ## Unreleased
 
+### Added (W0-5 simulated calls)
+- sim: `core/sim` runs whole calls through the real engine in virtual time, with
+  scripted Hindi, Hinglish and English callers, silence, interruptions, DTMF and
+  provider outages. Scenarios are YAML; run them with `python -m core.sim`.
+- sim: `control_plane/sim` has the `fake` dial backend with scripted outcomes, an
+  in-memory attempt journal, crash points for every journal step, and a headless
+  call from compliance gate to stored record. It refuses to run in production.
+- bench: `python -m bench.engine_latency --check` gates engine latency at +10%.
+- engine: dataclass timestamps resolve `time.*` when called, so a virtual clock
+  applies to them. No behaviour change.
+- docs: `docs/SIM_HARNESS.md`.
+
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`
   dropped). The default `DATABASE_URL` is now

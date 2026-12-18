@@ -881,18 +881,18 @@ All routes are under `/api/v1` except `/internal`.
 
 ## 13. F9 simulated-call harness and latency benchmark
 
-**Harness components**
-- `SimSTT` / `SimTTS` providers. `TextCaller` sends 20 ms frames.
+**Harness components** (usage: `docs/SIM_HARNESS.md`)
+- `SimSTT` / `SimTTS` / `SimLLM` providers. `ScriptedCaller` speaks text as 20 ms frames of recorded speech plus trailing transcripts.
 - **DTMF injection** for PIN tests.
 - Personas:
   - scripted and LLM (metered);
   - red-team: cross-user data requests, spoofed caller ID with PIN guessing, push past the price floor, injection through knowledge documents, false opt-out phrases.
-- Virtual clock (`looptime`).
-- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points cover each journal step.
+- Virtual clock: our own event loop (`core/sim/vtime.py`). `looptime` does not cover `time.monotonic()` / `perf_counter()`, which the engine reads directly.
+- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points (before and after each journal step) come from `CrashingJournal`, which wraps any `AttemptJournal`, including the database one.
 - Headless finalise under the call's scope.
-- Cost counters through `MeteredLLM`.
+- Cost counters: call cost from the engine metrics; real-LLM mode through `MeteredLLM`, off unless `SIM_LIVE_LLM=1`.
 - Scenarios in YAML.
-- Multi-user scenarios:
+- Multi-user scenarios (added with the workstream that implements each behaviour):
   - shared contact numbers across users;
   - confirmed vs unconfirmed opt-out propagation;
   - takeover attempt with cooling-off;
@@ -900,10 +900,10 @@ All routes are under `/api/v1` except `/internal`.
 
 **Benchmarks**
 - `bench/engine_latency.py` (offline): the CI gate is +10% at p50/p95 against `bench/baseline.json`.
-  - The baseline was captured from 79ef884.
-  - The integration engine fixes were measured against it, and the baseline is **re-recorded on integration with the delta noted** if within ±10%.
-- `bench/live_latency.py`: real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
-- `bench/knowledge_latency.py`: p95 < 300 ms with 20 workspaces.
+  - Modelled latencies (virtual time) are identical on every machine and always gated. CPU time per frame and per turn is gated only against a baseline from the same platform, so CI records one from the base commit first.
+  - The baseline was recorded on integration with W0-5, after the W0-1 merge. Re-record it with the delta noted in the commit if within ±10%.
+- `bench/live_latency.py` (F7): real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
+- `bench/knowledge_latency.py` (B1): p95 < 300 ms with 20 workspaces.
 
 ---
 
