@@ -16,6 +16,6 @@ merged (to `integration`), blocked.
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
 | W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | E1-E5, flaky reprompt test, contract follow-ups N2/N4/N5 |
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | changes required | must model ringing like the worker; merges after W0-4; its 4 engine bugs confirmed real |
-| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | in review | 390 tests; image smoke to be proven on GitHub (local Docker cannot start containers) |
+| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | changes required | two gaps in the dial ban; merges last in Wave 0a (after W0-2, W0-4, W0-5) |
 | F1 public access | `feat/f1-public-access` | blocked | needs domain + Clerk keys (HUMAN_TODO) |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
