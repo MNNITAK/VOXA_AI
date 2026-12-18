@@ -74,6 +74,20 @@ class MemoryJournal:
     def cancel(self) -> None:
         self.cancelled_at = self.clock.now()
 
+    def worker_report(self, call_status: str, *, sip_status_code: int | None = None) -> None:
+        """The worker's own report: ``answered``, then how the call ended.
+
+        It may beat the dialer's. Whichever outcome arrives first wins (§5.2).
+        """
+        answered = call_status == "answered"
+        target = AttemptState.ANSWERED if answered else AttemptState.ENDED
+        if self.state in (AttemptState.ENDED, target):
+            return
+        was_answered = self.state is AttemptState.ANSWERED
+        self._advance(target)
+        if not was_answered:
+            self.call_status, self.sip_status_code = call_status, sip_status_code
+
     def _advance(self, target: AttemptState) -> None:
         if not can_advance_attempt(self.state, target):
             raise JournalViolation(f"{self.state} -> {target} is not a legal journal move")
@@ -87,6 +101,7 @@ class MemoryJournal:
         if (
             self.permit_used_at is not None
             or permit.nonce != self.permit_nonce
+            or permit.attempt_id != self.attempt_id
             or self.state is not AttemptState.CLAIMED
             or self.cancelled_at is not None
             or not self.lease_held
@@ -102,7 +117,9 @@ class MemoryJournal:
         self.dispatch_id, self.room_name = dispatch_id, room_name
 
     async def still_wanted(self) -> bool:
-        self.steps.append("still_wanted")
+        # While the phone rings this is a poll for a cancel (§5.4), not a step.
+        if self.state is not AttemptState.SIP_REQUESTED:
+            self.steps.append("still_wanted")
         return self.cancelled_at is None
 
     async def mark_abandoned(self, reason: str) -> None:
@@ -121,6 +138,8 @@ class MemoryJournal:
         self, *, answered: bool, sip_call_id: str | None, call_status: str, sip_status_code: int | None
     ) -> None:
         self.steps.append("record_sip_outcome")
+        if self.state in (AttemptState.ANSWERED, AttemptState.ENDED):
+            return  # the worker reported first
         self._advance(AttemptState.ANSWERED if answered else AttemptState.ENDED)
         self.sip_call_id = sip_call_id
         self.call_status = call_status

@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from control_plane.compliance.permit import AttemptJournal, DialPermit
@@ -23,11 +24,13 @@ from control_plane.services.telephony import DispatchResult, TelephonyError
 from core.briefs.plan import CallPlan
 from core.config.enums import CallStatus, StrEnum
 from core.config.settings import get_settings
-from core.sim.vtime import current_virtual_loop, real_io
-from core.utils.clock import Clock
+from core.sim.vtime import LoopClock, current_virtual_loop, real_io
+from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
 
+#: How often a ringing phone checks that the call is still wanted (§5.4).
+CANCEL_POLL_S = 1.0
 #: ``ringing_timeout`` of the real SIP request (§5.2 step 5).
 RINGING_TIMEOUT_S = 30.0
 
@@ -96,12 +99,13 @@ class FakeRoom:
     plan: CallPlan
     dispatch_id: str
     answered: asyncio.Event = field(default_factory=asyncio.Event)
+    answered_at: datetime | None = None
     deleted: asyncio.Event = field(default_factory=asyncio.Event)
     worker: asyncio.Task[Any] | None = None
 
 
-#: Plays the worker process: gets the room as soon as it is dispatched, and
-#: should wait for ``room.answered``. Cancelled when the room is deleted.
+#: Plays the worker process: runs from dispatch, before the phone rings.
+#: ``room.answered`` is set on pick-up. Cancelled when the room is deleted.
 Worker = Callable[[FakeRoom], Awaitable[Any]]
 
 
@@ -195,9 +199,11 @@ class FakeTelephony:
             await journal.mark_sip_requested()  # 4
         self.sip_requests.append(plan.phone)
         result.sip_call_id = f"SCL_sim_{next(self._ids)}"
-        code = await self._ring(room, dial)  # 5
+        code = await self._ring(room, dial, journal)  # 5
         answered = code == 200
         if answered:
+            virtual = current_virtual_loop() is not None
+            room.answered_at = (LoopClock() if virtual else self.clock or system_clock).now()
             room.answered.set()
         with real_io():
             await journal.record_sip_outcome(
@@ -222,15 +228,29 @@ class FakeTelephony:
             room.worker = asyncio.ensure_future(worker(room))
         return room
 
-    async def _ring(self, room: FakeRoom, dial: Dial) -> int:
-        if current_virtual_loop() is not None:
-            try:
-                await asyncio.wait_for(room.deleted.wait(), dial.rings_for)
-            except asyncio.TimeoutError:
-                pass
+    async def _ring(self, room: FakeRoom, dial: Dial, journal: AttemptJournal) -> int:
+        """Ring until the outcome, a cancelled brief or a deleted room."""
+
+        async def stopped() -> bool:
+            if not room.deleted.is_set():
+                with real_io():
+                    if not await journal.still_wanted():
+                        await self.hangup(room.name)
+            return room.deleted.is_set()
+
+        left = dial.rings_for
+        if (loop := current_virtual_loop()) is not None:
+            rings_until = loop.time() + left
+            while (left := rings_until - loop.time()) > 1e-6:
+                try:
+                    await asyncio.wait_for(room.deleted.wait(), min(left, CANCEL_POLL_S))
+                except asyncio.TimeoutError:
+                    pass
+                if await stopped():
+                    break
         elif (advance := getattr(self.clock, "advance", None)) is not None:
-            advance(dial.rings_for)
-        return _CANCELLED_WHILE_RINGING if room.deleted.is_set() else _SIP_CODES[dial.outcome]
+            advance(left)
+        return _CANCELLED_WHILE_RINGING if await stopped() else _SIP_CODES[dial.outcome]
 
 
 def _as_dial(dial: Dial | Outcome) -> Dial:
