@@ -14,6 +14,11 @@ from core.config import languages
 from core.config.enums import Personality, SpeakingStyle, TranslationMode
 from core.config.schemas import RESPONSE_LENGTH_HINTS, AgentConfig
 
+#: Agent name the worker registers under with LiveKit. Lives in ``core`` so the
+#: worker (which may import only ``core``, ARCHITECTURE §1.3) and the control
+#: plane's dispatch share one definition.
+AGENT_NAME = "voice-os-agent"
+
 _VAR_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 
 
