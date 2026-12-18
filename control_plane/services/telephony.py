@@ -26,6 +26,7 @@ from control_plane.compliance.permit import AttemptJournal, DialPermit, verify_p
 from core.briefs.plan import CallPlan
 from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
+from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
 
@@ -434,7 +435,13 @@ def get_dial_backend() -> DialBackend:
         raise TelephonyError(f"no dial backend registered for {name!r}") from None
 
 
-async def place_call(permit: DialPermit, plan: CallPlan, journal: AttemptJournal) -> DispatchResult:
+async def place_call(
+    permit: DialPermit,
+    plan: CallPlan,
+    journal: AttemptJournal,
+    *,
+    clock: Clock = system_clock,
+) -> DispatchResult:
     """Place one journalled PSTN dial. **Frozen signature** (W0-1).
 
     The only caller is the dialer (``scheduler``) and ``sim/`` (§6.8 AST test).
@@ -443,8 +450,11 @@ async def place_call(permit: DialPermit, plan: CallPlan, journal: AttemptJournal
     the journal's atomic consume. Raises
     :class:`~control_plane.compliance.permit.PermitInvalid` without touching
     the network when the permit does not hold.
+
+    ``clock`` must be the one the gate issued the permit with (``DialRequest.now``);
+    the sim harness passes its ``FakeClock`` to both.
     """
-    verify_permit(permit, call_id=plan.call_id, phone=plan.phone)
+    verify_permit(permit, call_id=plan.call_id, phone=plan.phone, now=clock.now())
     return await get_dial_backend().place_call(permit, plan, journal)
 
 
