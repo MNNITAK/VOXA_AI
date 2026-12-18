@@ -16,6 +16,6 @@ merged (to `integration`), blocked.
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
 | W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | E1-E5, flaky reprompt test, contract follow-ups N2/N4/N5 |
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | in review | 396 tests; found 4 engine bugs, routed to W0-4 |
-| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | in progress | lint bans, import contracts, N1/N3/N6 |
+| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | in review | 390 tests; image smoke to be proven on GitHub (local Docker cannot start containers) |
 | F1 public access | `feat/f1-public-access` | blocked | needs domain + Clerk keys (HUMAN_TODO) |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
