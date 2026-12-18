@@ -27,7 +27,7 @@ from livekit import agents, api, rtc
 
 from control_plane.services.telephony import AGENT_NAME
 from core.config.enums import CallStatus
-from core.config.schemas import AgentConfig
+from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
 from core.engine.analysis import analyse_call
 from core.engine.session import VoiceSession
@@ -178,7 +178,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         return
 
     if variables := payload.get("variables"):
-        config.variables = {**config.variables, **variables}
+        config.variables = coerce_variables({**config.variables, **variables})
 
     # Credentials arrive with the dispatch so the call does not need database
     # access on its critical path; the environment is a development fallback.
@@ -210,6 +210,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         credentials=resolver,
         phone_number=phone_number,
         metadata=payload.get("metadata") or {},
+        direction=payload.get("direction"),
     )
 
     transport = LiveKitTransport(

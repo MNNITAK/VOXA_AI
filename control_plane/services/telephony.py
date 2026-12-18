@@ -124,6 +124,7 @@ class TelephonyClient:
             {
                 "call_id": call_id,
                 "phone_number": number,
+                "direction": "outbound",
                 "agent_config": agent_config,
                 "variables": variables or {},
                 "metadata": metadata or {},
@@ -320,6 +321,7 @@ class TelephonyClient:
         job_metadata = json.dumps(
             {
                 "call_id": call_id,
+                "direction": "web",
                 "agent_config": agent_config,
                 "variables": variables or {},
                 "metadata": {**(metadata or {}), "channel": "web"},

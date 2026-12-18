@@ -12,6 +12,7 @@ import array
 import asyncio
 import logging
 import math
+import time
 from typing import Final
 
 from core.providers.base import AudioFormat
@@ -152,6 +153,9 @@ class PlaybackBuffer:
         self._closed = False
         self._complete = False
         self._data_available = asyncio.Event()
+        #: Monotonic time the last queued audio was handed to the transport -
+        #: i.e. when the agent stopped being audible. 0.0 until anything plays.
+        self.drained_at = 0.0
 
     # -- producer side -----------------------------------------------------
 
@@ -181,6 +185,7 @@ class PlaybackBuffer:
                 self._played_bytes += len(chunk)
                 if not self._buffer:
                     self._data_available.clear()
+                    self.drained_at = time.monotonic()
                 return chunk
 
             if self._complete or self._closed:
@@ -201,6 +206,7 @@ class PlaybackBuffer:
         self._played_bytes += len(chunk)
         if not self._buffer:
             self._data_available.clear()
+            self.drained_at = time.monotonic()
         return chunk
 
     # -- control -----------------------------------------------------------

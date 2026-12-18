@@ -112,6 +112,11 @@ class TurnDetector:
     #: before the caller had said a word. Matches `_last_audio_at` below,
     #: which had it right.
     _last_speech_at: float = field(default_factory=time.monotonic)
+    #: When the agent was last audible. `idle_ms()` counts from whichever of
+    #: this and `_last_speech_at` is more recent, so ring time and the agent's
+    #: own greeting/replies never count as caller silence. Kept apart from
+    #: `_last_speech_at` because endpointing reads that one.
+    _agent_active_at: float = field(default_factory=time.monotonic)
     _last_audio_at: float = field(default_factory=time.monotonic)
     _provider_endpoint: bool = False
     #: Live VAD verdict. Tracked separately from ``state`` because the two can
@@ -394,8 +399,23 @@ class TurnDetector:
         return bool(self.current_text)
 
     def idle_ms(self) -> float:
-        """Silence since the caller last said anything - drives re-engagement."""
-        return (time.monotonic() - self._last_speech_at) * 1000
+        """Caller silence since the agent finished speaking - drives re-engagement.
+
+        Measured from the later of the caller's last speech and the agent's
+        last audible moment (see :meth:`mark_agent_active`).
+        """
+        since = max(self._last_speech_at, self._agent_active_at)
+        return (time.monotonic() - since) * 1000
+
+    def mark_agent_active(self, at: float | None = None) -> None:
+        """Record that the agent was audible at ``at`` (default: now).
+
+        Never moves the clock backwards, so callers can feed it a possibly
+        stale timestamp (e.g. when playback last drained) without checks.
+        """
+        at = time.monotonic() if at is None else at
+        if at > self._agent_active_at:
+            self._agent_active_at = at
 
     def reset(self) -> None:
         self.state = TurnState.IDLE

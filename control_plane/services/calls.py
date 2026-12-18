@@ -24,7 +24,7 @@ from control_plane.services.telephony import (
     telephony,
 )
 from core.config.enums import CallDirection, CallStatus
-from core.config.schemas import AgentConfig, RuntimeOverrides
+from core.config.schemas import AgentConfig, RuntimeOverrides, coerce_variables
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -84,11 +84,14 @@ async def launch(
     # A contact's known details are available to the prompt as {{name}} etc.,
     # so a returning caller is greeted by name without the operator wiring
     # anything up. Explicit per-call variables still win.
-    merged_variables = {
-        **config.variables,
-        **_contact_variables(contact),
-        **(variables or {}),
-    }
+    # Captured fields are JSON-typed; prompt variables are strings.
+    merged_variables = coerce_variables(
+        {
+            **config.variables,
+            **_contact_variables(contact),
+            **(variables or {}),
+        }
+    )
     if overrides:
         config = RuntimeOverrides.model_validate(overrides).apply(config)
     config.variables = merged_variables
@@ -174,7 +177,7 @@ async def start_web_call(
 
     call_id = new_call_id()
     config = AgentConfig.model_validate(agent.config)
-    merged_variables = {**config.variables, **(variables or {})}
+    merged_variables = coerce_variables({**config.variables, **(variables or {})})
 
     result = await telephony.create_web_room(call_id)
     token = await telephony.access_token(result.room_name, f"web-{call_id[:8]}")

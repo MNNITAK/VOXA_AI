@@ -7,6 +7,7 @@ engine consumes them - one definition, no drift.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -27,6 +28,30 @@ from core.config.enums import (
 
 class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid", use_enum_values=True, validate_assignment=True)
+
+
+def coerce_variables(values: Any) -> Any:
+    """Stringify prompt-variable values; drop ``None``.
+
+    Variables are substituted into prompt text, so they are strings - but they
+    are fed from JSON sources (captured contact fields, API payloads) that hold
+    ints, floats and booleans. Booleans render as JSON does (``true``) and
+    containers as JSON, so the model sees the value the operator saw.
+    Anything that is not a mapping is passed through for pydantic to reject.
+    """
+    if not isinstance(values, dict):
+        return values
+    out: dict[str, str] = {}
+    for key, value in values.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            out[str(key)] = "true" if value else "false"
+        elif isinstance(value, (dict, list, tuple)):
+            out[str(key)] = json.dumps(value, ensure_ascii=False, default=str)
+        else:
+            out[str(key)] = str(value)
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -520,6 +545,11 @@ class AgentConfig(_Base):
     #: Template variables substituted into prompts, e.g. ``{{customer_name}}``.
     variables: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("variables", mode="before")
+    @classmethod
+    def _stringify_variables(cls, value: Any) -> Any:
+        return coerce_variables(value)
+
     @property
     def effective_max_tokens(self) -> int:
         """``max_tokens`` clamped by the response-length setting."""
@@ -542,6 +572,11 @@ class RuntimeOverrides(_Base):
     output_language: str | None = None
     voice_id: str | None = None
     variables: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("variables", mode="before")
+    @classmethod
+    def _stringify_variables(cls, value: Any) -> Any:
+        return coerce_variables(value)
 
     def apply(self, cfg: AgentConfig) -> AgentConfig:
         """Return a new config with overrides applied. Never mutates ``cfg``."""
