@@ -151,6 +151,8 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
   - No scope at all raises `ScopeMissing`.
 - `before_flush` stamps `workspace_id` on new `WorkspaceMixin` objects and raises on a mismatch.
 - `WorkspaceMixin.workspace_id` has **no default**, so a row that escapes stamping fails NOT NULL instead of landing in `default` (finding 2).
+- `OptionalWorkspaceMixin` marks system tables whose rows may belong to a workspace (`events`, `jobs`; `workspace_id` NULL = platform row). The guard applies the same criteria, INSERT inspection and stamping to it. The filter is plain equality, so a tenant scope never sees NULL rows; only a system scope reads or writes them.
+- Every table carries exactly one marker (test), except `workspaces` and `users`.
 - `PlatformMixin` marks platform tables: `credentials`, `provider_profiles`, `platform_dnc`, `dnd_registry`, `system_flags`, `rate_limits`, `usage_ledger_global` view, `webhook_receipts`.
 - Platform tables are writable only in `system_scope` or by an admin on `/admin/*`.
 - Raw `text()` SQL on tenant tables is banned except in `scheduler/claim.py` and migrations (AST test). `compliance/` uses the ORM plus `platform_read()`.
@@ -190,7 +192,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 
 | Table | Change |
 |---|---|
-| `workspaces` | `timezone` (no implicit UTC; set at bootstrap); `trust_level` (`sandbox`/`approved`/`suspended`); `settings jsonb`; `owner_user_id`. Insert workspace `platform` (owns the shared DID and the "Voxa info" agent). |
+| `workspaces` | `timezone` (no implicit UTC; set at bootstrap; existing `UTC` values, which were only ever the column default, become `Asia/Kolkata`); `trust_level` (`sandbox`/`approved`/`suspended`); `settings jsonb`; `owner_user_id`. Insert workspace `platform` (owns the shared DID and the "Voxa info" agent). |
 | `calls` | Add: `brief_id`, `attempt_id`, `principal` (`user`/`third_party`/`unknown`), `principal_user_id`, `pin_verified_at`, `call_token_hash`, `answered_at` (now set), `last_heartbeat_at`, `final_source` (`none`/`reconciled`/`reported`), `finalised_at`, `analysis_rev int`, `analysis_status`, `ended_reason`, `sip_status_code`, `redacted bool` (verification calls). Indexes `(workspace_id, created_at)`, `(phone_number, created_at)`. |
 | `contacts` | Add `timezone`, `language`. |
 | `phone_numbers` | Add `routing_strategy`, `unknown_caller_policy`, `fallback_agent_id`, `outbound_trunk_id` (LiveKit outbound trunk for this DID), `registered_at` and `registration_ref` (admin-recorded DLT/header registration; required for third-party outbound), `is_shared bool`. |
@@ -320,7 +322,9 @@ dialing --unknown (journal unresolved)--> scheduled only if "unknown" in only_if
 in_progress --voicemail|no_response in only_if--> scheduled | done
 non-terminal --cancel--> cancelled   (sets cancelled_at; live attempt handled by §5.4)
 series: stays scheduled; materialises occurrence children
+series --series_complete--> done   (RRULE has no further occurrence, or expires_at passed, AND every occurrence child is terminal)
 ```
+A series brief never dials, so `series_complete` is its only way to `done`. The materialiser checks it after each materialisation pass and whenever an occurrence child reaches a terminal status. Cancelling the series still goes to `cancelled`.
 
 ### 4.2 Effective purpose (computed by the gate each attempt)
 - **`personal_self`**: the target is a currently verified phone of the brief's `user_id` (not in cooling-off). This covers `wakeup`, `reminder`, `call-me`, briefings, and **self-demo** briefs of any kind (business presets aimed at your own phone; `self_demo=true`).
@@ -402,7 +406,9 @@ For each brief, inside `with_scope(ws)`:
    - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`queued`), set brief `status='dialing'`. COMMIT.
 3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks.
 
-**Journalled dial.** `telephony.place_call(permit, plan, journal)` has the frozen signature (W0-1):
+**Attempt kinds.** `brief_attempts.kind` is `brief` (with `brief_id`) or `verification` (`brief_id` NULL, §11.1), enforced by a CHECK. Both use the same journal. For `verification`, step 1 has no brief to join and `still_wanted()` is always true; recovery marks the attempt `abandoned` or `unknown` and never retries.
+
+**Journalled dial.** `telephony.place_call(permit, plan, journal, *, clock=system_clock)` has the frozen signature (W0-1). `clock` must be the clock the permit was issued on:
 
 | # | Step | Journal action (each in its own short transaction) |
 |---|---|---|
@@ -465,10 +471,12 @@ Usage is upserted per `call_id` with **absolute** values. `on_complete` runs onc
 @dataclass(frozen=True)
 class DialRequest: call_id; attempt_id; phone; caller_id_number_id; requested_purpose; self_demo
     workspace_id; user_id; agent_id; brief_id; contact_id; actor; is_admin_actor; recipient_tz; disclose_ai; window; now
+    kind=None; preset=None; max_duration_s=None
 @dataclass(frozen=True)
 class Decision: verdict; reasons; effective_purpose; exempt; retry_at; audit_id; permit: DialPermit|None
+    destination_e164: str|None      # allow on a transfer only
 async def can_dial(session, req) -> Decision          # takes global/ws/phone advisory locks
-async def can_transfer(session, call, destination) -> Decision   # §6.6
+async def can_transfer(session, call, destination, *, now) -> Decision   # §6.6
 ```
 
 `DialPermit(attempt_id, call_id, phone, nonce, exp, sig)`:
@@ -521,7 +529,7 @@ The allowed destination set is computed at compile time and checked again at run
 - **Always allowed:** the user's own verified phones (not in cooling-off) and `HELPLINE_NUMBER` (14416, explicit).
 - **Approved workspaces with a registered DID:** the agent's `transfer_number` and other numbers, each of which must pass `can_transfer` (purpose `service`, the full gate including DNC, hours and caps, the workspace's DID as caller ID).
 - `escalation_phone_id` must reference a verified phone of the same user (validator).
-- Runtime: the worker's `transfer` builtin calls `POST /internal/v1/calls/{id}/transfer {destination}`. The control plane runs `can_transfer`, writes the audit row and returns `{allowed, audit_id}`.
+- Runtime: the worker's `transfer` builtin calls `POST /internal/v1/calls/{id}/transfer {destination}`. The control plane runs `can_transfer(session, call, destination, now=clock.now())` (`now` is for the calling-hours check), writes the audit row and returns `{allowed, audit_id, destination_e164}`. `destination_e164` is `Decision.destination_e164`: the number the label resolved to, present only when allowed. The worker passes it to SIP and never to the LLM.
 - `transfer_sip_participant` is executed only when allowed.
 - AST test: `transfer_sip_participant` appears only in `worker/transport.py` and is called only from `transfer_with_approval()`.
 - The LLM's destination argument is a label (`"owner"`, `"helpline"`, `"front_desk"`) mapped server-side to a number, never a raw number.
@@ -550,6 +558,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 **Metered LLM client** (`metering/llm.py`):
 - Every control-plane LLM call goes through `MeteredLLM(scope, purpose_class).generate(...)`: analysis, scoring, builder draft, fact sheet, deferred planner, timeparse fallback, ingest summarisation, sims, LLM personas.
 - It checks caps and the pool *before* the call, using a conservative estimate from max tokens. It then upserts the actual cost into `usage_ledger(source_kind='llm', source_id=request_uuid)`.
+- **Who is charged:** a tenant `Scope` is charged itself. A `SystemScope` is charged to the `platform` workspace and may use only the `platform` pool; work for a tenant must enter `with_scope(ws)` first.
 - Direct use of provider chains outside `metering/` and the worker is banned (import-linter).
 - Embeddings are local and counted in units, not USD.
 
@@ -580,7 +589,9 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 `Connector` / `ConnectorTool`:
 - risk tiers: read, draft, write, external_send, money;
 - readbacks are required for `write` and above;
-- `ConnectorContext` carries `workspace_id`, `user_id`, `principal`, `call_id` / `run_id`, the account, http and clock.
+- `ConnectorContext` carries `workspace_id`, `user_id`, `principal`, `call_id` / `run_id`, the account, http and clock;
+- `Connector.tools(account=None)` returns the tools of one connected account, or the fixed catalog without one. A tool's name, tier and parameters are per instance, so they may come from the account's settings;
+- `exchange_code(ctx, …)` and `refresh(ctx, credentials)` take an `OAuthContext` (http, clock).
 
 Credential homes:
 - **App-level credentials** (env): Google OAuth client, Spotify client, Telegram bot token, platform RapidAPI and Razorpay **test** keys.
@@ -597,7 +608,7 @@ Adding a connector takes one file and one registry line.
 **Refresh failures (finding 20).** `invalid_grant` → account `error`, `connector.error` event, Telegram/email notice, and a "Reconnect" call-to-action in the dashboard. In calls, the tool says "Your Google connection needs reconnecting in the dashboard."
 
 ### 7.2 In-call exposure
-- `kind="connector"` tools are compiled per workspace.
+- `kind="connector"` tools are compiled per workspace. The worker installs a dispatcher with `ToolRegistry.set_connector_dispatcher()`; without one the tool fails and never falls back to a builtin.
 - The worker calls `POST /internal/v1/tools/execute` with `X-Call-Token` (finding 23).
 - The executor requires `call.status ∈ {dialing, in_progress}`, a token-hash match, and enters `with_scope(call.workspace_id)`. It loads only that workspace's accounts.
 
@@ -753,7 +764,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 
 **P1 — Phone verification (finding 1)**
 - `POST /personal/phones` then `POST /personal/phones/{id}/verify`.
-- This creates a **verification call, not a brief**, via `verification/service.py`: one attempt row in a dedicated table path through the same dialer journal, with purpose `verification`.
+- This creates a **verification call, not a brief**, via `verification/service.py`: one `brief_attempts` row with `kind='verification'` and no `brief_id`, through the same dialer journal, with purpose `verification`.
 - Gate rules: DNC, hours (recipient tz), **2 per target per day across all workspaces**, 3 per workspace per day, platform pool.
 - The call is **scripted**: plan mode `scripted_tts`, no LLM, no STT, no tools, `NullReporter` (no monitor events), `calls.redacted=true`, transcript stored as `[verification call]`.
 - Script: "This is Voxa. Someone asked to link this number to a Voxa account. If that was not you, hang up. Your code is 4 8 1 2 9 0. Again: …"
@@ -976,11 +987,11 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 
 ### 16.1 Services
 - **postgres** (pgvector; `voxa_owner` / `voxa_app` roles).
-- **migrate** (runs as `voxa_owner`).
+- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`).
 - **control-plane:** 1 uvicorn worker, `cpus: 1.0`, `cpu_shares: 1024`.
 - **scheduler:** `cpus: 0.75`, `cpu_shares: 512`.
 - **embedder:** `cpus: 1.0`, `cpu_shares: 256`.
-- **worker:** `cpu_shares: 2048` (highest), no DB access, volume `worker-spool`.
+- **worker:** own healthcheck on `:8081`, `cpu_shares: 2048` (highest), no DB access, volume `worker-spool`.
 - **dashboard:** `cpu_shares: 512`.
 - **caddy.**
 - **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only via `SIGNUP_OPEN=false`, a Clerk allowlist.
@@ -1007,18 +1018,23 @@ New or changed variables are in bold.
 
 ### 16.3 Migration runbook (finding 18)
 1. `pg_dump -Fc` the database and `pg_dump -s` the schema. Back up `MASTER_KEY`.
-2. **Stamp-verify.** On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
+2. Switch to the pgvector image. Build the new application image but do not start it.
+3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it automatically. On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
    - Only differences that 0006 knows how to reconcile are allowed.
-   - If `alembic_version` is missing in prod, `alembic stamp d8b1c05e7742` only after the diff passes.
+   - If `alembic_version` is missing in prod, run `docker compose run --rm migrate alembic stamp d8b1c05e7742`, only after the diff passes.
    - If the prod version ≠ d8b1c05e7742, stop.
-3. Switch to the pgvector image, create the `voxa_owner` and `voxa_app` roles, then `docker compose run --rm migrate`.
-4. Start the services.
-5. **Admin claim.** The admin signs in once (this auto-provisions an empty `user:<admin>` workspace). Then run `scripts/claim_default_workspace.py <clerk_user_id>`, which in one transaction:
+4. **Role split.** As the database superuser, before migrating (migrations 0010+ grant to `voxa_app` only if it exists):
+   - Run `scripts/db/bootstrap_roles.sql` (command in its header). It creates both roles, makes `voxa_owner` own the database, the `public` schema and every table including `alembic_version`, and creates the `vector` extension, which `voxa_owner` may not create.
+   - Set the passwords interactively with `\password voxa_owner` and `\password voxa_app`. The script contains none.
+   - Set `MIGRATE_DATABASE_URL` (`voxa_owner`) and `DATABASE_URL` (`voxa_app`) in `.env`.
+5. **Migrate.** Set `SHARED_DID` in `.env` first: 0007 moves that number to `platform`, and aborts if it matches no stored number. Then `docker compose run --rm migrate` and `docker compose run --rm migrate alembic check`.
+6. Start the services.
+7. **Admin claim.** The admin signs in once (this auto-provisions an empty `user:<admin>` workspace). Then run `scripts/claim_default_workspace.py <clerk_user_id>`, which in one transaction:
    - asserts the auto-provisioned workspace has no tenant rows;
    - deletes it;
    - sets `default.clerk_org_id='user:<admin>'`, `owner_user_id`, `trust_level='approved'`;
    - sets `users.is_platform_admin=true`.
-6. Smoke test:
+8. Smoke test:
    - anonymous 401;
    - a second Google account sees only its own seeded workspace;
    - isolation spot-check;
@@ -1026,7 +1042,7 @@ New or changed variables are in bold.
    - sim call;
    - verification call;
    - one real call to the admin's verified phone.
-7. Rollback: restore the dump and the previous images.
+9. Rollback: restore the dump and the previous images.
 
 ### 16.4 HUMAN_TODO
 1. Domain and DNS; firewall open only for 80/443.

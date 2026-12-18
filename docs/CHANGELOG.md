@@ -7,12 +7,23 @@ Newest first.
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`
   dropped). The default `DATABASE_URL` is now
-  `postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa` and docker compose runs
-  Postgres by default.
+  `postgresql+asyncpg://voiceos:voiceos@127.0.0.1:5432/voiceos`, the docker
+  compose `postgres` service, which now always runs and is published on
+  loopback only. **Existing SQLite data is not copied**: `data/voiceos.db` is
+  left untouched and unread, and a `DATABASE_URL` pointing at it fails at
+  startup.
 - db: Alembic is authoritative. `create_all` and the ad-hoc column patching
   are gone. Outside production, startup runs `alembic upgrade head`. In
   production the app refuses to boot unless `alembic_version` is at head
-  (`control_plane/db/migrate.py`).
+  (`control_plane/db/migrate.py`); run `docker compose run --rm migrate` first.
+  A database created before Alembic (tables, no `alembic_version`) is refused
+  with a pointer to the stamp-verify procedure, never stamped automatically.
+- db: `scripts/db/bootstrap_roles.sql` creates the `voxa_owner` / `voxa_app`
+  role split (ARCHITECTURE §16.3).
+- docker: the image now contains the migrations. CI builds it and boots it
+  against Postgres (`scripts/smoke_image.sh`). The worker has its own
+  healthcheck on port 8081.
+- scripts: `check_call` reads `DATABASE_URL` instead of the SQLite file.
 - db: `models.py` is now the `control_plane/db/models/` package (same names
   re-exported). `workspace_id` has no Python or server default; every insert
   sets it explicitly.
