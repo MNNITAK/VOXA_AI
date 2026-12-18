@@ -19,6 +19,8 @@ from sqlalchemy.pool import NullPool
 from control_plane.db import migrate
 from tests.conftest import TEST_DATABASE_URL
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
 
 def test_migration_chain_has_a_single_head() -> None:
     assert migrate.head_revision()
@@ -211,9 +213,40 @@ def _assert_at_head(url: str) -> None:
     asyncio.run(gate())
 
 
-def test_unstamped_database_is_refused_then_stamp_verify_works(scratch_url) -> None:
-    migrate.upgrade(scratch_url, migrate.LEGACY_REVISION)
-    _run(scratch_url, "DROP TABLE alembic_version")
+def _build_unstamped(url: str, source: str) -> None:
+    """A pre-W0-1 database: tables and rows, but no ``alembic_version``."""
+    if source == "create_all":
+        _run(url, *_create_all_statements())
+    else:
+        migrate.upgrade(url, migrate.LEGACY_REVISION)
+        _run(url, "DROP TABLE alembic_version")
+
+
+def _create_all_statements() -> list[str]:
+    lines = (FIXTURES / "legacy_create_all.sql").read_text().splitlines()
+    sql = "\n".join(line for line in lines if not line.startswith("--"))
+    return [statement.strip() for statement in sql.split(";") if statement.strip()]
+
+
+def test_create_all_fixture_differs_from_the_alembic_route(scratch_url) -> None:
+    """The fixture really is the drifted schema 0006 reconciles, not a copy of the chain."""
+    _build_unstamped(scratch_url, "create_all")
+    version, nullable, index = _run(
+        scratch_url,
+        "SELECT to_regclass('alembic_version')",
+        "SELECT is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'vad_sessions' AND column_name = 'frame_count'",
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_vad_sessions_call_id'",
+    )
+    assert version == [(None,)]
+    assert nullable == [("NO",)]
+    assert index[0][0].startswith("CREATE UNIQUE INDEX")
+
+
+@pytest.mark.parametrize("source", ["alembic", "create_all"])
+def test_unstamped_database_is_refused_then_stamp_verify_works(scratch_url, source) -> None:
+    _build_unstamped(scratch_url, source)
+    _run(scratch_url, *_LEGACY_ROWS)
 
     with pytest.raises(migrate.UnstampedDatabase, match="16.3"):
         migrate.upgrade_head(scratch_url)
@@ -283,8 +316,8 @@ BOOTSTRAP = Path(__file__).resolve().parents[1] / "scripts" / "db" / "bootstrap_
     not ROLES_URL,
     reason="creates cluster-wide roles: set TEST_ROLES_DATABASE_URL to a disposable server",
 )
-@pytest.mark.parametrize("legacy", [False, True], ids=["empty", "stamped-legacy"])
-def test_role_split_migrates_as_owner_and_limits_the_app(legacy) -> None:
+@pytest.mark.parametrize("source", ["empty", "stamped-alembic", "create_all"])
+def test_role_split_migrates_as_owner_and_limits_the_app(source) -> None:
     import secrets
 
     import asyncpg
@@ -310,8 +343,16 @@ def test_role_split_migrates_as_owner_and_limits_the_app(legacy) -> None:
     owner_url = owner.render_as_string(hide_password=False)
     asyncio.run(run(admin, f'CREATE DATABASE "{name}"'))
     try:
-        if legacy:  # tables and alembic_version belong to the superuser, as in production
-            migrate.upgrade(db.render_as_string(hide_password=False), migrate.LEGACY_REVISION)
+        # Tables and alembic_version belong to the superuser, as in production.
+        db_url = db.render_as_string(hide_password=False)
+        if source == "stamped-alembic":
+            migrate.upgrade(db_url, migrate.LEGACY_REVISION)
+        elif source == "create_all":  # the live database: §16.3 steps 3 to 5, in order
+            _build_unstamped(db_url, "create_all")
+            _run(db_url, *_LEGACY_ROWS)
+            with pytest.raises(migrate.UnstampedDatabase):
+                migrate.upgrade_head(db_url)
+            migrate.stamp(db_url, migrate.LEGACY_REVISION)
         sql = BOOTSTRAP.read_text()
         asyncio.run(run(db, sql))
         asyncio.run(run(db, sql))  # idempotent
@@ -326,6 +367,14 @@ def test_role_split_migrates_as_owner_and_limits_the_app(legacy) -> None:
         migrate.upgrade_head(owner_url)
         migrate.check(owner_url)
         _assert_at_head(app.render_as_string(hide_password=False))
+        if source == "create_all":  # the backfills ran as voxa_owner, and voxa_app can read them
+            rows = _run(
+                app.render_as_string(hide_password=False),
+                "SELECT count(*) FROM call_briefs",
+                "SELECT phone FROM dnc_entries",
+                "SELECT count(*) FROM usage_ledger",
+            )
+            assert rows == [[(5,)], [("+919800000002",)], [(3,)]]
 
         async def app_limits() -> None:
             conn = await asyncpg.connect(dsn(app))
