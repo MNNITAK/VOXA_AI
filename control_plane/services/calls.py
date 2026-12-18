@@ -14,6 +14,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.compliance.gate import DialRequest, can_dial
+from control_plane.compliance.permit import PermitInvalid, verify_permit
 from control_plane.db.models import Agent, Call, Campaign, CampaignContact, Contact
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
@@ -117,8 +119,57 @@ async def launch(
         logger.info("call %s scheduled for %s", call_id, scheduled_at.isoformat())
         return call
 
-    await _dispatch(session, call, config)
+    if await _legacy_gate(session, call, contact):
+        await _dispatch(session, call, config)
     return call
+
+
+async def _legacy_gate(session: AsyncSession, call: Call, contact: Contact) -> bool:
+    """TEMPORARY(W0-3): the legacy dial path asks the compliance gate first.
+
+    Every PSTN dial must pass ``can_dial`` (A7). Until the journalled brief
+    dialer replaces ``launch()``, this adapter builds a :class:`DialRequest`
+    for the legacy call, records the decision (W0-1's stub gate allows and
+    audits), and checks the permit it returns before the legacy dispatch.
+    The permit is not journal-consumed here: there is no attempt row yet.
+    """
+    now = datetime.now(timezone.utc)
+    decision = await can_dial(
+        session,
+        DialRequest(
+            call_id=call.id,
+            attempt_id=None,
+            phone=call.phone_number or "",
+            caller_id_number_id=None,
+            requested_purpose=None,
+            self_demo=False,
+            workspace_id=call.workspace_id,
+            user_id=None,
+            agent_id=call.agent_id,
+            brief_id=None,
+            contact_id=contact.id,
+            actor="api:legacy_launch",
+            is_admin_actor=False,
+            recipient_tz=contact.timezone,
+            disclose_ai=True,
+            window=None,
+            now=now,
+        ),
+    )
+    if decision.allowed and decision.permit is not None:
+        try:
+            verify_permit(decision.permit, call_id=call.id, phone=call.phone_number or "")
+            return True
+        except PermitInvalid as exc:
+            reason = f"invalid dial permit: {exc}"
+    else:
+        reason = ", ".join(decision.reasons) or decision.verdict
+
+    call.status = CallStatus.FAILED
+    call.error = f"blocked by the compliance gate: {reason}"
+    call.ended_at = now
+    logger.warning("call %s: %s", call.id, call.error)
+    return False
 
 
 async def _require_ready(session: AsyncSession, agent: Agent) -> None:
