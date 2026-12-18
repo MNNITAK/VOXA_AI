@@ -51,9 +51,19 @@ def upgrade_head(url: str | None = None) -> None:
 
     Call it from async code via ``asyncio.to_thread``.
     """
+    upgrade(url, "head")
+
+
+def upgrade(url: str | None, revision: str) -> None:
     from alembic import command
 
-    command.upgrade(alembic_config(url), "head")
+    command.upgrade(alembic_config(url), revision)
+
+
+def downgrade(url: str | None, revision: str) -> None:
+    from alembic import command
+
+    command.downgrade(alembic_config(url), revision)
 
 
 def check(url: str | None = None) -> None:

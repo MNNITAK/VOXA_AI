@@ -61,3 +61,116 @@ async def test_production_init_db_runs_the_gate(monkeypatch) -> None:
 
     with pytest.raises(migrate.SchemaNotAtHead):
         await db_session.init_db()
+
+
+# --------------------------------------------------------------------------- #
+#  Scratch database: backfills and the downgrade round trip
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def scratch_url():
+    """A second private database, migrated by the test itself."""
+    import secrets
+
+    from sqlalchemy.engine import make_url
+
+    from tests import conftest
+
+    name = f"{conftest.TEST_DB_NAME}_s{secrets.token_hex(2)}"
+    asyncio.run(conftest._admin(f'CREATE DATABASE "{name}"'))
+    try:
+        yield make_url(TEST_DATABASE_URL).set(database=name).render_as_string(hide_password=False)
+    finally:
+        asyncio.run(conftest._admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
+def _run(url: str, *statements: str):
+    async def go():
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                results = []
+                for sql in statements:
+                    result = await conn.exec_driver_sql(sql)
+                    results.append(result.fetchall() if result.returns_rows else None)
+                return results
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
+
+
+_LEGACY_ROWS = (
+    "INSERT INTO agents (id, name, description, config, is_active, version, created_at, "
+    "updated_at, workspace_id) VALUES ('a1', 'A', '', '{}', true, 1, now(), now(), 'default')",
+    "INSERT INTO campaigns (id, name, agent_id, status, concurrency, max_attempts, "
+    "retry_delay_minutes, overrides, total_contacts, completed_contacts, created_at, "
+    "updated_at, workspace_id) VALUES ('c1', 'C', 'a1', 'draft', 1, 2, 1, '{}', 1, 0, now(), "
+    "now(), 'default')",
+    "INSERT INTO campaign_contacts (id, campaign_id, phone_number, name, variables, status, "
+    "attempts, created_at, updated_at) VALUES ('cc1', 'c1', '+919800000001', 'Asha', "
+    "'{\"plan\": \"gold\"}', 'queued', 0, now(), now())",
+    "INSERT INTO contacts (id, phone_number, tags, fields, stage, source, notes, do_not_call, "
+    "first_seen_at, call_count, next_action, created_at, updated_at, workspace_id) VALUES "
+    "('k1', '+919800000002', '[]', '{}', 'new', '', '', true, now(), 0, '', now(), now(), "
+    "'default')",
+    "INSERT INTO calls (id, agent_id, direction, status, phone_number, scheduled_at, "
+    "duration_s, transcript, events, outcome, sentiment, extracted, metrics, cost_total, "
+    "cost_breakdown, avg_latency_ms, turns, interruptions, providers_used, variables, "
+    "call_metadata, attempt, created_at, updated_at, workspace_id) VALUES ('s1', 'a1', "
+    "'outbound', 'scheduled', '+919800000003', now() + interval '1 day', 0, '[]', '[]', "
+    "'unknown', 'neutral', '{}', '{}', 0, '{}', 0, 0, 0, '{}', '{\"age\": 42}', '{}', 1, "
+    "now(), now(), 'default')",
+    "INSERT INTO calls (id, agent_id, direction, status, phone_number, duration_s, transcript, "
+    "events, outcome, sentiment, extracted, metrics, cost_total, cost_breakdown, "
+    "avg_latency_ms, turns, interruptions, providers_used, variables, call_metadata, attempt, "
+    "created_at, updated_at, workspace_id) VALUES ('d1', 'a1', 'outbound', 'completed', "
+    "'+919800000004', 61.5, '[]', '[]', 'unknown', 'neutral', '{}', '{}', 0.12, '{}', 0, 0, 0, "
+    "'{}', '{}', '{}', 1, now(), now(), 'default')",
+)
+
+
+def test_backfills_turn_legacy_rows_into_drafts_dnc_and_ledger(scratch_url) -> None:
+    """0007-0010 backfills, on rows written in the pre-0007 shape (finding 18)."""
+    from core.briefs.contract import BriefCreate
+
+    migrate.upgrade(scratch_url, "0006")
+    _run(scratch_url, *_LEGACY_ROWS)
+    migrate.upgrade(scratch_url, "head")
+
+    briefs, dnc, ledger, children, workspaces = _run(
+        scratch_url,
+        "SELECT idempotency_key, status, kind, campaign_id, spec FROM call_briefs "
+        "ORDER BY idempotency_key",
+        "SELECT workspace_id, phone, source FROM dnc_entries",
+        "SELECT source_id, category, amount FROM usage_ledger ORDER BY category",
+        "SELECT (SELECT workspace_id FROM campaign_contacts), (SELECT count(*) FROM calls)",
+        "SELECT id, trust_level FROM workspaces ORDER BY id",
+    )
+
+    assert [(b[0], b[1], b[2], b[3]) for b in briefs] == [
+        ("migrate:call:s1", "draft", "scheduled_intent", None),
+        ("migrate:campaign_contact:cc1", "draft", "campaign", "c1"),
+    ]
+    # Every migrated spec is a valid brief, with variables carried as string facts.
+    specs = [BriefCreate.model_validate(b[4]) for b in briefs]
+    assert specs[0].context.facts == {"age": "42"}
+    assert specs[1].target.name == "Asha"
+
+    assert dnc == [("default", "+919800000002", "manual")]
+    # Only the placed call is metered; the scheduled one never dialled.
+    assert [(r[0], r[1], float(r[2])) for r in ledger] == [
+        ("d1", "calls", 1.0),
+        ("d1", "seconds", 61.5),
+        ("d1", "usd", 0.12),
+    ]
+    assert children == [("default", 2)]
+    assert workspaces == [("default", "approved"), ("platform", "approved")]
+
+
+def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
+    migrate.upgrade(scratch_url, "head")
+    migrate.downgrade(scratch_url, "0006")
+    migrate.upgrade(scratch_url, "head")
+    migrate.check(scratch_url)
