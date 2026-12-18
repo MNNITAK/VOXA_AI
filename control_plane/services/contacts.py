@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import Call, Contact
+from control_plane.db.models import Call, Contact, Workspace
 from control_plane.services.telephony import TelephonyError, normalise_number
 from core.config.enums import ContactStage
 
@@ -38,6 +38,28 @@ _IDENTITY_KEYS = ("name", "email", "company")
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def prompt_variables(contact: Contact) -> dict[str, Any]:
+    """What the CRM knows about this person, as (uncoerced) prompt variables."""
+    known: dict[str, Any] = {
+        key: value for key in _IDENTITY_KEYS if (value := getattr(contact, key))
+    }
+    if isinstance(contact.fields, dict):
+        known.update({k: v for k, v in contact.fields.items() if v not in (None, "")})
+    return known
+
+
+async def call_timezone(
+    session: AsyncSession, workspace_id: str, contact: Contact | None = None
+) -> dict[str, str]:
+    """``{"timezone": ...}`` for a call's metadata: the recipient's zone, else the
+    workspace's; empty when neither is known (the worker then uses its default)."""
+    zone = contact.timezone if contact else None
+    if not zone:
+        workspace = await session.get(Workspace, workspace_id)
+        zone = workspace.timezone if workspace else None
+    return {"timezone": zone} if zone else {}
 
 
 async def resolve(

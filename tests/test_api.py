@@ -532,6 +532,78 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
     assert dispatched["agent_config"]["variables"] == variables
 
 
+async def test_launch_variable_precedence_is_agent_contact_call_override(client, monkeypatch):
+    """``overrides.variables`` used to be overwritten by the merged variables."""
+    from control_plane.services.telephony import DispatchResult, telephony
+
+    dispatched: dict = {}
+
+    async def capture(**kwargs):
+        dispatched.update(kwargs)
+        return DispatchResult(room_name="prec-room", call_id=kwargs["call_id"])
+
+    monkeypatch.setattr(telephony, "place_call", capture)
+
+    agent_id = await _dental_agent(client)
+    agent = (await client.get(f"{API}/agents/{agent_id}")).json()
+    config = {**agent["config"], "variables": {"a": "agent", "b": "agent", "c": "agent", "d": "agent"}}
+    updated = await client.patch(f"{API}/agents/{agent_id}", json={"config": config})
+    assert updated.status_code == 200, updated.text
+    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
+
+    from control_plane.db.models import Agent
+    from control_plane.db.session import session_scope
+    from control_plane.services import contacts
+
+    async with session_scope() as session:
+        workspace_id = (await session.get(Agent, agent_id)).workspace_id
+        contact = await contacts.resolve(session, "+14155557171", workspace_id=workspace_id)
+        contact.fields = {"b": 2, "c": 2, "d": 2}
+
+    response = await client.post(
+        f"{API}/calls",
+        json={
+            "agent_id": agent_id,
+            "phone_number": "+14155557171",
+            "variables": {"c": 3, "d": 3, "a": None},
+            "overrides": {"variables": {"d": 4}, "temperature": 0.1},
+        },
+    )
+    assert response.status_code == 201, response.text
+    expected = {"a": "agent", "b": "2", "c": "3", "d": "4"}
+    sent = dispatched["agent_config"]
+    assert {k: sent["variables"][k] for k in expected} == expected
+    assert dispatched["variables"] == sent["variables"]
+    assert sent["temperature"] == 0.1
+
+
+async def test_inbound_variables_are_coerced_and_carry_the_contact_timezone(client):
+    agent_id = await _dental_agent(client)
+    await client.post(f"{API}/numbers", json={"e164": "+14155550987", "agent_id": agent_id})
+    ring = {"dialled": "+14155550987", "caller": "+14155557272", "room_name": "coerce-1"}
+    await client.post(f"{API}/numbers/inbound/resolve", json=ring)
+    contact_id = (
+        await client.get(f"{API}/contacts", params={"search": "+14155557272"})
+    ).json()["items"][0]["id"]
+    await client.patch(f"{API}/contacts/{contact_id}", json={"fields": {"age": 42, "vip": True}})
+
+    from control_plane.db.models import Contact
+    from control_plane.db.session import session_scope
+
+    async with session_scope() as session:
+        (await session.get(Contact, contact_id)).timezone = "Asia/Dubai"
+
+    body = (
+        await client.post(
+            f"{API}/numbers/inbound/resolve", json={**ring, "room_name": "coerce-2"}
+        )
+    ).json()
+    assert body["variables"]["age"] == "42"
+    assert body["variables"]["vip"] == "true"
+    assert body["agent_config"]["variables"] == body["variables"]
+    assert body["metadata"]["timezone"] == "Asia/Dubai"
+
+
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
     await client.post(f"{API}/numbers", json={"e164": "+14155550555", "agent_id": agent_id})

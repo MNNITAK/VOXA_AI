@@ -8,6 +8,7 @@ engine consumes them - one definition, no drift.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -24,6 +25,8 @@ from core.config.enums import (
     TranslationMode,
     TTSProviderId,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _Base(BaseModel):
@@ -52,6 +55,25 @@ def coerce_variables(values: Any) -> Any:
         else:
             out[str(key)] = str(value)
     return out
+
+
+def merge_variables(*sources: Any) -> dict[str, str]:
+    """Merge prompt-variable sources, later ones winning.
+
+    Each source is coerced on its own *before* merging: a ``None`` in a later
+    source does not erase an earlier value, and a source that is not a mapping
+    (a malformed contact record) is skipped instead of failing the call.
+    """
+    merged: dict[str, str] = {}
+    for source in sources:
+        if not source:
+            continue
+        coerced = coerce_variables(source)
+        if not isinstance(coerced, dict):
+            logger.warning("ignoring prompt variables of type %s", type(source).__name__)
+            continue
+        merged.update(coerced)
+    return merged
 
 
 # --------------------------------------------------------------------------- #
