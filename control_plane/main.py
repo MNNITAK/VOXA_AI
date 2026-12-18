@@ -15,7 +15,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from control_plane.api.registry import API_PREFIX, mount_routers
+from control_plane.api.registry import mount_routers
+from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
 from control_plane.services.telephony import telephony
 from core.config.settings import get_settings
@@ -24,10 +25,27 @@ from core.utils.logging import configure_logging
 logger = logging.getLogger(__name__)
 
 
+class InsecureConfiguration(RuntimeError):
+    """The environment is not local and its access settings are incomplete."""
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(level=settings.log_level, json_output=settings.log_json)
+
+    # Before anything else: a deployed API without working auth must not serve
+    # a single request.
+    if problems := settings.access_problems():
+        raise InsecureConfiguration(
+            "refusing to start in environment "
+            f"{settings.environment!r}:\n  - " + "\n  - ".join(problems)
+        )
+    if settings.open_access:
+        logger.warning(
+            "AUTH_PROVIDER=none: every request is served as the operator. "
+            "Local development only - do not expose this port."
+        )
 
     await init_db()
 
@@ -53,9 +71,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
     await telephony.aclose()
+    if provider := get_auth_provider():
+        await provider.close()
     await dispose_db()
     logger.info("control plane shut down")
 
+
+_settings = get_settings()
 
 app = FastAPI(
     title="Voice OS — Control Plane",
@@ -65,9 +87,11 @@ app = FastAPI(
     ),
     version="1.0.0",
     lifespan=lifespan,
+    # The schema lists every route, /internal included. Local development only.
+    docs_url="/docs" if _settings.is_local else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _settings.is_local else None,
 )
-
-_settings = get_settings()
 
 app.add_middleware(
     CORSMiddleware,
@@ -84,16 +108,6 @@ mount_routers(app)
 async def health() -> JSONResponse:
     """Liveness probe. Deliberately does no I/O so it stays fast under load."""
     return JSONResponse({"status": "ok", "service": "voice-os-control-plane"})
-
-
-@app.get("/", tags=["meta"])
-async def root() -> dict[str, str]:
-    return {
-        "service": "Voice OS Control Plane",
-        "version": "1.0.0",
-        "docs": "/docs",
-        "api": API_PREFIX,
-    }
 
 
 def main() -> None:

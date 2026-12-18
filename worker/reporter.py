@@ -50,9 +50,14 @@ VAD_UPLOAD_INTERVAL_S = 15.0
 class MonitorReporter:
     """WebSocket client for the control plane's monitor ingest endpoint."""
 
-    def __init__(self, base_url: str, *, api_key: str | None = None) -> None:
+    def __init__(
+        self, base_url: str, *, service_token: str | None = None, call_token: str = ""
+    ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
+        self._call_token = call_token
+        self._headers = {"X-Call-Token": call_token}
+        if service_token:
+            self._headers["X-Service-Token"] = service_token
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=MAX_BUFFER)
@@ -66,8 +71,7 @@ class MonitorReporter:
     def _ws_url(self) -> str:
         scheme = "wss" if self.base_url.startswith("https") else "ws"
         host = self.base_url.split("://", 1)[-1]
-        url = f"{scheme}://{host}/api/v1/monitor/ingest"
-        return f"{url}?api_key={self.api_key}" if self.api_key else url
+        return f"{scheme}://{host}/internal/v1/monitor/ingest"
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -199,13 +203,12 @@ class MonitorReporter:
         if self._session is None or self._session.closed:
             return
 
-        headers = {"X-API-Key": self.api_key} if self.api_key else {}
         body = {"header": trace.header(), "chunks": [c.to_wire() for c in chunks]}
         try:
             async with self._session.post(
-                f"{self.base_url}/api/v1/calls/{session.call_id}/vad/chunks",
+                f"{self.base_url}/internal/v1/calls/{session.call_id}/vad/chunks",
                 json=body,
-                headers=headers,
+                headers=self._headers,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status >= 400:
@@ -224,7 +227,12 @@ class MonitorReporter:
         record - so unlike events it gets a synchronous HTTP retry if the socket
         is unavailable.
         """
-        message = {"type": "call_ended", "call_id": call_id, "result": result}
+        message = {
+            "type": "call_ended",
+            "call_id": call_id,
+            "call_token": self._call_token,
+            "result": result,
+        }
 
         if self._ws and not self._ws.closed:
             with contextlib.suppress(Exception):
@@ -232,19 +240,18 @@ class MonitorReporter:
                 await self._drain(timeout=3.0)
                 return
 
-        await self._post_fallback(message)
+        await self._post_fallback(call_id, result)
 
-    async def _post_fallback(self, message: dict[str, Any]) -> None:
+    async def _post_fallback(self, call_id: str, result: dict[str, Any]) -> None:
         if self._session is None or self._session.closed:
             logger.error("cannot report call end: no HTTP session")
             return
 
-        headers = {"X-API-Key": self.api_key} if self.api_key else {}
         try:
             async with self._session.post(
-                f"{self.base_url}/api/v1/monitor/ingest/event",
-                json=message,
-                headers=headers,
+                f"{self.base_url}/internal/v1/calls/{call_id}/ended",
+                json=result,
+                headers=self._headers,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status >= 400:
@@ -283,7 +290,9 @@ class MonitorReporter:
     async def _connect(self) -> None:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession()
-        self._ws = await self._session.ws_connect(self._ws_url, heartbeat=20.0)
+        self._ws = await self._session.ws_connect(
+            self._ws_url, headers=self._headers, heartbeat=20.0
+        )
         logger.info("connected to control plane monitor at %s", self.base_url)
 
 

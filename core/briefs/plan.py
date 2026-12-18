@@ -4,7 +4,7 @@ Produced by ``control_plane.briefs.compile.compile_call_plan`` (a pure
 function), stored in ``calls.call_metadata.plan``, consumed by
 ``telephony.place_call(permit, plan, journal)`` and fetched by the worker from
 ``GET /internal/v1/calls/{id}/plan`` while the phone rings (§4.4, A8). LiveKit
-job metadata carries only ``{v, call_id, call_token}``; the plan never travels
+job metadata carries only ``{call_id, call_token}``; the plan never travels
 through LiveKit.
 
 It lives in ``core`` because the worker (which may import only ``core``)
@@ -63,8 +63,11 @@ class CallPlan(BaseModel):
     purpose: Purpose
     principal: Principal = Principal.THIRD_PARTY
     timezone: str
+    #: Who started the call. Added in W0-2 for calls without a brief (web,
+    #: inbound); a plan without it is an outbound dial.
+    direction: Literal["outbound", "inbound", "web"] = "outbound"
 
-    #: E.164 being dialled.
+    #: E.164 being dialled. On inbound, the caller; empty for a web call.
     phone: str
     #: ``phone_numbers.id`` used as caller ID, and its outbound trunk.
     caller_id_number_id: str | None = None

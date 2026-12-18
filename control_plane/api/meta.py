@@ -132,7 +132,7 @@ async def system_health() -> dict[str, Any]:
         "livekit_configured": settings.livekit_configured,
         "sip_configured": bool(settings.sip_trunk_id),
         "master_key_set": bool(settings.master_key),
-        "api_key_set": bool(settings.api_key),
+        "auth_mode": settings.auth_mode,
         "providers_registered": {
             "stt": len(registry.catalogue(Modality.STT)),
             "tts": len(registry.catalogue(Modality.TTS)),

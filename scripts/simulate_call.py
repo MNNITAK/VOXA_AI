@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
+from control_plane.security.calltoken import mint_call_token
 from core.config.schemas import AgentConfig, ProviderChain, ProviderLink
 from core.config.settings import get_settings
 from core.engine.session import VoiceSession
@@ -95,6 +96,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
 
     config = demo_config(name)
     call_id = str(uuid.uuid4())
+    call_token, call_token_hash = mint_call_token()
 
     # Create the call row up front, exactly as the launcher does. Without it
     # the worker's end-of-call report has nothing to write to, and the call
@@ -114,6 +116,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
                     __import__("datetime").timezone.utc
                 ),
                 call_metadata={"simulated": True},
+                call_token_hash=call_token_hash,
             )
         )
 
@@ -122,7 +125,9 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
     fakes.FakeTTS.chunk_delay_s = 0.03  # stretch playback so it looks live
 
     reporter = MonitorReporter(
-        f"http://127.0.0.1:{settings.api_port}", api_key=settings.api_key
+        f"http://127.0.0.1:{settings.api_port}",
+        service_token=settings.service_token,
+        call_token=call_token,
     )
     await reporter.start()
 

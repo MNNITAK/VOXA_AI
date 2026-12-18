@@ -460,7 +460,7 @@ export interface SystemHealth {
   livekit_configured: boolean;
   sip_configured: boolean;
   master_key_set: boolean;
-  api_key_set: boolean;
+  auth_mode: "none" | "stub" | "clerk";
   providers_registered: Record<string, number>;
 }
 

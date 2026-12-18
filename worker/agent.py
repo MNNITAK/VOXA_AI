@@ -1,8 +1,11 @@
 """Voice agent worker.
 
 Registers with LiveKit as a dispatchable agent. On each job it builds a
-:class:`VoiceSession` from the dispatched configuration, bridges the room's
-audio to it, runs the call, then reports the result to the control plane.
+:class:`VoiceSession` from the plan it fetches from the control plane, bridges
+the room's audio to it, runs the call, then reports the result.
+
+LiveKit carries only ``{call_id, call_token}`` (ARCHITECTURE A8); the plan and
+the provider keys come from ``/internal/v1`` (``worker/bridge.py``).
 
 Run with::
 
@@ -25,6 +28,7 @@ from typing import Any
 
 from livekit import agents, api, rtc
 
+from core.briefs.plan import CallPlan
 from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig, coerce_variables
@@ -37,7 +41,8 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker.reporter import MonitorReporter, NullReporter
+from worker.bridge import ControlPlaneClient, ControlPlaneError
+from worker.reporter import MonitorReporter
 from worker.transport import LiveKitTransport
 
 logger = logging.getLogger("worker")
@@ -47,25 +52,37 @@ logger = logging.getLogger("worker")
 SHUTDOWN_GRACE_S = 2.0
 
 
-def _parse_job(ctx: agents.JobContext) -> dict[str, Any]:
-    """Read the dispatch payload.
+class CannotRun(Exception):
+    """This job must not become a call. The message says why."""
 
-    Job metadata is the primary channel; room metadata is a fallback so a call
-    created directly against LiveKit (bypassing our control plane) still works.
+
+def _parse_job(metadata: str | None) -> tuple[str, str] | None:
+    """``(call_id, call_token)`` from the dispatch, or ``None`` for an inbound call.
+
+    A dispatch rule creates inbound jobs, with no metadata. Anything else that
+    is not exactly ours is refused rather than treated as inbound: it would
+    come from a control plane of another version, or not from us at all.
     """
-    payload: dict[str, Any] = {}
+    if not metadata:
+        return None
+    try:
+        payload = json.loads(metadata)
+        return payload["call_id"], payload["call_token"]
+    except (ValueError, KeyError, TypeError):
+        raise CannotRun(
+            "job metadata is not {call_id, call_token}; is the control plane the same version?"
+        ) from None
 
-    for source in (ctx.job.metadata, ctx.room.metadata):
-        if not source:
-            continue
-        try:
-            data = json.loads(source)
-            if isinstance(data, dict):
-                payload.update(data)
-        except json.JSONDecodeError:
-            logger.warning("ignoring non-JSON metadata: %.120s", source)
 
-    return payload
+#: Plan fields this worker does not act on yet. Each changes what may be said on
+#: the call, so a plan that sets one is refused instead of running without it.
+_UNSUPPORTED = ("mode", "guards", "extra_context", "first_message", "tools", "transfer_targets")
+
+
+def _check_supported(plan: CallPlan) -> None:
+    for name in _UNSUPPORTED:
+        if getattr(plan, name) != CallPlan.model_fields[name].get_default():
+            raise CannotRun(f"the plan sets {name!r}, which this worker does not support")
 
 
 #: How long to wait for the SIP participant on an inbound job. LiveKit creates
@@ -91,60 +108,77 @@ async def _await_sip_participant(
     return None
 
 
-async def _resolve_inbound(ctx: agents.JobContext, settings: Any) -> dict[str, Any] | None:
+async def _resolve_inbound(
+    room: rtc.Room, client: ControlPlaneClient
+) -> tuple[CallPlan, str]:
     """Ask the control plane who should answer this inbound call.
 
-    Returns None when the call must not be answered, in which case the caller
-    is dropped. Answering an unroutable number with an arbitrary agent would
-    leak one customer's agent to another customer's caller, so a failure here
-    is deliberately fatal rather than falling back to a default.
+    Any failure is fatal to the call. Answering an unroutable number with an
+    arbitrary agent would leak one customer's agent to another customer's
+    caller, so there is no default to fall back to.
     """
-    import httpx
-
-    participant = await _await_sip_participant(ctx.room)
+    participant = await _await_sip_participant(room)
     if participant is None:
-        logger.error("inbound: no SIP participant joined room %s", ctx.room.name)
-        return None
+        raise CannotRun(f"no SIP participant joined room {room.name}")
 
     attrs = participant.attributes or {}
     dialled = attrs.get("sip.trunkPhoneNumber") or ""
-    caller = attrs.get("sip.phoneNumber") or participant.identity
-
     if not dialled:
-        logger.error("inbound: SIP participant carried no dialled number; attrs=%s", dict(attrs))
-        return None
+        raise CannotRun(f"SIP participant carried no dialled number; attrs={sorted(attrs)}")
 
-    url = _control_plane_url(settings)
-    if not url:
-        logger.error("inbound: no control plane URL - cannot resolve who answers")
-        return None
+    plan, call_token = await client.resolve_inbound(
+        dialled=dialled,
+        caller=attrs.get("sip.phoneNumber") or participant.identity,
+        room_name=room.name,
+        sip_call_id=attrs.get("sip.callID"),
+    )
+    logger.info("inbound: %s answered by agent for call %s", dialled, plan.call_id)
+    return plan, call_token
 
-    headers = {"X-API-Key": settings.api_key} if settings.api_key else {}
+
+async def _prepare(
+    ctx: agents.JobContext, client: ControlPlaneClient
+) -> tuple[CallPlan, str, AgentConfig, dict[str, str]]:
+    """Fetch everything the call needs, or raise without starting it."""
+    job = _parse_job(ctx.job.metadata)
+    if job is None:
+        plan, call_token = await _resolve_inbound(ctx.room, client)
+        call_id = plan.call_id
+    else:
+        call_id, call_token = job
+        plan = None
+
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            response = await client.post(
-                f"{url}/api/v1/numbers/inbound/resolve",
-                json={
-                    "dialled": dialled,
-                    "caller": caller,
-                    "room_name": ctx.room.name,
-                    "sip_call_id": attrs.get("sip.callID"),
-                },
-                headers=headers,
-            )
-    except Exception as exc:  # noqa: BLE001
-        logger.error("inbound: control plane unreachable: %s", exc)
-        return None
+        if plan is None:
+            plan = await client.fetch_plan(call_id, call_token)
+        _check_supported(plan)
+        config = AgentConfig.model_validate(plan.agent_config)
+        if plan.variables:
+            config.variables = coerce_variables({**config.variables, **plan.variables})
+        return plan, call_token, config, await client.fetch_credentials()
+    except Exception as exc:
+        # The call exists and will not run, so its record should say so. Except
+        # on a 409: the call has already ended, and its result must stand.
+        if not (isinstance(exc, ControlPlaneError) and exc.status == 409):
+            with contextlib.suppress(ControlPlaneError):
+                await client.report_ended(
+                    call_id, call_token, {"status": CallStatus.FAILED, "error": str(exc)}
+                )
+        raise
 
-    if response.status_code == 409:
-        logger.warning("inbound: %s refused - %s", dialled, response.text)
-        return None
-    if response.status_code >= 400:
-        logger.error("inbound: resolve failed %s %s", response.status_code, response.text)
-        return None
 
-    logger.info("inbound: %s answered by agent for call %s", dialled, response.json().get("call_id"))
-    return response.json()
+async def _abandon(ctx: agents.JobContext, lkapi: api.LiveKitAPI, reason: str) -> None:
+    """Hang up on a call we cannot run.
+
+    Leaving the job is not enough: the caller would stay in the room, listening
+    to silence.
+    """
+    logger.error("room %s: not running this call: %s", ctx.room.name, reason)
+    with contextlib.suppress(Exception):
+        await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+    with contextlib.suppress(Exception):
+        await lkapi.aclose()
+    ctx.shutdown(reason="call could not be started")
 
 
 async def entrypoint(ctx: agents.JobContext) -> None:
@@ -152,65 +186,44 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     settings = get_settings()
     await ctx.connect(auto_subscribe=agents.AutoSubscribe.AUDIO_ONLY)
 
-    payload = _parse_job(ctx)
-
-    # No config in the dispatch means nobody pushed this job to us, so it is an
-    # inbound call arriving via a SIP dispatch rule. The configuration has to be
-    # pulled instead, keyed on the number the caller dialled.
-    if not payload.get("agent_config"):
-        resolved = await _resolve_inbound(ctx, settings)
-        if resolved is None:
-            ctx.shutdown(reason="inbound call could not be routed")
-            return
-        payload = {**payload, **resolved}
-
-    call_id = payload.get("call_id") or ctx.room.name
-    phone_number = payload.get("phone_number")
-
-    logger.info("call %s: starting in room %s", call_id, ctx.room.name)
-
-    # -- configuration -----------------------------------------------------
-    try:
-        config = AgentConfig.model_validate(payload["agent_config"])
-    except Exception as exc:  # noqa: BLE001
-        logger.error("call %s: invalid agent config: %s", call_id, exc)
-        ctx.shutdown(reason="invalid agent configuration")
-        return
-
-    if variables := payload.get("variables"):
-        config.variables = coerce_variables({**config.variables, **variables})
-
-    # Credentials arrive with the dispatch so the call does not need database
-    # access on its critical path; the environment is a development fallback.
-    resolver = ChainedCredentialResolver(
-        DictCredentialResolver(payload.get("credentials") or {}),
-        EnvCredentialResolver(),
-    )
-
-    # -- monitoring --------------------------------------------------------
-    control_plane_url = payload.get("control_plane_url") or _control_plane_url(settings)
-    reporter: MonitorReporter | NullReporter
-    if control_plane_url:
-        reporter = MonitorReporter(control_plane_url, api_key=settings.api_key)
-        await reporter.start()
-    else:
-        logger.info("no control plane configured - running without live monitoring")
-        reporter = NullReporter()
-
-    # -- session -----------------------------------------------------------
     lkapi = api.LiveKitAPI(
         url=settings.livekit_url,
         api_key=settings.livekit_api_key,
         api_secret=settings.livekit_api_secret,
     )
+    control_plane_url = _control_plane_url(settings)
+    client = ControlPlaneClient(control_plane_url, settings.service_token)
 
+    # -- configuration -----------------------------------------------------
+    try:
+        plan, call_token, config, keys = await _prepare(ctx, client)
+    except Exception as exc:  # noqa: BLE001
+        await _abandon(ctx, lkapi, str(exc))
+        return
+
+    call_id = plan.call_id
+    logger.info("call %s: starting in room %s", call_id, ctx.room.name)
+
+    # The vault wins; the environment is a development fallback.
+    resolver = ChainedCredentialResolver(
+        DictCredentialResolver(keys),
+        EnvCredentialResolver(),
+    )
+
+    # -- monitoring --------------------------------------------------------
+    reporter = MonitorReporter(
+        control_plane_url, service_token=settings.service_token, call_token=call_token
+    )
+    await reporter.start()
+
+    # -- session -----------------------------------------------------------
     session = VoiceSession(
         call_id=call_id,
         config=config,
         credentials=resolver,
-        phone_number=phone_number,
-        metadata=payload.get("metadata") or {},
-        direction=payload.get("direction"),
+        phone_number=plan.phone or None,
+        metadata=plan.metadata,
+        direction=plan.direction,
     )
 
     transport = LiveKitTransport(
@@ -341,7 +354,7 @@ async def _finalise(
     }
 
 
-def _control_plane_url(settings: Any) -> str | None:
+def _control_plane_url(settings: Any) -> str:
     import os
 
     if url := os.getenv("CONTROL_PLANE_URL"):
@@ -358,6 +371,12 @@ def main() -> None:
         raise SystemExit(
             "LiveKit is not configured. Set LIVEKIT_URL, LIVEKIT_API_KEY and "
             "LIVEKIT_API_SECRET in .env before starting the worker."
+        )
+
+    if not settings.service_token:
+        raise SystemExit(
+            "SERVICE_TOKEN is not set. The worker fetches every call's plan and the "
+            "provider keys from the control plane with it; set the same value for both."
         )
 
     # Importing registers every provider adapter.

@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
-os.environ.pop("API_KEY", None)
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -40,6 +39,11 @@ async def _database():
         await init_db()
         _db_ready = True
     yield
+
+
+#: The worker's side of the API (control_plane/api/internal.py).
+RESOLVE = "/internal/v1/numbers/inbound/resolve"
+SERVICE = {"X-Service-Token": os.environ["SERVICE_TOKEN"]}
 
 
 @pytest.fixture
@@ -367,7 +371,8 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
     assert registered.status_code == 201, registered.text
 
     resolved = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={
             "dialled": "+14155550111",
             "caller": "+14155559999",
@@ -376,13 +381,19 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
     )
     assert resolved.status_code == 200, resolved.text
     body = resolved.json()
+    plan = body["plan"]
 
-    assert body["direction"] == "inbound"
-    assert body["agent_config"]["name"] == "Dental Front Desk"
-    assert body["metadata"]["dialled_number"] == "+14155550111"
+    assert plan["direction"] == "inbound"
+    assert plan["agent_config"]["name"] == "Dental Front Desk"
+    assert plan["metadata"]["dialled_number"] == "+14155550111"
+    assert plan["phone"] == "+14155559999"
+    # Provider keys are fetched separately, never sent with the routing answer.
+    assert "credentials" not in body and "credentials" not in plan
+
     # A first-time caller is still a contact - that is what makes the next call
     # a returning one.
-    assert body["contact"]["is_returning"] is False
+    contacts = (await client.get(f"{API}/contacts", params={"search": "+14155559999"})).json()
+    assert contacts["total"] == 1
 
     call = (await client.get(f"{API}/calls/{body['call_id']}")).json()
     assert call["direction"] == "inbound"
@@ -394,14 +405,16 @@ async def test_inbound_to_an_unassigned_number_is_refused(client):
     await client.post(f"{API}/numbers", json={"e164": "+14155550222", "label": "Unassigned"})
 
     refused = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550222", "caller": "+14155559999", "room_name": "r"},
     )
     assert refused.status_code == 409
     assert "no agent assigned" in refused.json()["detail"]
 
     unknown = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550333", "caller": "+14155559999", "room_name": "r"},
     )
     assert unknown.status_code == 409
@@ -417,7 +430,8 @@ async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     for i in range(3):
         body = (
             await client.post(
-                f"{API}/numbers/inbound/resolve",
+                RESOLVE,
+                headers=SERVICE,
                 json={
                     "dialled": "+14155550444",
                     "caller": "+14155557777",
@@ -456,7 +470,8 @@ async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
 
     resolved = (
         await client.post(
-            f"{API}/numbers/inbound/resolve",
+            RESOLVE,
+            headers=SERVICE,
             json={"dialled": "+14155550111", "caller": "+14155558888", "room_name": "dnc"},
         )
     ).json()
@@ -499,7 +514,8 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
     await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
     await client.post(f"{API}/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
     await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550666", "caller": "+14155557070", "room_name": "typed"},
     )
     contact_id = (
@@ -522,21 +538,30 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
 
     assert response.status_code == 201, response.text
     assert response.json()["status"] != "failed", response.json()
-    variables = dispatched["variables"]
+    # LiveKit is told nothing but how to ask for the plan.
+    assert set(dispatched) == {"phone_number", "call_id", "call_token"}
+    plan = (
+        await client.get(
+            f"/internal/v1/calls/{dispatched['call_id']}/plan",
+            headers={**SERVICE, "X-Call-Token": dispatched["call_token"]},
+        )
+    ).json()
+    variables = plan["variables"]
     assert variables["age"] == "42"
     assert variables["is_new_patient"] == "true"
     assert variables["balance"] == "12.5"
     assert variables["visits"] == "3"
     assert "note" not in variables
     assert all(isinstance(v, str) for v in variables.values()), variables
-    assert dispatched["agent_config"]["variables"] == variables
+    assert plan["agent_config"]["variables"] == variables
 
 
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
     await client.post(f"{API}/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
     await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550555", "caller": "+14155556666", "room_name": "merge"},
     )
     contact_id = (
@@ -611,7 +636,8 @@ async def test_dental_template_produces_a_working_receptionist(client):
 
     await client.post(f"{API}/numbers", json={"e164": "+14155550777", "agent_id": agent_id})
     resolved = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={
             "dialled": "+14155550777",
             "caller": "+14155551212",
@@ -623,7 +649,7 @@ async def test_dental_template_produces_a_working_receptionist(client):
 
     # The capture schema reaches the worker, which is what makes post-call
     # analysis fill the CRM rather than emit free-form JSON.
-    names = [f["name"] for f in body["agent_config"]["capture_fields"]]
+    names = [f["name"] for f in body["plan"]["agent_config"]["capture_fields"]]
     assert "patient_name" in names and "reason_for_visit" in names
 
     contact_id = (
@@ -655,15 +681,17 @@ async def test_inbound_matches_however_the_carrier_formats_the_number(client):
 
     for dialled in ("+918071582859", "918071582859", "08071582859", "8071582859"):
         response = await client.post(
-            f"{API}/numbers/inbound/resolve",
+            RESOLVE,
+            headers=SERVICE,
             json={"dialled": dialled, "caller": "+919120991471", "room_name": f"fmt-{dialled}"},
         )
         assert response.status_code == 200, f"{dialled!r} was not matched: {response.text}"
-        assert response.json()["metadata"]["dialled_number"]
+        assert response.json()["plan"]["metadata"]["dialled_number"]
 
     # A genuinely unknown number must still be refused.
     unknown = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+442071234567", "caller": "+919120991471", "room_name": "nope"},
     )
     assert unknown.status_code == 409
