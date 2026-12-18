@@ -130,17 +130,27 @@ async def test_the_improvised_greeting_also_waits_for_the_answer():
         assert await wait_for(lambda: fakes.FakeLLM.calls == 1)
 
 
-async def test_the_engine_hanging_up_on_silence_still_closes_everything():
+@pytest.mark.parametrize("cause", ["silence_timeout", "max_duration"])
+@pytest.mark.parametrize("closing", ["", "Goodbye."])
+async def test_the_engine_hanging_up_by_itself_closes_everything(cause, closing):
     """The monitor loop used to cancel itself halfway through ``aclose()``."""
-    config = build_config(first_message="Hi.")
+    config = build_config(first_message="Hi.", end_call_message=closing)
     config.turn_detection.silence_timeout_ms = 1_000
     config.turn_detection.max_silence_prompts = 0
-    session = VoiceSession("silent-hangup", config, CREDENTIALS)
+    session = VoiceSession("self-hangup", config, CREDENTIALS)
     session._media_ready = True
     pump = start_transport(session)
     await session.start()
+    if cause == "max_duration":
+        session.metrics.started_at -= config.max_call_duration_s
+        session.answered_at -= config.max_call_duration_s
     assert await wait_for(lambda: seen(session, EventType.SESSION_ENDED))
     assert fakes.FakeSTT.last_stream.closed
+    assert session._monitor_task.done() or await wait_for(session._monitor_task.done)
+    assert not session._monitor_task.cancelled()
+    (ended,) = [e for e in session.events.history() if e.type is EventType.CALL_ENDED_BY_AGENT]
+    assert ended.data["reason"] == cause
+    assert (closing in fakes.FakeTTS.spoken) is bool(closing)
     pump.cancel()
 
 
@@ -332,3 +342,100 @@ async def test_stt_cost_follows_the_audio_sent_and_the_provider_serving():
         summary = session.metrics.summary()
         assert summary["cost"]["stt"] > 0
         assert summary["stt_audio_s"] == pytest.approx(12.0)
+
+
+# --------------------------------------------------------------------------- #
+#  Talking over a reply that is already synthesised
+# --------------------------------------------------------------------------- #
+
+LONG_REPLY = "We are open from nine in the morning until six in the evening on every weekday."
+
+
+@contextlib.asynccontextmanager
+async def playing_out(reply: str):
+    """A session whose reply is fully generated but still being heard."""
+    config = build_config(first_message="")
+    config.barge_in.echo_guard_ms = 0
+    fakes.FakeLLM.replies = [reply, "Second reply."]
+    session = VoiceSession("playing-out", config, CREDENTIALS)
+    session._media_ready = True
+    async with running(session):
+        await session.start()
+        assert await wait_for(
+            lambda: session.state is SessionState.LISTENING and session.playback.is_draining
+        )
+        await wait_until_audible(session)
+        yield session
+
+
+async def say_over(session: VoiceSession, text: str) -> None:
+    """The caller says ``text`` in real time, and it is transcribed as they finish."""
+    audio = speech(400)
+    for offset in range(0, len(audio), 640):
+        await session.push_audio(audio[offset : offset + 640])
+        await asyncio.sleep(0.02)
+    fakes.FakeSTT.last_stream.inject(text)
+    await asyncio.sleep(0)
+
+
+async def test_barge_in_works_while_a_finished_reply_is_still_playing():
+    async with playing_out(LONG_REPLY) as session:
+        await say_over(session, "Stop, just tell me the price please")
+        assert await live_quiet(session, lambda: seen(session, EventType.USER_INTERRUPTED_AGENT), timeout=0.5)
+        assert not session.playback.is_draining
+
+        # The reply was already in the history: it is corrected, not added twice.
+        (agent,) = session.context.transcript
+        assert agent.interrupted and 0 < len(agent.text) < len(LONG_REPLY)
+        assert [m.role for m in session.context.messages_for_llm()] == ["system", "assistant"]
+        assert session.metrics.summary()["interruptions"] == 1
+
+        assert await live_quiet(session, lambda: "Second reply." in fakes.FakeTTS.spoken)
+
+
+@pytest.mark.parametrize("word", ["haan", "Mm.", "ठीक है।"])
+async def test_a_backchannel_does_not_cut_the_agent_off(word):
+    async with playing_out(LONG_REPLY) as session:
+        await say_over(session, word)
+        assert await live_quiet(session, lambda: not session.playback.is_draining)
+        assert session.playback.played_ms >= len(LONG_REPLY) * 60 - 20
+        assert fakes.FakeLLM.calls == 1
+        (agent,) = session.context.transcript
+        assert (agent.text.strip(), agent.interrupted) == (LONG_REPLY, False)
+
+        # The same word once the agent has finished is an answer.
+        await say_over(session, word)
+        assert await live_quiet(session, lambda: fakes.FakeLLM.calls == 2)
+        assert session.context.transcript[1].text == word
+
+
+async def test_a_backchannel_followed_by_words_is_an_interruption():
+    async with playing_out(LONG_REPLY) as session:
+        await say_over(session, "haan")
+        await say_over(session, "but what about Sunday?")
+        assert await live_quiet(session, lambda: seen(session, EventType.USER_INTERRUPTED_AGENT), timeout=0.5)
+
+
+# --------------------------------------------------------------------------- #
+#  endpoint_ms
+# --------------------------------------------------------------------------- #
+
+
+async def test_endpoint_ms_is_measured_from_this_turns_last_speech():
+    """It used to start at the end of the VAD hangover, which a fast commit beats,
+    so such a turn reported 0 or the time since the turn before it."""
+    config = build_config(first_message="", wait_for_greeting=True)
+    session = VoiceSession("endpoint", config, CREDENTIALS)
+    await session.start()
+    async with running(session):
+        for count in (1, 2):
+            await say_over(session, "What time do you open?")
+            stopped = time.monotonic()
+            assert await live_quiet(session, lambda: len(session.metrics.turns) == count)
+            waited = (time.monotonic() - stopped) * 1000
+            endpoint = session.metrics.turns[-1].endpoint_ms
+            # The sample's last syllable ends a little before the audio does.
+            assert waited - 60 <= endpoint <= waited + 300
+            assert await live_quiet(session, lambda: not session.playback.is_draining
+                                    and session.state is SessionState.LISTENING)
+            await live_quiet(session, lambda: False, timeout=1.0)

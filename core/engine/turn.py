@@ -91,6 +91,9 @@ class TurnDecision:
     #: Detected locale, when STT reported one.
     language: str | None = None
     duration_ms: float = 0.0
+    #: The caller's last voiced frame → this commit, VAD hangover included.
+    #: 0 when the VAD never heard the turn (a caller below its threshold).
+    endpoint_ms: float = 0.0
 
 
 @dataclass
@@ -138,6 +141,9 @@ class TurnDetector:
     #: the run. The caller has stopped; our own timer has not caught up.
     #: Distinguished from real speech so the commit reason stays honest.
     _vad_hangover: bool = False
+    #: Last frame of this turn that sounded like speech. Unlike
+    #: `_last_speech_at` it does not advance during the hangover.
+    _last_voiced_at: float | None = None
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
@@ -164,6 +170,8 @@ class TurnDetector:
         self._audio_silence_ms = 0.0 if result.is_speech else self._audio_silence_ms + delta
 
         self._vad_hangover = result.state_after is VADState.STOPPING
+        if result.state_after is VADState.SPEAKING:
+            self._last_voiced_at = now
 
         # The caller started talking again, so the provider's end-of-utterance
         # is about a turn that is no longer over. It is only cleared on commit
@@ -374,12 +382,14 @@ class TurnDetector:
     def _commit(self, text: str, reason: str, duration_ms: float) -> TurnDecision:
         self.state = TurnState.COMMITTED
         self._last_commit_at = time.monotonic()
+        voiced_at, self._last_voiced_at = self._last_voiced_at, None
         decision = TurnDecision(
             should_commit=True,
             text=text,
             reason=reason,
             language=self._language,
             duration_ms=duration_ms,
+            endpoint_ms=(self._last_commit_at - voiced_at) * 1000 if voiced_at is not None else 0.0,
         )
         self._final_segments.clear()
         self._interim = ""
@@ -426,6 +436,7 @@ class TurnDetector:
         self._last_speech_at = time.monotonic()
         self._audio_silence_ms = 0.0
         self._vad_hangover = False
+        self._last_voiced_at = None
 
 
 def looks_complete(text: str) -> bool:
@@ -554,7 +565,7 @@ class BargeInGate:
 
         text = transcript_text.strip()
         if text:
-            if self._is_backchannel(text):
+            if self.is_backchannel(text):
                 return BargeInDecision()
             if self.config.min_words and len(text.split()) < self.config.min_words:
                 return BargeInDecision()
@@ -604,7 +615,8 @@ class BargeInGate:
             return False
         return len(heard_words & agent_words) / len(heard_words) >= overlap
 
-    def _is_backchannel(self, text: str) -> bool:
+    def is_backchannel(self, text: str) -> bool:
+        """Is ``text`` only a listening noise ("mm-hm", "haan")?"""
         cleaned = text.lower().strip(" .,!?。！？।॥").strip()
         if cleaned in self._backchannels:
             return True

@@ -258,7 +258,6 @@ class VoiceSession:
             self.input_format.bytes_per_second * FRAME_MS / 1000
         )
         self._input_residue = bytearray()
-        self._speech_ended_at: float | None = None
         #: When the agent was last audible to the caller, and what it was
         #: saying. Together these are what an incoming transcript is tested
         #: against to decide whether it is the caller or the agent's own echo.
@@ -575,7 +574,6 @@ class VoiceSession:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
             self._silence_prompts_sent = 0
         elif vad_result.speech_ended:
-            self._speech_ended_at = time.perf_counter()
             self.events.emit(EventType.USER_SPEECH_ENDED)
 
         # Barge-in is evaluated before anything else: the whole point is to
@@ -616,7 +614,15 @@ class VoiceSession:
             return
         decision = self.turn_detector.evaluate()
         if decision.should_commit:
-            await self._on_turn_committed(decision.text, decision.reason, decision.language)
+            if self._agent_audible and self.barge_in.is_backchannel(decision.text):
+                # "Haan" while the agent talks means "go on", so it is not a
+                # turn: committing it would cut the agent off. Once the agent
+                # has finished, the same word is an answer.
+                self.turn_detector.reset()
+                return
+            await self._on_turn_committed(
+                decision.text, decision.reason, decision.language, decision.endpoint_ms
+            )
 
     # ------------------------------------------------------------------ #
     #  Audio output
@@ -800,17 +806,12 @@ class VoiceSession:
     #  Turn handling
     # ------------------------------------------------------------------ #
 
-    async def _on_turn_committed(self, text: str, reason: str, language: str | None) -> None:
+    async def _on_turn_committed(
+        self, text: str, reason: str, language: str | None, endpoint_ms: float = 0.0
+    ) -> None:
         if not text.strip():
             self.turn_detector.reset()
             return
-
-        endpoint_ms = (
-            (time.perf_counter() - self._speech_ended_at) * 1000
-            if self._speech_ended_at
-            else 0.0
-        )
-        self._speech_ended_at = None
 
         self.events.emit(
             EventType.TURN_COMPLETED,
@@ -1385,7 +1386,12 @@ class VoiceSession:
 
     async def _handle_barge_in(self, reason: str) -> None:
         """Stop the agent immediately and record what the caller actually heard."""
-        if self.state not in (SessionState.SPEAKING, SessionState.THINKING):
+        # A reply is usually generated faster than it plays, so the state is back
+        # to LISTENING while the caller still hears it.
+        if (
+            self.state not in (SessionState.SPEAKING, SessionState.THINKING)
+            and not self.playback.is_draining
+        ):
             return
 
         dropped = self.playback.clear()
@@ -1394,8 +1400,11 @@ class VoiceSession:
         # Grab the turn *before* cancelling. The response task's finally block
         # calls end_turn(), so after cancellation current_turn is already None
         # and the interruption would never be recorded - the transcript showed
-        # interrupted turns while the metrics reported zero.
-        interrupted_turn = self.metrics.current_turn
+        # interrupted turns while the metrics reported zero. A reply that is only
+        # playing out has ended its turn already; it is the latest one.
+        interrupted_turn = self.metrics.current_turn or (
+            self.metrics.turns[-1] if self.metrics.turns else None
+        )
 
         await self._cancel_response()
 
@@ -1405,7 +1414,9 @@ class VoiceSession:
         heard = self._heard_text(played_ms)
         fraction = (played_ms / self._pushed_audio_ms) if self._pushed_audio_ms else 0.0
 
-        if self._segments:
+        if self._segments and self._utterance_recorded:
+            self.context.truncate_last_agent_turn(heard)
+        elif self._segments:
             self.context.add_agent(heard, interrupted=True)
             self._utterance_recorded = True
 
