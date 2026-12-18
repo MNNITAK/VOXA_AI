@@ -30,6 +30,11 @@ CREDENTIALS_TTL_S = 60.0
 class ControlPlaneError(Exception):
     """The control plane refused a request or could not be reached."""
 
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        #: HTTP status of the refusal; ``None`` when there was no answer.
+        self.status = status
+
 
 class ControlPlaneClient:
     _credentials: tuple[float, str, dict[str, str]] | None = None
@@ -96,6 +101,7 @@ class ControlPlaneClient:
         delays = RETRY_DELAYS_S if retry else ()
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport) as client:
             for delay in (*delays, None):
+                status: int | None = None
                 try:
                     response = await client.request(
                         method, f"{self.base_url}/internal/v1{path}", headers=headers, json=json
@@ -105,11 +111,12 @@ class ControlPlaneClient:
                 else:
                     if response.status_code < 400:
                         return response.json()
+                    status = response.status_code
                     problem = f"HTTP {response.status_code} {response.text[:300]}"
                     if response.status_code < 500:
                         # Refused on purpose; asking again gets the same answer.
                         delay = None
                 if delay is None:
-                    raise ControlPlaneError(f"{method} {path}: {problem}")
+                    raise ControlPlaneError(f"{method} {path}: {problem}", status=status)
                 logger.warning("control plane %s %s: %s; retrying", method, path, problem)
                 await asyncio.sleep(delay)

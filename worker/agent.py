@@ -143,22 +143,27 @@ async def _prepare(
     job = _parse_job(ctx.job.metadata)
     if job is None:
         plan, call_token = await _resolve_inbound(ctx.room, client)
+        call_id = plan.call_id
     else:
         call_id, call_token = job
-        plan = await client.fetch_plan(call_id, call_token)
+        plan = None
 
     try:
+        if plan is None:
+            plan = await client.fetch_plan(call_id, call_token)
         _check_supported(plan)
         config = AgentConfig.model_validate(plan.agent_config)
         if plan.variables:
             config.variables = coerce_variables({**config.variables, **plan.variables})
         return plan, call_token, config, await client.fetch_credentials()
     except Exception as exc:
-        # The call exists and will not run, so its record should say so.
-        with contextlib.suppress(ControlPlaneError):
-            await client.report_ended(
-                plan.call_id, call_token, {"status": CallStatus.FAILED, "error": str(exc)}
-            )
+        # The call exists and will not run, so its record should say so. Except
+        # on a 409: the call has already ended, and its result must stand.
+        if not (isinstance(exc, ControlPlaneError) and exc.status == 409):
+            with contextlib.suppress(ControlPlaneError):
+                await client.report_ended(
+                    call_id, call_token, {"status": CallStatus.FAILED, "error": str(exc)}
+                )
         raise
 
 

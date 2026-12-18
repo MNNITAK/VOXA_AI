@@ -264,19 +264,6 @@ async def test_an_incomplete_deployment_refuses_to_start(monkeypatch, change, na
             pytest.fail("the API started")
 
 
-def test_schema_is_hidden_outside_development():
-    import subprocess
-
-    code = "from control_plane.main import app; print(app.openapi_url, app.docs_url, app.redoc_url)"
-    env = {**os.environ, "ENVIRONMENT": "production"}
-    out = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env, capture_output=True, text=True, check=True,
-        cwd=Path(__file__).resolve().parents[1],
-    )
-    assert out.stdout.strip().splitlines()[-1] == "None None None"
-
-
 @pytest.mark.parametrize("environment", [{}, {"environment": "development"}])
 async def test_an_install_that_relied_on_api_key_does_not_become_open(monkeypatch, environment):
     """API_KEY used to close the API. Ignoring it must not open one on upgrade."""
@@ -312,6 +299,19 @@ def test_containers_are_closed_by_default():
     compose = (root / "docker-compose.yml").read_text()
     assert '"127.0.0.1:8000:8000"' in compose
     assert '- "8000:8000"' not in compose
+
+
+def test_schema_is_hidden_outside_development():
+    import subprocess
+
+    code = "from control_plane.main import app; print(app.openapi_url, app.docs_url, app.redoc_url)"
+    env = {**os.environ, "ENVIRONMENT": "production"}
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env, capture_output=True, text=True, check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert out.stdout.strip().splitlines()[-1] == "None None None"
 
 
 # --------------------------------------------------------------------------- #
@@ -690,20 +690,15 @@ def test_worker_refuses_a_plan_it_cannot_honour():
             _check_supported(CallPlan(**base, **extra))
 
 
-async def test_worker_hangs_up_and_reports_when_it_cannot_start(client, monkeypatch):
-    """A refused plan must not leave the callee listening to silence."""
-    from worker import agent as worker
+async def _run_worker(monkeypatch, call_id: str, token: str, *, transport=None) -> None:
+    """Run the worker's entrypoint for one dispatched call it cannot start.
 
-    call_id = str(uuid.uuid4())
-    _, token = await _call(
-        id=call_id,
-        call_metadata={
-            "plan": {
-                "call_id": call_id, "workspace_id": "w", "purpose": "service", "timezone": "UTC",
-                "phone": "", "mode": "scripted_tts",
-            }
-        }
-    )
+    Asserts that it hung up: a call it gives up on must not leave the callee
+    listening to silence.
+    """
+    from worker import agent as worker
+    from worker import bridge
+
     deleted, shutdown = [], []
 
     async def delete_room(request):
@@ -712,6 +707,7 @@ async def test_worker_hangs_up_and_reports_when_it_cannot_start(client, monkeypa
     async def nothing(*args, **kwargs):
         return None
 
+    monkeypatch.setattr(bridge, "RETRY_DELAYS_S", (0, 0))
     monkeypatch.setattr(
         worker.api,
         "LiveKitAPI",
@@ -720,7 +716,9 @@ async def test_worker_hangs_up_and_reports_when_it_cannot_start(client, monkeypa
     monkeypatch.setattr(
         worker,
         "ControlPlaneClient",
-        lambda url, token: ControlPlaneClient(url, token, transport=ASGITransport(app=app)),
+        lambda url, service_token: ControlPlaneClient(
+            url, service_token, transport=transport or ASGITransport(app=app)
+        ),
     )
     await worker.entrypoint(
         SimpleNamespace(
@@ -730,13 +728,53 @@ async def test_worker_hangs_up_and_reports_when_it_cannot_start(client, monkeypa
             shutdown=lambda reason: shutdown.append(reason),
         )
     )
-
     assert deleted == ["call-x"]
     assert len(shutdown) == 1
+
+
+async def test_worker_reports_a_plan_it_cannot_honour(client, monkeypatch):
+    call_id = str(uuid.uuid4())
+    plan = {
+        "call_id": call_id, "workspace_id": "w", "purpose": "service", "timezone": "UTC",
+        "phone": "", "mode": "scripted_tts",
+    }
+    _, token = await _call(id=call_id, call_metadata={"plan": plan})
+    await _run_worker(monkeypatch, call_id, token)
+
     async with session_scope() as session:
         call = await session.get(Call, call_id)
         assert call.status == "failed"
         assert "mode" in call.error
+
+
+async def test_worker_reports_a_plan_it_cannot_fetch(client, monkeypatch):
+    import httpx
+
+    class PlanIsBroken(ASGITransport):
+        async def handle_async_request(self, request):
+            if request.url.path.endswith("/plan"):
+                return httpx.Response(500, request=request)
+            return await super().handle_async_request(request)
+
+    call_id, token = await _call()
+    await _run_worker(monkeypatch, call_id, token, transport=PlanIsBroken(app=app))
+
+    async with session_scope() as session:
+        call = await session.get(Call, call_id)
+        assert call.status == "failed"
+        assert "/plan: HTTP 500" in call.error
+
+
+async def test_worker_leaves_a_finished_call_alone(client, monkeypatch):
+    """A job that starts late must not turn a finished call into a failed one."""
+    call_id, token = await _call()
+    result = {"status": "completed", "summary": "done"}
+    headers = {**SERVICE, "X-Call-Token": token}
+    await client.post(f"{INTERNAL}/calls/{call_id}/ended", json=result, headers=headers)
+    await _run_worker(monkeypatch, call_id, token)
+
+    async with session_scope() as session:
+        assert (await session.get(Call, call_id)).status == "completed"
 
 
 async def test_worker_client_retries_outages_but_not_refusals(monkeypatch):
