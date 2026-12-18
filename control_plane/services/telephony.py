@@ -20,14 +20,17 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
+from control_plane.compliance.permit import AttemptJournal, DialPermit, verify_permit
+from core.briefs.plan import CallPlan
+from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-#: Agent name the worker registers under; must match ``worker/agent.py``.
-AGENT_NAME = "voice-os-agent"
+#: Re-exported: the worker registers under this name (defined in core, §1.2).
+AGENT_NAME = _AGENT_NAME
 
 _E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 
@@ -109,9 +112,17 @@ class TelephonyClient:
         metadata: dict[str, Any] | None = None,
         credentials: dict[str, str] | None = None,
     ) -> DispatchResult:
-        """Dispatch a worker and bridge the callee into its room."""
+        """Dispatch a worker and bridge the callee into its room.
+
+        Legacy dial path, kept for ``launch()`` until the journalled dialer
+        (W0-3/F2) replaces it; new code calls the module-level
+        :func:`place_call`.
+        """
         from livekit import api
 
+        if self.settings.fake_telephony:
+            # Never a real call from tests or a fake-backend environment (§1.1 rule 7).
+            raise TelephonyError("telephony backend is fake: refusing to place a real call")
         if not self.settings.sip_trunk_id:
             raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
 
@@ -370,6 +381,71 @@ class TelephonyClient:
 
 
 telephony = TelephonyClient()
+
+
+# --------------------------------------------------------------------------- #
+#  Frozen contract: the journalled dial (ARCHITECTURE §5.2, §15.1)
+# --------------------------------------------------------------------------- #
+
+
+class DialBackend(Protocol):
+    """Something that can execute the five journal steps of §5.2.
+
+    ``LiveKitDialBackend`` (W0-3/F2) talks to LiveKit; ``FakeTelephony``
+    (W0-5, ``control_plane/sim``) drives the same journal with scripted
+    outcomes and crash points.
+    """
+
+    async def place_call(
+        self, permit: DialPermit, plan: CallPlan, journal: AttemptJournal
+    ) -> DispatchResult: ...
+
+
+class LiveKitDialBackend:
+    """Real dials. The step implementation belongs to W0-3/F2 (``telephony.py`` internals).
+
+    Steps, each journalled before/after (never retry step 5):
+    consume permit → ``create_dispatch`` → ``still_wanted`` → mark
+    ``sip_requested`` → ``create_sip_participant(wait_until_answered=True,
+    ringing_timeout=30s)`` → record outcome (486/600 busy; 408/480/487/timeout
+    no_answer; else failed) and delete the room on non-answer.
+    """
+
+    async def place_call(
+        self, permit: DialPermit, plan: CallPlan, journal: AttemptJournal
+    ) -> DispatchResult:
+        raise NotImplementedError("the journalled LiveKit dial lands in W0-3 / F2")
+
+
+_backends: dict[str, DialBackend] = {"livekit": LiveKitDialBackend()}
+
+
+def register_dial_backend(name: str, backend: DialBackend) -> None:
+    """Install a backend, e.g. ``register_dial_backend("fake", FakeTelephony())``."""
+    _backends[name] = backend
+
+
+def get_dial_backend() -> DialBackend:
+    """The backend selected by ``TELEPHONY_BACKEND``; always ``fake`` under pytest."""
+    name = "fake" if get_settings().fake_telephony else get_settings().telephony_backend.lower()
+    try:
+        return _backends[name]
+    except KeyError:
+        raise TelephonyError(f"no dial backend registered for {name!r}") from None
+
+
+async def place_call(permit: DialPermit, plan: CallPlan, journal: AttemptJournal) -> DispatchResult:
+    """Place one journalled PSTN dial. **Frozen signature** (W0-1).
+
+    The only caller is the dialer (``scheduler``) and ``sim/`` (§6.8 AST test).
+    The permit is verified here (signature, expiry ≤ 120 s, bound to this
+    call and phone) before the backend runs the journal steps; single use is
+    the journal's atomic consume. Raises
+    :class:`~control_plane.compliance.permit.PermitInvalid` without touching
+    the network when the permit does not hold.
+    """
+    verify_permit(permit, call_id=plan.call_id, phone=plan.phone)
+    return await get_dial_backend().place_call(permit, plan, journal)
 
 
 def new_call_id() -> str:
