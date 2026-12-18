@@ -1,0 +1,13 @@
+name: dtmf_pin
+description: Keypad digits reach the room event, never the transcript.
+agent:
+  config:
+    first_message: Please enter your PIN followed by hash.
+caller:
+  - dtmf: "048213#"
+  - say: Did you get that?
+  - hangup
+expect:
+  ended_by: caller
+  dtmf: "048213#"
+  caller_lines: ["Did you get that?"]

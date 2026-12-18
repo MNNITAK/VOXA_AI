@@ -1,0 +1,6 @@
+name: voicemail
+description: An answering machine. Today the engine treats it as a silent caller.
+caller: voicemail
+expect:
+  ended_by: agent
+  max_duration_s: 90

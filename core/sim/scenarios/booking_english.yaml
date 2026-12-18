@@ -1,0 +1,27 @@
+name: booking_english
+description: A complete outbound call that the agent ends itself.
+agent:
+  config:
+    first_message: Hello, this is Asha from City Clinic. Is this a good time?
+    end_call_message: Thank you, goodbye.
+  tools: [end_call]
+  replies:
+    - Great. Would Thursday at four work for your checkup?
+  rules:
+    - when: thursday works
+      tools: [{name: end_call, arguments: {reason: booked}}]
+      then: You are booked for Thursday at four.
+  analysis: {summary: Booked Thursday at four., outcome: goal_achieved}
+caller:
+  - say: Yes, go ahead.
+  - say: Thursday works for me.
+expect:
+  ended_by: agent
+  status: completed
+  caller_lines: ["Yes, go ahead.", "Thursday works for me."]
+  agent_says: ["Thursday at four", "booked for Thursday", "goodbye"]
+  tools: [end_call]
+  interruptions: 0
+  silence_prompts: 0
+  max_response_ms: 2000
+  max_duration_s: 60
