@@ -28,6 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from control_plane.db.models.base import (
     Base,
+    OptionalWorkspaceMixin,
     PlatformMixin,
     TimestampMixin,
     WorkspaceMixin,
@@ -36,15 +37,14 @@ from control_plane.db.models.base import (
 )
 
 
-class Event(Base):
+class Event(Base, OptionalWorkspaceMixin):
     """An outbox row. ``workspace_id`` is NULL only for ``system.*`` events
-    (admin-only), so this is a system table rather than a ``WorkspaceMixin`` one."""
+    (admin-only), which a tenant scope must never see: ``OptionalWorkspaceMixin``."""
 
     __tablename__ = "events"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     event_uid: Mapped[str] = mapped_column(String(36), default=_uuid, unique=True)
-    workspace_id: Mapped[str | None] = mapped_column(String(36))
     #: An :class:`control_plane.events.types.EventType` value.
     type: Mapped[str] = mapped_column(String(48), nullable=False)
     subject_type: Mapped[str | None] = mapped_column(String(32))

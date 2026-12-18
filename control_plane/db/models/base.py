@@ -11,7 +11,7 @@ from sqlalchemy.types import UserDefinedType
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 #: The workspace that held every row before tenancy existed. The admin claims it
-#: after launch (ARCHITECTURE §16.3 step 5). It is **not** a fallback: tenant
+#: after launch (ARCHITECTURE §16.3 step 7). It is **not** a fallback: tenant
 #: models have no default ``workspace_id`` (A1), so a row that escapes scope
 #: stamping fails NOT NULL instead of silently landing here.
 DEFAULT_WORKSPACE_ID = "default"
@@ -55,6 +55,26 @@ class WorkspaceMixin:
     """
 
     workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+
+
+class OptionalWorkspaceMixin:
+    """Marker for system tables whose rows *may* belong to a workspace (``events``, ``jobs``).
+
+    ``workspace_id`` is NULL only on platform rows. These tables hold tenant
+    data, so the tenancy guard (W0-T) **must** handle this mixin as well as
+    :class:`WorkspaceMixin`:
+
+    * in a tenant scope, filter on ``workspace_id == scope.workspace_id`` -
+      NULL rows never match, so they are never visible to a tenant;
+    * in a tenant scope, stamp new rows and reject a missing or foreign
+      ``workspace_id``;
+    * rows with a NULL ``workspace_id`` are written only in a system scope.
+
+    Every mapped table carries exactly one of the three markers, or is listed
+    by name in ``tests/test_contracts.py``.
+    """
+
+    workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class PlatformMixin:

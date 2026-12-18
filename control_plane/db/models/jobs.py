@@ -16,23 +16,21 @@ from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from control_plane.db.models.base import Base, PlatformMixin, _now
+from control_plane.db.models.base import Base, OptionalWorkspaceMixin, PlatformMixin, _now
 from core.config.enums import JobStatus
 
 
-class Job(Base):
+class Job(Base, OptionalWorkspaceMixin):
     """One unit of background work.
 
     A *system* table: ``workspace_id`` is nullable (platform jobs have none)
-    and is the scope the handler re-enters, so it is not a ``WorkspaceMixin``
-    tenant table. ``idempotency_key`` makes enqueueing safe to repeat
+    and is the scope the handler re-enters, hence ``OptionalWorkspaceMixin``. ``idempotency_key`` makes enqueueing safe to repeat
     (e.g. ``analyze:{call_id}:{rev}``, ``oc:{brief}:{i}``).
     """
 
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    workspace_id: Mapped[str | None] = mapped_column(String(36))
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
