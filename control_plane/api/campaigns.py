@@ -32,10 +32,12 @@ async def list_campaigns(session: AsyncSession = Depends(get_session)) -> list[C
 async def create_campaign(
     payload: CampaignCreate, session: AsyncSession = Depends(get_session)
 ) -> Campaign:
-    if await session.get(Agent, payload.agent_id) is None:
+    agent = await session.get(Agent, payload.agent_id)
+    if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {payload.agent_id} not found")
 
     campaign = Campaign(
+        workspace_id=agent.workspace_id,
         name=payload.name,
         agent_id=payload.agent_id,
         concurrency=payload.concurrency,
@@ -82,6 +84,7 @@ def _add_contacts(
 
         session.add(
             CampaignContact(
+                workspace_id=campaign.workspace_id,
                 campaign_id=campaign.id,
                 phone_number=number,
                 name=entry.get("name"),

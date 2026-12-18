@@ -359,8 +359,9 @@ class ToolConfig(_Base):
     name: str
     description: str
     parameters: list[ToolParameter] = Field(default_factory=list)
-    #: ``builtin`` dispatches to ``core.engine.tools``; ``webhook`` POSTs to ``url``.
-    kind: Literal["builtin", "webhook"] = "builtin"
+    #: ``builtin`` dispatches to ``core.engine.tools``; ``webhook`` POSTs to ``url``;
+    #: ``connector`` goes through the control plane's executor (ARCHITECTURE §7.2).
+    kind: Literal["builtin", "webhook", "connector"] = "builtin"
     url: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     timeout_ms: int = Field(default=6_000, ge=250, le=30_000)

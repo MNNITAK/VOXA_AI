@@ -1,0 +1,156 @@
+"""Connector framework interface (ARCHITECTURE §7.1). Frozen in W0-1; F4a builds on it.
+
+A **connector** is one external service (Google Calendar, Telegram, a
+webhook endpoint); it exposes **tools** the agent can call in a call or the
+deferred planner can run overnight. Adding a connector is one file plus one
+line in :mod:`control_plane.connectors.registry`.
+
+Every tool declares a :class:`RiskTier`. The executor (F4a), not the tool,
+enforces policy: principal and PIN for personal data, ``never`` / ``auto`` /
+``confirm`` modes, a read-back plus an affirmative caller turn for
+``write`` and above, confirmation (and PIN when set) for ``money``, and a
+``tool_audit`` row for every decision (§7.3). Tool results are untrusted data.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+from core.config.enums import Principal, StrEnum
+from core.utils.clock import Clock, system_clock
+
+if TYPE_CHECKING:
+    import httpx
+
+    from control_plane.db.models import ConnectorAccount
+
+
+class RiskTier(StrEnum):
+    READ = "read"
+    DRAFT = "draft"
+    WRITE = "write"
+    EXTERNAL_SEND = "external_send"
+    MONEY = "money"
+
+    @property
+    def requires_readback(self) -> bool:
+        """``write`` and above are read back to the caller before running."""
+        return self in (RiskTier.WRITE, RiskTier.EXTERNAL_SEND, RiskTier.MONEY)
+
+
+class PolicyMode(StrEnum):
+    NEVER = "never"
+    AUTO = "auto"
+    CONFIRM = "confirm"
+
+
+AuthKind = Literal["oauth", "api_key", "link_code", "platform", "none"]
+
+
+@dataclass
+class ConnectorContext:
+    """Everything a tool may use. Built by the executor inside ``with_scope(workspace_id)``."""
+
+    workspace_id: str
+    user_id: str | None
+    principal: Principal
+    #: Exactly one of these is set: a live call, or a deferred-task run.
+    call_id: str | None = None
+    run_id: str | None = None
+    #: The caller's connected account for this connector (None for ``auth_kind='none'``).
+    account: ConnectorAccount | None = None
+    #: Decrypted credentials for ``account``; never logged, never returned.
+    credentials: dict[str, Any] = field(default_factory=dict, repr=False)
+    http: httpx.AsyncClient | None = None
+    clock: Clock = system_clock
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    ok: bool
+    #: Text handed back to the model (wrapped as untrusted data by the executor).
+    content: str
+    data: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class OAuthContext:
+    """What a token exchange may use (§7.1). No account exists yet at exchange
+    time, so this is deliberately narrower than :class:`ConnectorContext`."""
+
+    http: httpx.AsyncClient
+    clock: Clock = system_clock
+
+
+class ConnectorTool(ABC):
+    """One callable tool.
+
+    ``name``, ``description``, ``tier`` and ``parameters`` are read from the
+    *instance*: a fixed tool sets them as class attributes, a per-account one
+    (the webhook connector's "tier per config", §7.4) sets them in ``__init__``.
+    """
+
+    #: Dotted, unique within a workspace: ``calendar.create_event``, ``telegram.send_message``.
+    name: str
+    description: str
+    tier: RiskTier
+    #: JSON Schema for the arguments, advertised to the LLM. Never mutate it in
+    #: place: the default is shared.
+    parameters: dict[str, Any] = {"type": "object", "properties": {}}
+
+    def readback(self, args: dict[str, Any]) -> str | None:
+        """The sentence read to the caller before a ``write``+ tool runs.
+
+        Required (non-None) for tiers where :attr:`RiskTier.requires_readback`.
+        """
+        return None
+
+    @abstractmethod
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        """Execute. Must not raise for expected failures; return ``ok=False``."""
+
+
+class Connector(ABC):
+    #: Registry id, also ``connector_accounts.connector_id``.
+    id: ClassVar[str]
+    name: ClassVar[str]
+    auth_kind: ClassVar[AuthKind]
+    #: OAuth scopes requested at connect time.
+    scopes: ClassVar[tuple[str, ...]] = ()
+    #: Behind a settings flag (e.g. ``connector_swiggy``); None means always on.
+    flag: ClassVar[str | None] = None
+
+    @abstractmethod
+    def tools(self, account: ConnectorAccount | None = None) -> list[ConnectorTool]:
+        """The tools this connector offers.
+
+        With ``account``, the tools of that connected account, whose settings
+        may decide names, tiers and parameters. Without, the catalog view:
+        the fixed tools, or ``[]`` when every tool depends on an account.
+        """
+
+    async def test(self, ctx: ConnectorContext) -> ToolResult:
+        """``POST /connectors/{id}/test``: a cheap authenticated probe."""
+        return ToolResult(ok=True, content="no test defined")
+
+    # -- OAuth (only for auth_kind == "oauth"; F4a) --------------------------
+
+    def authorization_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str:
+        raise NotImplementedError
+
+    async def exchange_code(
+        self, ctx: OAuthContext, *, code: str, code_verifier: str, redirect_uri: str
+    ) -> dict[str, Any]:
+        """Return the token bundle to encrypt into ``connector_accounts.ciphertext``."""
+        raise NotImplementedError
+
+    async def refresh(self, ctx: OAuthContext, credentials: dict[str, Any]) -> dict[str, Any]:
+        """Refresh tokens. ``invalid_grant`` must raise :class:`ReconnectRequired`."""
+        raise NotImplementedError
+
+
+class ReconnectRequired(Exception):
+    """The provider revoked the grant; the account goes to ``error`` and the user is told (§7.1)."""

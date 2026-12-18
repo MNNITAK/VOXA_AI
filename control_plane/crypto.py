@@ -130,3 +130,35 @@ def mask(secret: str) -> str:
 def generate_master_key() -> str:
     """Generate a fresh Fernet key for ``MASTER_KEY``."""
     return Fernet.generate_key().decode()
+
+
+@functools.lru_cache(maxsize=None)
+def derive_key(purpose: str, *, length: int = 32) -> bytes:
+    """A sub-key of ``MASTER_KEY`` for one purpose: ``HKDF-SHA256(MASTER_KEY, info=purpose)``.
+
+    Used for HMACs that must never share a key with the credential vault, e.g.
+    ``derive_key("dial-permit")`` signs DialPermits (ARCHITECTURE §6.1). Without
+    ``MASTER_KEY`` a process-ephemeral secret is used - the same fallback the
+    vault takes - so nothing signed survives a restart; production refuses.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    settings = get_settings()
+    raw = settings.master_key
+    if not raw:
+        if settings.is_production:
+            raise VaultError("MASTER_KEY is required in production")
+        material = _ephemeral_material()
+    else:
+        material = raw.encode()
+    return HKDF(
+        algorithm=hashes.SHA256(), length=length, salt=None, info=purpose.encode()
+    ).derive(material)
+
+
+@functools.lru_cache(maxsize=1)
+def _ephemeral_material() -> bytes:
+    import secrets
+
+    return secrets.token_bytes(32)

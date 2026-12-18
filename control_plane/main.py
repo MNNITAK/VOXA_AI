@@ -11,24 +11,11 @@ import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from control_plane.api import (
-    agents,
-    analytics,
-    calls,
-    campaigns,
-    contacts,
-    credentials,
-    meta,
-    monitor,
-    numbers,
-    providers,
-    vad,
-)
-from control_plane.api.deps import require_api_key
+from control_plane.api.registry import API_PREFIX, mount_routers
 from control_plane.db.session import dispose_db, init_db
 from control_plane.services.telephony import telephony
 from core.config.settings import get_settings
@@ -90,26 +77,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Every router is behind the API-key dependency, which is a no-op until
-# API_KEY is configured. WebSocket routes authenticate via query parameter
-# instead, since browsers cannot set headers on a WebSocket handshake.
-_protected = [Depends(require_api_key)]
-
-API_PREFIX = "/api/v1"
-
-app.include_router(meta.router, prefix=API_PREFIX)
-app.include_router(agents.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(credentials.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(calls.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(contacts.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(numbers.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(campaigns.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(providers.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(analytics.router, prefix=API_PREFIX, dependencies=_protected)
-# Mounted under the same /calls prefix as the call router: a VAD trace is a
-# property of a call, not a separate resource.
-app.include_router(vad.router, prefix=API_PREFIX, dependencies=_protected)
-app.include_router(monitor.router, prefix=API_PREFIX)
+mount_routers(app)
 
 
 @app.get("/health", tags=["meta"])

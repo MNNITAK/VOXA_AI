@@ -1,6 +1,6 @@
 """Control-plane API tests.
 
-Runs against an isolated temporary database so it never touches the operator's
+Runs against the per-process Postgres database (tests/conftest.py) so it never touches the operator's
 real data, and covers the paths the dashboard actually depends on.
 """
 
@@ -13,10 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Point at a throwaway database *before* anything imports the engine module.
-_TMP_DB = Path(tempfile.gettempdir()) / "voiceos_test.db"
-_TMP_DB.unlink(missing_ok=True)
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+# The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 os.environ.pop("API_KEY", None)
 
@@ -670,3 +667,39 @@ async def test_inbound_matches_however_the_carrier_formats_the_number(client):
         json={"dialled": "+442071234567", "caller": "+919120991471", "room_name": "nope"},
     )
     assert unknown.status_code == 409
+
+
+async def test_deleting_a_campaign_and_agent_keeps_their_briefs(client):
+    """A draft brief outlives its campaign and agent (ON DELETE SET NULL).
+
+    The session commits after the handler returned, so a foreign-key violation
+    here used to surface as a 204 whose delete was silently rolled back.
+    """
+    from control_plane.db.models import CallBrief, Campaign
+    from control_plane.db.session import session_scope
+
+    agent_id = await _dental_agent(client)
+    async with session_scope() as session:
+        campaign = Campaign(workspace_id="default", name="Recall", agent_id=agent_id)
+        session.add(campaign)
+        await session.flush()
+        brief = CallBrief(
+            workspace_id="default",
+            kind="campaign",
+            campaign_id=campaign.id,
+            agent_id=agent_id,
+            target_phone="+919800000042",
+        )
+        session.add(brief)
+        await session.flush()
+        campaign_id, brief_id = campaign.id, brief.id
+
+    assert (await client.delete(f"{API}/campaigns/{campaign_id}")).status_code == 204
+    assert (await client.get(f"{API}/campaigns/{campaign_id}")).status_code == 404
+    assert (await client.delete(f"{API}/agents/{agent_id}")).status_code == 204
+    assert (await client.get(f"{API}/agents/{agent_id}")).status_code == 404
+
+    async with session_scope() as session:
+        kept = await session.get(CallBrief, brief_id)
+        assert kept is not None
+        assert (kept.campaign_id, kept.agent_id) == (None, None)

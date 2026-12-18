@@ -1,11 +1,10 @@
 """VAD debugger, end to end: detector → recorder → HTTP → storage → API.
 
 Separate module from ``test_vad_telemetry`` because this one needs the
-throwaway database, and the database bootstrap has to happen before the engine
-module is imported.
+throwaway database (created per process by tests/conftest.py).
 
 What this proves that unit tests cannot: the bytes a worker would actually
-send survive the wire, the round trip through SQLite, and the read API, and
+send survive the wire, the round trip through Postgres, and the read API, and
 still describe the same decisions the detector made.
 """
 
@@ -20,9 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-_TMP_DB = Path(tempfile.gettempdir()) / "voiceos_vad_test.db"
-_TMP_DB.unlink(missing_ok=True)
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+# The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 os.environ.pop("API_KEY", None)
 
@@ -65,11 +62,16 @@ async def _make_call(client: AsyncClient) -> str:
 
     # Straight to the DB: the launcher would try to reach LiveKit, and this
     # test is about telemetry, not telephony.
-    from control_plane.db.models import Call
+    from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call
     from control_plane.db.session import session_scope
 
     async with session_scope() as session:
-        call = Call(agent_id=agent.json()["id"], status="completed", direction="inbound")
+        call = Call(
+            workspace_id=DEFAULT_WORKSPACE_ID,
+            agent_id=agent.json()["id"],
+            status="completed",
+            direction="inbound",
+        )
         session.add(call)
         await session.flush()
         return call.id

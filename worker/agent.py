@@ -25,8 +25,8 @@ from typing import Any
 
 from livekit import agents, api, rtc
 
-from control_plane.services.telephony import AGENT_NAME
 from core.config.enums import CallStatus
+from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
 from core.engine.analysis import analyse_call

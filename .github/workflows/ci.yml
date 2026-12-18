@@ -23,13 +23,31 @@ concurrency:
 
 jobs:
   tests:
-    name: Python tests (SQLite)
+    name: Python tests (Postgres)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # No secrets needed. tests/conftest.py disables the .env file and the test
-    # modules set their own DATABASE_URL (a temp SQLite file) and a dummy
-    # MASTER_KEY, so no provider keys are read. A Postgres run is not wired up
-    # because test_api.py / test_vad_api.py hard-set DATABASE_URL to SQLite.
+    # No secrets needed. tests/conftest.py disables the .env file, creates a
+    # private database per pytest process on this server (TEST_DATABASE_URL),
+    # builds it with `alembic upgrade head` and drops it afterwards. The
+    # remaining CI work (isolation check, lint bans, import-linter) is W0-6's.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: voxa
+          POSTGRES_PASSWORD: voxa
+          POSTGRES_DB: voxa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U voxa -d voxa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa
+      # This server is disposable, so the role-split test may create its roles.
+      TEST_ROLES_DATABASE_URL: postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,6 +61,15 @@ jobs:
           pip install -r requirements.txt
       - name: pytest
         run: pytest -q
+
+  image:
+    name: Image builds and boots
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, migrate and boot against Postgres
+        run: bash scripts/smoke_image.sh
 
   lint:
     name: Ruff

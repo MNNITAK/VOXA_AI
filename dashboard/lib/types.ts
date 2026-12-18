@@ -118,7 +118,7 @@ export interface ToolConfig {
     required: boolean;
     enum?: string[] | null;
   }>;
-  kind: "builtin" | "webhook";
+  kind: "builtin" | "webhook" | "connector";
   url: string | null;
   headers: Record<string, string>;
   timeout_ms: number;

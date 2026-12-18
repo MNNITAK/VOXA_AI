@@ -228,3 +228,88 @@ class ProviderHealth(StrEnum):
     DEGRADED = "degraded"
     UNHEALTHY = "unhealthy"
     UNCONFIGURED = "unconfigured"
+
+
+# --------------------------------------------------------------------------- #
+#  Tenancy, trust and the call lifecycle (ARCHITECTURE §3, frozen in W0-1)
+# --------------------------------------------------------------------------- #
+
+
+class TrustLevel(StrEnum):
+    """Workspace trust (A3). Third-party dialing needs ``approved`` + a registered DID."""
+
+    SANDBOX = "sandbox"
+    APPROVED = "approved"
+    SUSPENDED = "suspended"
+
+
+class Principal(StrEnum):
+    """Who is on the other end of a call, for tool authorisation (§7.3)."""
+
+    USER = "user"
+    THIRD_PARTY = "third_party"
+    UNKNOWN = "unknown"
+
+
+class FinalSource(StrEnum):
+    """Which path finalised a call record. Upgrades one way only (§5.7)."""
+
+    NONE = "none"
+    RECONCILED = "reconciled"
+    REPORTED = "reported"
+
+
+class AnalysisStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class RoutingStrategy(StrEnum):
+    """How an inbound call to a DID picks its agent (§10)."""
+
+    FIXED_AGENT = "fixed_agent"
+    BY_CALLER_ID = "by_caller_id"
+
+
+class UnknownCallerPolicy(StrEnum):
+    REJECT = "reject"
+    INFO_AGENT = "info_agent"
+
+
+class CampaignKind(StrEnum):
+    CAMPAIGN = "campaign"
+    INTENT_BATCH = "intent_batch"
+
+
+class UsagePool(StrEnum):
+    """Global daily budget pools (§6.7)."""
+
+    SELF = "self"
+    SANDBOX = "sandbox"
+    APPROVED = "approved"
+    PLATFORM = "platform"
+
+
+class UsageSourceKind(StrEnum):
+    CALL = "call"
+    LLM = "llm"
+    SIM = "sim"
+    WEB_CALL = "web_call"
+    VERIFICATION = "verification"
+
+
+class UsageCategory(StrEnum):
+    CALLS = "calls"
+    SECONDS = "seconds"
+    USD = "usd"
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    DEAD = "dead"

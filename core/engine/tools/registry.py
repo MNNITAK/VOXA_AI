@@ -1,6 +1,6 @@
 """Tool / function calling.
 
-Two kinds of tool exist:
+Three kinds of tool exist:
 
 * **Builtin** - call-control actions the engine implements itself (`end_call`,
   `transfer_call`) plus anything registered at runtime. These need access to the
@@ -8,6 +8,9 @@ Two kinds of tool exist:
 * **Webhook** - an operator-configured HTTP endpoint. This is what makes the
   platform useful without writing code: a non-technical user can point an agent
   at their CRM from the dashboard.
+* **Connector** - a tool of the workspace's connected accounts. The worker holds
+  no connector credentials, so execution is delegated to a dispatcher that the
+  worker installs (:mod:`core.engine.tools.bridge`).
 
 Tool execution is on the conversation's critical path - the caller is listening
 to silence while it runs - so every tool has a hard timeout and failures return
@@ -20,62 +23,21 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 
 import aiohttp
 
 from core.config.schemas import ToolConfig
+from core.engine.tools.builtins import BUILTIN_HANDLERS
+from core.engine.tools.context import (
+    ConnectorDispatcher,
+    ToolExecutionContext,
+    ToolHandler,
+    ToolResult,
+)
 from core.providers.base import ToolCall
 
-logger = logging.getLogger(__name__)
-
-
-@dataclass
-class ToolResult:
-    """Outcome of one tool invocation."""
-
-    tool_call_id: str
-    name: str
-    #: String handed back to the model as the tool result.
-    content: str
-    ok: bool = True
-    duration_ms: float = 0.0
-    error: str | None = None
-    #: Instructs the engine to hang up after speaking the next response.
-    ends_call: bool = False
-    #: Instructs the engine to stop the session immediately (transfer done).
-    transfers_call: bool = False
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-class CallControl(Protocol):
-    """Telephony actions the engine cannot perform on its own.
-
-    Implemented by the transport layer (see ``worker/``), which owns the SIP
-    participant and the room.
-    """
-
-    async def transfer(self, destination: str) -> bool: ...
-    async def hangup(self) -> None: ...
-
-
-#: ``(arguments, context) -> result string``
-ToolHandler = Callable[[dict[str, Any], "ToolExecutionContext"], Awaitable[str]]
-
-
-@dataclass
-class ToolExecutionContext:
-    """Everything a tool handler may need about the current call."""
-
-    call_id: str
-    phone_number: str | None = None
-    agent_name: str = ""
-    variables: dict[str, str] = field(default_factory=dict)
-    call_control: CallControl | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-    transfer_number: str | None = None
+logger = logging.getLogger("core.engine.tools")
 
 
 class ToolRegistry:
@@ -91,6 +53,7 @@ class ToolRegistry:
         self.context = context
         self._configs = {t.name: t for t in tools if t.enabled}
         self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
+        self._connector_dispatcher: ConnectorDispatcher | None = None
         self._session = session
         self._owns_session = session is None
 
@@ -99,6 +62,10 @@ class ToolRegistry:
     def register(self, name: str, handler: ToolHandler) -> None:
         """Add a runtime builtin (used by integrations and tests)."""
         self._builtins[name] = handler
+
+    def set_connector_dispatcher(self, dispatcher: ConnectorDispatcher | None) -> None:
+        """Install what runs ``kind="connector"`` tools. Without one they fail, never fall back."""
+        self._connector_dispatcher = dispatcher
 
     def schemas(self) -> list[dict[str, Any]]:
         """Function schemas to advertise to the LLM."""
@@ -137,11 +104,19 @@ class ToolRegistry:
         try:
             if cfg.kind == "webhook":
                 content = await asyncio.wait_for(self._call_webhook(cfg, call.arguments), timeout_s)
-            else:
+            elif cfg.kind == "connector":
+                if self._connector_dispatcher is None:
+                    raise LookupError(f"connector tool '{call.name}' is not available on this call")
+                content = await asyncio.wait_for(
+                    self._connector_dispatcher(cfg, call.arguments, self.context), timeout_s
+                )
+            elif cfg.kind == "builtin":
                 handler = self._builtins.get(call.name)
                 if handler is None:
                     raise LookupError(f"builtin tool '{call.name}' has no handler")
                 content = await asyncio.wait_for(handler(call.arguments, self.context), timeout_s)
+            else:
+                raise LookupError(f"tool '{call.name}' has unsupported kind {cfg.kind!r}")
 
         except asyncio.TimeoutError:
             logger.warning("tool %s timed out after %dms", call.name, cfg.timeout_ms)
@@ -210,92 +185,3 @@ class ToolRegistry:
     async def aclose(self) -> None:
         if self._owns_session and self._session and not self._session.closed:
             await self._session.close()
-
-
-# --------------------------------------------------------------------------- #
-#  Builtin handlers
-# --------------------------------------------------------------------------- #
-
-
-async def _end_call(arguments: dict[str, Any], ctx: ToolExecutionContext) -> str:
-    """Hang up once the agent has finished its closing line."""
-    reason = arguments.get("reason", "conversation complete")
-    logger.info("call %s: agent ending call (%s)", ctx.call_id, reason)
-    # Deliberately does not hang up here - the engine speaks the farewell
-    # first, then closes. Hanging up now would clip the last sentence.
-    return "The call will end after your closing message."
-
-
-async def _transfer_call(arguments: dict[str, Any], ctx: ToolExecutionContext) -> str:
-    destination = arguments.get("destination") or ctx.transfer_number
-    if not destination:
-        return "Error: no transfer destination is configured. Offer to take a message instead."
-
-    if ctx.call_control is None:
-        return "Error: transfers are not available on this call."
-
-    ok = await ctx.call_control.transfer(str(destination))
-    if not ok:
-        return "Error: the transfer failed. Apologise and offer to take a message."
-    return f"Transfer to {destination} started. Tell the caller you are connecting them now."
-
-
-async def _get_current_time(arguments: dict[str, Any], ctx: ToolExecutionContext) -> str:
-    """Models have no clock; without this they confidently invent dates."""
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
-    return f"Current UTC time is {now.strftime('%A, %d %B %Y at %H:%M')} UTC."
-
-
-BUILTIN_HANDLERS: dict[str, ToolHandler] = {
-    "end_call": _end_call,
-    "transfer_call": _transfer_call,
-    "get_current_time": _get_current_time,
-}
-
-
-#: Ready-made configs an operator can enable from the dashboard with one click.
-BUILTIN_TOOL_CONFIGS: dict[str, ToolConfig] = {
-    "end_call": ToolConfig(
-        name="end_call",
-        description=(
-            "End the phone call. Use only when the conversation is genuinely "
-            "finished or the caller asks to hang up."
-        ),
-        kind="builtin",
-        parameters=[
-            {
-                "name": "reason",
-                "type": "string",
-                "description": "Short reason the call is ending.",
-                "required": False,
-            }
-        ],  # type: ignore[list-item]
-        filler_phrase=None,
-    ),
-    "transfer_call": ToolConfig(
-        name="transfer_call",
-        description=(
-            "Transfer the caller to a human. Use when they explicitly ask for a "
-            "person or the request is outside what you can handle."
-        ),
-        kind="builtin",
-        parameters=[
-            {
-                "name": "destination",
-                "type": "string",
-                "description": "Phone number to transfer to. Omit to use the default.",
-                "required": False,
-            }
-        ],  # type: ignore[list-item]
-        filler_phrase="Let me connect you now.",
-    ),
-    "get_current_time": ToolConfig(
-        name="get_current_time",
-        description="Get the current date and time. Use before discussing scheduling.",
-        kind="builtin",
-        parameters=[],
-        filler_phrase=None,
-    ),
-}

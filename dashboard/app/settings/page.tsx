@@ -167,7 +167,7 @@ export default function SettingsPage() {
             <CardHeader title="Configuration reference" />
             <div className="space-y-2 font-mono text-[11px] text-[var(--text-dim)] leading-relaxed">
               <p>MASTER_KEY — credential encryption</p>
-              <p>DATABASE_URL — SQLite by default</p>
+              <p>DATABASE_URL — Postgres (with pgvector)</p>
               <p>LIVEKIT_URL / _API_KEY / _API_SECRET</p>
               <p>SIP_TRUNK_ID / SIP_DOMAIN</p>
               <p>API_KEY — control-plane auth</p>

@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+#: The docker compose ``postgres`` service, as reached from the host.
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://voiceos:voiceos@127.0.0.1:5432/voiceos"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -37,7 +40,16 @@ class Settings(BaseSettings):
     log_json: bool = False
 
     # -- control plane -----------------------------------------------------
-    database_url: str = Field(default=f"sqlite+aiosqlite:///{REPO_ROOT / 'data' / 'voiceos.db'}")
+    #: Runtime role (``voxa_app``): no DDL. Postgres 16 + pgvector only (A5).
+    database_url: str = Field(default=DEFAULT_DATABASE_URL)
+    #: Owner role (``voxa_owner``) used by the ``migrate`` service and by
+    #: development boots that run ``alembic upgrade head``. Falls back to
+    #: :attr:`database_url` when unset.
+    migrate_database_url: str | None = None
+    #: Open a fresh connection per use instead of pooling. The test suite sets
+    #: it because each test runs on its own event loop and asyncpg connections
+    #: cannot cross loops.
+    db_null_pool: bool = False
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     #: Comma-separated origins allowed to call the API.
@@ -114,6 +126,107 @@ class Settings(BaseSettings):
     #: Retain raw per-frame audio metrics. Verbose; useful when tuning barge-in.
     debug_audio_metrics: bool = False
 
+    # ======================================================================
+    #  Phase 1 public beta (ARCHITECTURE §16.2). Declared in W0-1 so every
+    #  workstream reads one definition; most are consumed by later work.
+    # ======================================================================
+
+    # -- access ------------------------------------------------------------
+    #: Operator key for CLI/admin scripts only; never handed to a browser (S1).
+    admin_api_key: str | None = None
+    #: Shared secret the dashboard proxy sends as ``X-Proxy-Auth`` (§9.2).
+    proxy_secret: str | None = None
+    #: Comma-separated addresses whose ``X-Forwarded-For`` is trusted (Caddy).
+    trusted_proxies: str = ""
+    #: Comma-separated Clerk ``azp`` values accepted on JWTs (S5).
+    auth_authorized_parties: str = ""
+    #: Open Google sign-up. False keeps the beta invite-only (§16.1).
+    signup_open: bool = False
+    max_new_workspaces_per_day: int = 100
+
+    # -- domain --------------------------------------------------------------
+    domain: str | None = None
+    acme_email: str | None = None
+    public_base_url: str | None = None
+
+    # -- telephony -----------------------------------------------------------
+    #: E.164 of the platform's shared DID (A4): personal_self, verification and
+    #: admin calls only. Migration 0007 moves it to the ``platform`` workspace.
+    shared_did: str | None = None
+    #: ``livekit`` (real calls) or ``fake`` (no network; forced under pytest).
+    telephony_backend: str = "livekit"
+
+    # -- compliance defaults ---------------------------------------------------
+    default_timezone: str = "Asia/Kolkata"
+    #: Comma-separated E.164 prefixes the gate allows (``COUNTRY_NOT_ALLOWED``).
+    allowed_dial_prefixes: str = "+91"
+    #: Recipient-local calling hours, ``HH:MM-HH:MM`` (wrap-around allowed).
+    calling_window: str = "09:00-21:00"
+    helpline_number: str = "14416"
+    compliance_allow_promotional: bool = False
+
+    # -- global pools, USD per day (§6.7) ---------------------------------------
+    pool_self_usd: float = 6.0
+    pool_sandbox_usd: float = 3.0
+    pool_approved_usd: float = 14.0
+    pool_platform_usd: float = 2.0
+    global_daily_calls: int = 400
+    global_hourly_spike_usd: float = 6.0
+
+    # -- per-user caps (§6.7) ----------------------------------------------------
+    self_daily_calls: int = 20
+    self_daily_minutes: int = 40
+    self_daily_usd: float = 0.40
+    sandbox_daily_usd: float = 0.25
+    approved_daily_calls: int = 50
+    approved_daily_minutes: int = 120
+    approved_daily_usd: float = 3.0
+    ws_daily_unique_targets: int = 30
+    #: Share of global concurrency reserved for personal_self calls.
+    personal_reserve_pct: int = 50
+    #: Hard ceiling on any call's duration, applied when compiling a plan.
+    max_call_seconds: int = 900
+
+    # -- verification and PIN (§11.1, §7.3) --------------------------------------
+    verify_per_target_daily: int = 2
+    verify_per_ws_daily: int = 3
+    claim_cooling_off_h: int = 72
+    pin_min_digits: int = 6
+    pin_daily_max_fails: int = 20
+
+    # -- LLM / embeddings ----------------------------------------------------------
+    #: ``provider:model`` for post-call analysis, through MeteredLLM (A11).
+    analysis_llm: str = "groq:openai/gpt-oss-20b"
+    embedder_url: str = "http://embedder:8100"
+
+    # -- connectors: app-level credentials (§7.1) ----------------------------------
+    telegram_bot_token: str | None = None
+    telegram_webhook_secret: str | None = None
+    telegram_bot_username: str | None = None
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    spotify_client_id: str | None = None
+    spotify_client_secret: str | None = None
+    platform_rapidapi_key: str | None = None
+    platform_razorpay_key_id: str | None = None
+    platform_razorpay_key_secret: str | None = None
+    platform_razorpay_webhook_secret: str | None = None
+
+    # -- feature flags ---------------------------------------------------------------
+    gmail_read: bool = False
+    connector_swiggy: bool = False
+
+    # -- notifications and ops ---------------------------------------------------------
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    healthcheck_ping_url: str | None = None
+    backup_gcs_bucket: str | None = None
+    admin_telegram_chat_id: str | None = None
+    sim_nightly_usd: float = 2.0
+
     @field_validator("log_level")
     @classmethod
     def _upper(cls, v: str) -> str:
@@ -131,7 +244,7 @@ class Settings(BaseSettings):
         "use the default".
         """
         if v is None or (isinstance(v, str) and not v.strip()):
-            return f"sqlite+aiosqlite:///{REPO_ROOT / 'data' / 'voiceos.db'}"
+            return DEFAULT_DATABASE_URL
         return v
 
     @field_validator(
@@ -148,6 +261,31 @@ class Settings(BaseSettings):
         "auth_jwks_url",
         "auth_audience",
         "service_token",
+        "migrate_database_url",
+        "admin_api_key",
+        "proxy_secret",
+        "domain",
+        "acme_email",
+        "public_base_url",
+        "shared_did",
+        "telegram_bot_token",
+        "telegram_webhook_secret",
+        "telegram_bot_username",
+        "google_oauth_client_id",
+        "google_oauth_client_secret",
+        "spotify_client_id",
+        "spotify_client_secret",
+        "platform_rapidapi_key",
+        "platform_razorpay_key_id",
+        "platform_razorpay_key_secret",
+        "platform_razorpay_webhook_secret",
+        "smtp_host",
+        "smtp_username",
+        "smtp_password",
+        "smtp_from",
+        "healthcheck_ping_url",
+        "backup_gcs_bucket",
+        "admin_telegram_chat_id",
         mode="before",
     )
     @classmethod
@@ -163,6 +301,35 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         """Allowed origins, parsed. Accepts a comma-separated list or ``*``."""
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @staticmethod
+    def _csv(value: str) -> list[str]:
+        return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        return self._csv(self.trusted_proxies)
+
+    @property
+    def authorized_party_list(self) -> list[str]:
+        return self._csv(self.auth_authorized_parties)
+
+    @property
+    def allowed_dial_prefix_list(self) -> list[str]:
+        return self._csv(self.allowed_dial_prefixes)
+
+    @property
+    def fake_telephony(self) -> bool:
+        """True when no real call may be placed (§1.1 rule 7).
+
+        ``TELEPHONY_BACKEND=fake`` selects it; running under pytest forces it
+        regardless, so a misconfigured test environment still cannot dial.
+        """
+        import os
+
+        return self.telephony_backend.strip().lower() == "fake" or bool(
+            os.environ.get("PYTEST_CURRENT_TEST")
+        )
 
     @property
     def is_production(self) -> bool:
