@@ -495,7 +495,7 @@ Stated plainly so nobody discovers it in a demo:
 
 ## Documentation
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — design decisions behind the
+- [`docs/ENGINE_DESIGN.md`](docs/ENGINE_DESIGN.md) — design decisions behind the
   engine, the failover model, and the deliberate limitations.
 - [`docs/TELEPHONY.md`](docs/TELEPHONY.md) — SIP trunk setup for Twilio,
   Telnyx, Plivo, Exotel and self-hosted carriers, plus troubleshooting.
