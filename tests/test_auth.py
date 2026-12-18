@@ -236,6 +236,43 @@ async def test_unknown_key_id_is_rejected_without_hammering_the_provider(provide
     assert calls <= 1
 
 
+@pytest.mark.parametrize(
+    "azp,accepted",
+    [
+        ("https://app.example.com", True),
+        ("https://evil.example.com", False),
+        ("https://app.example.com.evil.com", False),
+        ("", False),
+        (None, False),
+    ],
+)
+async def test_azp_must_be_an_authorised_party(keypair, azp, accepted):
+    """Another site on the same Clerk instance gets validly signed tokens too."""
+    private, public = keypair
+    provider = ClerkAuthProvider(
+        jwks_url="https://unused.example/jwks.json",
+        issuer=ISSUER,
+        # A trailing slash in the setting must not lock everyone out.
+        authorized_parties=["https://app.example.com/", "http://localhost:3000"],
+    )
+    provider._keys = {KID: public}
+    provider._fetched_at = time.monotonic()
+    token = _sign(private, {} if azp is None else {"azp": azp})
+
+    if accepted:
+        assert (await provider.verify(token)).external_id == "user_a"
+    else:
+        with pytest.raises(AuthError):
+            await provider.verify(token)
+
+
+async def test_a_token_issued_moments_ahead_of_our_clock_is_accepted(provider, keypair):
+    private, _ = keypair
+    now = int(time.time())
+    token = _sign(private, {"iat": now + 2, "nbf": now + 2})
+    assert (await provider.verify(token)).external_id == "user_a"
+
+
 # --------------------------------------------------------------------------- #
 #  Provider selection
 # --------------------------------------------------------------------------- #
@@ -274,6 +311,24 @@ def test_clerk_without_issuer_disables_identity(monkeypatch):
     auth.reset_auth_provider()
     try:
         assert auth.get_auth_provider() is None
+    finally:
+        auth.reset_auth_provider()
+
+
+def test_clerk_needs_authorised_parties_outside_development(monkeypatch):
+    from control_plane import auth
+    from core.config.settings import Settings
+
+    def provider_for(**kwargs):
+        settings = Settings(auth_provider="clerk", auth_issuer=ISSUER, **kwargs)
+        monkeypatch.setattr(auth, "get_settings", lambda: settings)
+        auth.reset_auth_provider()
+        return auth.get_auth_provider()
+
+    try:
+        assert provider_for(environment="production") is None
+        assert provider_for(environment="production", auth_authorized_parties="https://a.b")
+        assert provider_for(environment="development")
     finally:
         auth.reset_auth_provider()
 
