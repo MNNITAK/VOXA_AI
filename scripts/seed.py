@@ -38,6 +38,7 @@ from core.config.enums import (
 )
 from core.config.languages import INDIAN_LANGUAGE_CODES
 from core.config.schemas import (
+    default_llm_chain,
     AgentConfig,
     LanguageConfig,
     ProviderChain,
@@ -135,7 +136,7 @@ def demo_agents() -> list[tuple[str, str, AgentConfig]]:
                 voice=VoiceConfig(voice_id="21m00Tcm4TlvDq8ikWAM", voice_name="Rachel", stability=0.55),
                 stt=_chain((STTProviderId.DEEPGRAM, "nova-3"), (STTProviderId.ASSEMBLYAI, "universal-streaming")),
                 tts=_chain((TTSProviderId.ELEVENLABS, "eleven_flash_v2_5"), (TTSProviderId.CARTESIA, "sonic-2")),
-                llm=_chain((LLMProviderId.OPENAI, "gpt-4o-mini"), (LLMProviderId.GROQ, "llama-3.3-70b-versatile")),
+                llm=_chain((LLMProviderId.OPENAI, "gpt-4o-mini"), (LLMProviderId.GROQ, "openai/gpt-oss-20b")),
                 tools=list(BUILTIN_TOOL_CONFIGS.values()),
                 transfer_number="+14155550142",
                 temperature=0.7,
@@ -169,7 +170,7 @@ def demo_agents() -> list[tuple[str, str, AgentConfig]]:
                 voice=VoiceConfig(voice_id="ritu_hi_customer", voice_name="Ritu"),
                 stt=_chain((STTProviderId.SARVAM, "saaras:v4"), (STTProviderId.DEEPGRAM, "nova-3")),
                 tts=_chain((TTSProviderId.SARVAM, "bulbul:v4-flash")),
-                llm=_chain((LLMProviderId.GROQ, "llama-3.3-70b-versatile"), (LLMProviderId.OPENAI, "gpt-4o-mini")),
+                llm=default_llm_chain(),
                 tools=[BUILTIN_TOOL_CONFIGS["end_call"], BUILTIN_TOOL_CONFIGS["get_current_time"]],
             ),
         ),

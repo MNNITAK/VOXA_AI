@@ -429,6 +429,30 @@ def indian_stt_chain() -> ProviderChain:
     )
 
 
+def default_llm_chain() -> ProviderChain:
+    """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
+
+    Reasoning is switched off (Qwen) or kept low (gpt-oss) because on a call
+    every token of hidden thinking is silence the caller sits through.
+    """
+    return ProviderChain(
+        links=[
+            ProviderLink(
+                provider=LLMProviderId.GROQ,
+                model="qwen/qwen3.8-27b",
+                timeout_ms=3_500,
+                options={"extra_body": {"reasoning_effort": "none"}},
+            ),
+            ProviderLink(
+                provider=LLMProviderId.GROQ,
+                model="openai/gpt-oss-20b",
+                timeout_ms=4_000,
+                options={"extra_body": {"reasoning_effort": "low"}},
+            ),
+        ]
+    )
+
+
 def indian_tts_chain() -> ProviderChain:
     """Sarvam Bulbul only - the one voice that covers the Indian languages."""
     return ProviderChain(
@@ -479,16 +503,7 @@ class AgentConfig(_Base):
     #: Voice is latency-bound: the caller hears every millisecond before the
     #: first word. These defaults favour fast models; operators who want a more
     #: capable model can change it in the dashboard without touching code.
-    llm: ProviderChain = Field(
-        default_factory=lambda: ProviderChain(
-            links=[
-                ProviderLink(provider=LLMProviderId.OPENAI, model="gpt-4o-mini", timeout_ms=15_000),
-                ProviderLink(
-                    provider=LLMProviderId.ANTHROPIC, model="claude-haiku-4-5", timeout_ms=15_000
-                ),
-            ]
-        )
-    )
+    llm: ProviderChain = Field(default_factory=lambda: default_llm_chain())
 
     # -- CRM ---------------------------------------------------------------
     #: What this agent should learn about the caller. Defines the shape of the

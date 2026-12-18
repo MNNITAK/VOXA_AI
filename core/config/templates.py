@@ -81,6 +81,22 @@ _INDIAN_STACK: dict[str, Any] = {
         ]
     },
     "tts": {"links": [{"provider": "sarvam", "model": "bulbul:v4-flash", "timeout_ms": 6_000}]},
+    "llm": {
+        "links": [
+            {
+                "provider": "groq",
+                "model": "qwen/qwen3.8-27b",
+                "timeout_ms": 3_500,
+                "options": {"extra_body": {"reasoning_effort": "none"}},
+            },
+            {
+                "provider": "groq",
+                "model": "openai/gpt-oss-20b",
+                "timeout_ms": 4_000,
+                "options": {"extra_body": {"reasoning_effort": "low"}},
+            },
+        ]
+    },
     "language": {
         "input_language": "en-IN",
         "output_language": "en-IN",
@@ -255,12 +271,6 @@ GENERAL = AgentTemplate(
         # Same stack as the vertical templates, and for the same reason: an
         # agent that cannot dial on day one defeats a ten-minute setup.
         **_INDIAN_STACK,
-        "llm": {
-            "links": [
-                {"provider": "groq", "model": "llama-3.3-70b-versatile", "timeout_ms": 3_500},
-                {"provider": "groq", "model": "llama-3.1-8b-instant", "timeout_ms": 3_000},
-            ]
-        },
         "turn_detection": {
             "silence_ms": 600,
             "incomplete_sentence_silence_ms": 1_400,
@@ -417,12 +427,6 @@ DENTAL = AgentTemplate(
         # the full 8s timeout and then failed the turn outright, because there
         # was nowhere to fail over to. A shorter deadline plus a faster model
         # behind it turns a dead turn into a slightly duller answer.
-        "llm": {
-            "links": [
-                {"provider": "groq", "model": "llama-3.3-70b-versatile", "timeout_ms": 3_500},
-                {"provider": "groq", "model": "llama-3.1-8b-instant", "timeout_ms": 3_000},
-            ]
-        },
         "turn_detection": {
             # Two tiers, and the gap between them is the point.
             #
