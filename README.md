@@ -434,7 +434,13 @@ first — the compose file reads from it.
 For production:
 
 - Set `MASTER_KEY` and back it up.
-- Set `API_KEY` — the control plane is unauthenticated without it.
+- Set `ENVIRONMENT=production`. The control plane then refuses to start until
+  `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`,
+  `SERVICE_TOKEN` and `PROXY_SECRET` are set, and lists what is missing.
+- Give the dashboard `CLERK_SECRET_KEY`, `PROXY_SECRET` and, when building its
+  image, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`.
+- Deploy the control plane and the worker together, with no calls in progress.
+  `SERVICE_TOKEN` must be the same for both.
 - Point `DATABASE_URL` at Postgres (`postgresql+asyncpg://…`); no code change.
 - Set `LOG_JSON=true` for structured logs.
 - Run several workers against one control plane. Circuit-breaker state is

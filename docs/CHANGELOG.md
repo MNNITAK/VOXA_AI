@@ -4,6 +4,32 @@ Newest first.
 
 ## Unreleased
 
+### Changed (W0-2 secure access)
+- **Breaking, deploy together:** the control plane and the worker must be the
+  same version. LiveKit job metadata is now only `{call_id, call_token}`; the
+  worker fetches the plan and provider keys from `/internal/v1`. Both need
+  `SERVICE_TOKEN`.
+- **Breaking:** outside development the control plane refuses to start without
+  Clerk, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and
+  `PROXY_SECRET`. `/docs` and `/openapi.json` are development only.
+- **Breaking:** `API_KEY` is accepted nowhere. Scripts use `ADMIN_API_KEY`.
+- api: every route needs a signed-in user, except `/health` and
+  `GET /api/v1/public/meta/languages`. `/meta` and `/monitor` were open.
+- api: worker routes moved from `/api/v1` to `/internal/v1`: inbound resolve,
+  VAD chunks, monitor ingest. `POST /monitor/ingest/event` became
+  `POST /internal/v1/calls/{id}/ended` and needs that call's token.
+- api: `POST /monitor/tickets` issues the single-use ticket that
+  `WS /monitor/stream` now requires. The dashboard's `/api/ws-url`, which
+  handed the API key to any visitor, is gone.
+- api: `GET /meta/health` reports `auth_mode` instead of `api_key_set`.
+- auth: Clerk tokens must carry an `azp` from `AUTH_AUTHORIZED_PARTIES`.
+- dashboard: the proxy forwards the user's JWT and an allowlist of headers, and
+  holds no API key. Pages other than the landing and sign-in need a session.
+- calls: room names no longer contain the phone number. Calls are committed
+  before they are dispatched.
+- worker: a call it cannot start is reported as failed and hung up, instead of
+  leaving the caller in silence.
+
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`
   dropped). The default `DATABASE_URL` is now

@@ -12,6 +12,17 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       only "Google" as a sign-in method. Send Claude the *publishable key* (`pk_...`, not
       secret) and put the *secret key* (`sk_...`) on the server yourself:
       `ssh ubuntu@34.93.115.246` then add `CLERK_SECRET_KEY=...` to `~/voxa_ai/.env`.
+      The new version does not start in production without Clerk.
+- [ ] **Access settings on the server** (`~/voxa_ai/.env`), before deploying W0-2:
+      - `ENVIRONMENT=production`. Anything that reads as development leaves the API open.
+      - `SERVICE_TOKEN` and `PROXY_SECRET`: two different new values, each from
+        `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+      - `AUTH_PROVIDER=clerk`, `AUTO_PROVISION_WORKSPACE=true`,
+        `AUTH_ISSUER=<Clerk Frontend API URL>`,
+        `AUTH_AUTHORIZED_PARTIES=https://<dashboard domain>`,
+        `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_...`.
+      - Delete `API_KEY`. The old dashboard sent it to browsers, so treat it as
+        public: do not reuse its value for anything.
 - [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
       code), or open a Vobiz support ticket quoting origination URI
