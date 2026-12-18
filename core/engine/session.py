@@ -1368,9 +1368,14 @@ class VoiceSession:
                     await self.end_call("max_duration")
                     return
 
-                if self.state is not SessionState.LISTENING:
+                # Caller silence counts from when the agent stopped talking,
+                # not from session creation: outbound sessions start while the
+                # phone rings, and a long greeting can outlast the window.
+                if self.state is not SessionState.LISTENING or self.playback.is_draining:
+                    self.turn_detector.mark_agent_active()
                     continue
-                if self.turn_detector.has_pending_text or self.playback.is_draining:
+                self.turn_detector.mark_agent_active(self.playback.drained_at)
+                if self.turn_detector.has_pending_text:
                     continue
 
                 if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:

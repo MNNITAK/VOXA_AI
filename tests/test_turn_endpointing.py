@@ -500,3 +500,30 @@ def test_a_fresh_detector_reports_no_idle_time():
     assert det.idle_ms() < 1_000, (
         f"idle_ms() reports {det.idle_ms() / 1000 / 60:.0f} minutes on a new call"
     )
+
+
+def test_agent_speech_restarts_the_idle_clock():
+    """Ring time and the agent's own speech are not caller silence."""
+    det = detector(silence_timeout_ms=10_000)
+    det._last_speech_at -= 30.0  # session created while the phone rang
+    det._agent_active_at -= 30.0
+    assert det.idle_ms() >= 29_000
+
+    det.mark_agent_active()
+    assert det.idle_ms() < 1_000
+
+
+def test_mark_agent_active_never_moves_the_clock_backwards():
+    det = detector()
+    now = time.monotonic()
+    det.mark_agent_active(now)
+    det.mark_agent_active(now - 60.0)  # stale drain timestamp
+    assert det.idle_ms() < 1_000
+
+
+def test_agent_activity_does_not_touch_endpointing_silence():
+    """The re-prompt clock is separate from the clock endpointing reads."""
+    det = detector()
+    before = det._last_speech_at
+    det.mark_agent_active(time.monotonic() + 1.0)
+    assert det._last_speech_at == before
