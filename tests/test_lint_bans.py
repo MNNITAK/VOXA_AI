@@ -30,6 +30,18 @@ def test_repository_passes() -> None:
         ("sip-dial", "scripts/x.py", "from livekit.protocol.sip import CreateSIPParticipantRequest"),
         ("sip-dial", "core/engine/x.py", "post(base + '/twirp/livekit.SIP/CreateSIPParticipant')"),
         ("sip-dial", "a_new_package/x.py", "getattr(c.sip, 'create_sip_participant')(r)"),
+        ("sip-dial", "worker/agent.py", "ctx.add_sip_participant(call_to=n, trunk_id=t)"),
+        ("sip-dial", "worker/agent.py", "from livekit.agents.beta.workflows import WarmTransferTask"),
+        ("sip-dial", "worker/agent.py", "workflows.TwilioConnectorWarmTransferTask(n)"),
+        ("sip-dial", "control_plane/x.py", "lk.connector.dial_whatsapp_call(r)"),
+        ("legacy-dial", "control_plane/leads/x.py", "from control_plane.services import calls as c\nc.launch(s)"),
+        ("legacy-dial", "control_plane/leads/x.py", "from control_plane.services.calls import launch_batch"),
+        ("legacy-dial", "control_plane/leads/x.py", "from control_plane.services.calls import launch as go"),
+        ("legacy-dial", "control_plane/leads/x.py", "from control_plane.services import calls\ncalls._dispatch(s)"),
+        ("legacy-dial", "control_plane/leads/x.py", "from control_plane.services.calls import _dispatch"),
+        ("legacy-dial", "control_plane/leads/x.py", "import control_plane.services.calls\ncontrol_plane.services.calls._dispatch(s)"),
+        ("legacy-dial", "control_plane/leads/x.py", "calls.retry_failed(s, i)"),
+        ("legacy-dial", "control_plane/leads/x.py", "getattr(calls, 'launch')(s)"),
         ("sip-transfer", "control_plane/api/calls.py", "c.sip.transfer_sip_participant(r)"),
         ("place-call", "control_plane/api/calls.py", "telephony.place_call(p, plan, j)"),
         ("place-call", "control_plane/personal/x.py", "from t import place_call as ring"),
@@ -43,6 +55,19 @@ def test_repository_passes() -> None:
         ("raw-sql", "control_plane/leads/x.py", "from sqlalchemy import text as t\nt(f'SELECT {x}')"),
         ("raw-sql", "scripts/x.py", "import sqlalchemy as sa\nsa.text('DELETE FROM agents')"),
         ("raw-sql", "scripts/x.py", "conn.exec_driver_sql('DELETE FROM agents')"),
+        ("raw-sql", "control_plane/x.py", "from sqlalchemy import text\ntext('SELECT 1 FROM CALLS')"),
+        ("raw-sql", "control_plane/x.py", "from sqlalchemy import literal_column\nliteral_column('(SELECT 1 FROM calls)')"),
+        ("raw-sql", "control_plane/x.py", "from control_plane.db.sql import text\ntext('DELETE FROM calls')"),
+        ("raw-sql", "control_plane/x.py", "await conn.execute('DELETE FROM calls')"),
+        ("raw-sql", "control_plane/x.py", "await conn.fetchrow('select * from public.\"calls\"')"),
+        ("raw-sql", "control_plane/x.py", "Q = 'UPDATE calls SET x = 1'\nconn.execute(Q)"),
+        ("session-get", "control_plane/api/x.py", "s.get(entity=Call, ident=i)"),
+        ("sql-now", "control_plane/jobs/x.py", "from sqlalchemy import func as f\nf.now()"),
+        ("sql-now", "control_plane/jobs/x.py", "from sqlalchemy.sql.functions import now"),
+        ("scheduler-imports", "control_plane/scheduler/x.py", "import control_plane.connectors.registry"),
+        ("scheduler-imports", "control_plane/scheduler/x.py", "from control_plane.services import calls"),
+        ("scheduler-imports", "control_plane/scheduler/x.py", "from control_plane.services.calls import finalise"),
+        ("scheduler-imports", "control_plane/scheduler/x.py", "from ..services import calls"),
         ("sql-now", "control_plane/scheduler/claim.py", "q = 'SELECT 1 WHERE due <= now()'"),
         ("sql-now", "control_plane/scheduler/x.py", "select(B).where(B.due <= func.now())"),
         ("sql-now", "control_plane/jobs/x.py", "sa.func.current_timestamp()"),
@@ -71,6 +96,12 @@ def test_banned(rule: str, path: str, source: str) -> None:
         ("control_plane/x.py", "from sqlalchemy import text\ntext(\"status = 'queued'\")"),
         ("control_plane/scheduler/claim.py", "from sqlalchemy import text\ntext('SELECT 1 FROM calls')"),
         ("control_plane/scheduler/x.py", "now = clock.now()"),
+        ("control_plane/scheduler/x.py", "from control_plane.services import telephony\nfrom . import claim"),
+        ("control_plane/scheduler/x.py", "from control_plane.jobs import queue\nfrom core.utils.clock import Clock"),
+        ("control_plane/events/x.py", "await self._dispatch(event)"),
+        ("control_plane/x.py", "emit(action='launch')\nlaunched = x.launched"),
+        ("control_plane/x.py", "await http.fetch('/api/v1/calls')\nawait tools.execute('calls')"),
+        ("control_plane/x.py", "await session.execute(stmt)\nawait conn.fetchval('SELECT 1')"),
         ("control_plane/api/x.py", "func.now()"),
     ],
 )
@@ -113,3 +144,35 @@ def test_platform_read_allowlist_matches_the_module() -> None:
     for module in ALLOWED_MODULES:
         path = module.replace(".", "/") + "/x.py"
         assert any(path.startswith(allowed) for allowed in ban.allowed if allowed.endswith("/"))
+
+
+def test_every_livekit_helper_that_dials_is_banned() -> None:
+    """A new SDK helper around a dial or transfer must be added to the bans."""
+    import ast
+
+    import livekit.agents
+    import livekit.api
+
+    banned = {
+        name for ban in lint_bans.SYMBOL_BANS if ban.rule in {"sip-dial", "sip-transfer"} for name in ban.names
+    }
+    primitives = {
+        "CreateSIPParticipantRequest",
+        "TransferSIPParticipantRequest",
+        "ConnectTwilioCallRequest",
+        "DialWhatsAppCallRequest",
+        "create_sip_participant",
+        "transfer_sip_participant",
+        "connect_twilio_call",
+        "dial_whatsapp_call",
+    }
+    helpers = set()
+    for package in (livekit.agents, livekit.api):
+        for file in Path(package.__file__).parent.rglob("*.py"):
+            for node, function in lint_bans._walk(ast.parse(file.read_text())):
+                if isinstance(node, ast.Name | ast.Attribute) and primitives & set(lint_bans._names(node)):
+                    # The class when the method is private, else the method.
+                    *classes, last = function.split(".")
+                    helpers.add(classes[0] if classes and last.startswith("_") else last)
+    assert {"add_sip_participant", "WarmTransferTask"} <= helpers  # the scan works
+    assert helpers - {"<module>"} <= banned

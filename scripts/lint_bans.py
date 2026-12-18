@@ -11,7 +11,15 @@ each entry with the workstream that removes it. An entry that no longer matches
 anything is an error: delete it in the same PR. Do not add entries for new code.
 
 These are tripwires for honest mistakes, not a sandbox: code that sets out to
-hide a name from a syntax-tree scan can.
+hide a name from a syntax-tree scan can. Known limits:
+
+* ``from module import *``, and a banned name re-exported under another name.
+* Calls made by name through a registry, a subprocess, or a hand-written HTTP
+  client that builds the SIP endpoint's path from pieces.
+* SQL strings built at run time and passed to a driver method (``conn.execute(sql)``),
+  COPY through ``copy_records_to_table``, and views or functions over tenant tables.
+* A session under an unusual name whose model argument is a variable:
+  ``s.get(model, id)``.
 """
 
 from __future__ import annotations
@@ -38,14 +46,33 @@ class SymbolBan:
     why: str
     #: Directories the rule covers; empty means the whole repository.
     within: tuple[str, ...] = ()
+    #: The names are ordinary words, so as strings they count only inside ``getattr``.
+    words: bool = False
 
 
 TELEPHONY = "control_plane/services/telephony.py"
+LEGACY_CALLS = "control_plane/services/calls.py"
 
 SYMBOL_BANS = (
     SymbolBan(
         "sip-dial",
-        frozenset({"create_sip_participant", "CreateSIPParticipantRequest", "CreateSIPParticipant"}),
+        frozenset(
+            {
+                "create_sip_participant",
+                "CreateSIPParticipantRequest",
+                "CreateSIPParticipant",
+                # LiveKit helpers that dial; tests check this list against the installed SDK.
+                "add_sip_participant",
+                "WarmTransferTask",
+                "TwilioConnectorWarmTransferTask",
+                "connect_twilio_call",
+                "ConnectTwilioCallRequest",
+                "ConnectTwilioCall",
+                "dial_whatsapp_call",
+                "DialWhatsAppCallRequest",
+                "DialWhatsAppCall",
+            }
+        ),
         (TELEPHONY,),
         "only services/telephony.py may dial (§6.8)",
     ),
@@ -60,6 +87,13 @@ SYMBOL_BANS = (
         frozenset({"place_call"}),
         (TELEPHONY, "control_plane/scheduler/dialer.py", "control_plane/sim/"),
         "only the scheduler's dialer and sim/ may call place_call (§6.8)",
+    ),
+    SymbolBan(
+        "legacy-dial",
+        frozenset({"launch", "launch_batch", "retry_failed"}),
+        (LEGACY_CALLS,),
+        "legacy dial path around the brief dialer; no new callers (§5)",
+        words=True,
     ),
     SymbolBan(
         "dial-permit",
@@ -95,6 +129,27 @@ SYMBOL_BANS = (
 RAW_SQL_ALLOWED = ("control_plane/scheduler/claim.py", "control_plane/db/migrate.py")
 API_DIR = "control_plane/api/"
 CLOCK_INJECTED_DIRS = ("control_plane/scheduler/", "control_plane/jobs/")
+SCHEDULER_DIR = "control_plane/scheduler/"
+#: What the scheduler may import from the control plane (§1.3): four packages,
+#: the leaf modules and the database. import-linter cannot say this: it has no
+#: allow-list, and its layers would also judge what those packages import.
+SCHEDULER_IMPORTS = tuple(
+    f"control_plane.{name}"
+    for name in (
+        "scheduler",
+        "briefs",
+        "compliance",
+        "jobs",
+        "services.telephony",
+        "auth",
+        "crypto",
+        "db",
+        "events",
+        "metering",
+        "security",
+        "tenancy",
+    )
+)
 SQL_CLOCK = re.compile(
     r"\b(now|clock_timestamp|statement_timestamp|transaction_timestamp)\s*\(\s*\)"
     r"|\b(current_timestamp|localtimestamp)\b",
@@ -108,6 +163,9 @@ SQL_CLOCK_FUNCS = {
     "statement_timestamp",
     "transaction_timestamp",
 }
+SQL_TEXT_FUNCS = {"text", "TextClause", "literal_column"}
+#: asyncpg and DB-API methods that take a statement string.
+DRIVER_METHODS = {"execute", "executemany", "fetch", "fetchrow", "fetchval", "cursor", "prepare", "scalar", "scalars"}
 TENANT_MIXINS = {"WorkspaceMixin", "OptionalWorkspaceMixin"}
 
 Key = tuple[str, str, str]  # rule, file, enclosing function
@@ -120,6 +178,17 @@ def _exceptions(rule: str, path: str, owner: str, *functions: str) -> dict[Key, 
 #: Temporary. (rule, file, enclosing function) -> workstream that removes it.
 EXCEPTIONS: dict[Key, str] = {
     **_exceptions("place-call", "control_plane/services/calls.py", "W0-3, then F2", "_dispatch"),
+    **_exceptions(
+        "legacy-dial",
+        "control_plane/api/calls.py",
+        "W0-3, then F2",
+        "create_call",
+        "create_batch",
+        "retry_call",
+        "retry_all_failed",
+    ),
+    **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "W0-3, then F2", "start_campaign"),
+    **_exceptions("legacy-dial", "scripts/make_test_agent.py", "W0-3, then F2", "run"),
     **_exceptions("provider-chain", "control_plane/api/providers.py", "F3", "list_voices", "test_chain"),
     **_exceptions("provider-chain", "control_plane/services/credentials.py", "F3", "_probe"),
     **_exceptions(
@@ -220,7 +289,7 @@ def _sql_text_names(tree: ast.AST) -> tuple[set[str], set[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "sqlalchemy":
             for alias in node.names:
-                if alias.name in {"text", "TextClause"}:
+                if alias.name in SQL_TEXT_FUNCS:
                     functions.add(alias.asname or alias.name)
                 else:
                     modules.add(alias.asname or alias.name)
@@ -241,8 +310,71 @@ def _is_raw_sql(call: ast.Call, functions: set[str], modules: set[str]) -> bool:
         root = func.value
         while isinstance(root, ast.Attribute):
             root = root.value
-        return func.attr == "text" and isinstance(root, ast.Name) and root.id in modules
+        return func.attr in SQL_TEXT_FUNCS and isinstance(root, ast.Name) and root.id in modules
     return False
+
+
+def _takes_sql(call: ast.Call) -> bool:
+    """Calls that look like a driver method, or like ``text`` re-exported by a local module."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id in SQL_TEXT_FUNCS
+    return isinstance(call.func, ast.Attribute) and call.func.attr in SQL_TEXT_FUNCS | DRIVER_METHODS
+
+
+def _string_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level ``NAME = "..."``."""
+    return {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+
+
+def _sql_argument(call: ast.Call, constants: Mapping[str, str]) -> str | None:
+    """The statement a call is given, if it is a literal or a module-level constant."""
+    sql = call.args[0] if call.args else next((k.value for k in call.keywords), None)
+    if isinstance(sql, ast.Name):
+        return constants.get(sql.id)
+    return sql.value if isinstance(sql, ast.Constant) and isinstance(sql.value, str) else None
+
+
+def _func_aliases(tree: ast.AST) -> set[str]:
+    """Names ``sqlalchemy.func`` goes by in this file."""
+    return {"func"} | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name == "func" and alias.asname
+    }
+
+
+def _legacy_calls_aliases(tree: ast.AST) -> set[str]:
+    """Names the module ``services.calls`` goes by in this file."""
+    aliases = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "services":
+            aliases |= {a.asname or a.name for a in node.names if a.name == "calls"}
+        elif isinstance(node, ast.Import):
+            aliases |= {a.asname or "calls" for a in node.names if a.name.endswith("services.calls")}
+    return aliases
+
+
+def _is_private_dispatch(node: ast.AST, legacy_modules: set[str]) -> bool:
+    """``_dispatch`` of services.calls. Other classes may have a method of that name."""
+    if isinstance(node, ast.ImportFrom):
+        return (node.module or "").endswith("services.calls") and any(
+            alias.name == "_dispatch" for alias in node.names
+        )
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "_dispatch"
+        and bool(legacy_modules & set(_names(node.value)))
+    )
 
 
 def _is_model_get(call: ast.Call) -> bool:
@@ -254,9 +386,20 @@ def _is_model_get(call: ast.Call) -> bool:
     name = receiver.id if isinstance(receiver, ast.Name) else getattr(receiver, "attr", "")
     if "session" in name.lower() or name == "db":
         return True
-    first = call.args[0] if call.args else None
+    entity = next((k.value for k in call.keywords if k.arg == "entity"), None)
+    first = call.args[0] if call.args else entity
     model = first.id if isinstance(first, ast.Name) else getattr(first, "attr", "")
     return model[:1].isupper() and not model.isupper()
+
+
+def _imported(node: ast.AST, path: str) -> Iterator[str]:
+    """Full dotted names an import statement brings in, relative imports resolved."""
+    if isinstance(node, ast.Import):
+        yield from (alias.name for alias in node.names)
+    elif isinstance(node, ast.ImportFrom):
+        package = path.split("/")[: -node.level] if node.level else []
+        module = ".".join([*package, *([node.module] if node.module else [])])
+        yield from (f"{module}.{alias.name}" for alias in node.names)
 
 
 def tenant_tables(root: Path) -> set[str]:
@@ -283,8 +426,14 @@ def check_source(source: str, path: str, tables: set[str]) -> list[Violation]:
     tree = ast.parse(source, filename=path)
     docstrings = _docstrings(tree)
     sql_functions, sql_modules = _sql_text_names(tree)
-    mentions_tenant_table = re.compile(
-        r"\b(" + "|".join(map(re.escape, sorted(tables))) + r")\b" if tables else r"(?!)"
+    func_names = _func_aliases(tree)
+    legacy_modules = _legacy_calls_aliases(tree)
+    constants = _string_constants(tree)
+    table = "|".join(map(re.escape, sorted(tables))) or r"(?!)"
+    mentions_tenant_table = re.compile(rf"\b({table})\b", re.IGNORECASE)
+    statement_on_tenant_table = re.compile(
+        rf"\b(?:from|join|into|update|truncate|table|copy)\s+(?:only\s+)?(?:\"?\w+\"?\.)?\"?({table})\b",
+        re.IGNORECASE,
     )
     bans = [
         ban
@@ -303,21 +452,44 @@ def check_source(source: str, path: str, tables: set[str]) -> list[Violation]:
 
         names = set(_names(node))
         for ban in bans:
+            if ban.words and isinstance(node, ast.Constant):
+                continue
             for name in sorted(names & ban.names):
                 report(ban.rule, f"`{name}`: {ban.why}")
 
+        if path != LEGACY_CALLS and _is_private_dispatch(node, legacy_modules):
+            report("legacy-dial", "`_dispatch` is private to services/calls.py and dials (§5)")
+
         if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) > 1:
+                wanted = set(_names(node.args[1]))
+                for ban in bans:
+                    if ban.words and wanted & ban.names:
+                        report(ban.rule, f"getattr of {sorted(wanted & ban.names)}: {ban.why}")
             if path.startswith(API_DIR) and _is_model_get(node):
                 report(
                     "session-get",
                     "`session.get()` in a router: load it with tenancy.queries.get_scoped (§2.2)",
                 )
-            if not _inside(path, RAW_SQL_ALLOWED) and _is_raw_sql(node, sql_functions, sql_modules):
-                sql = node.args[0] if node.args else None
-                if not isinstance(sql, ast.Constant) or not isinstance(sql.value, str):
-                    report("raw-sql", "raw SQL that is not one string literal cannot be checked (§2.2)")
-                elif table := mentions_tenant_table.search(sql.value):
-                    report("raw-sql", f"raw SQL on tenant table `{table[1]}` skips the guard (§2.2)")
+            if not _inside(path, RAW_SQL_ALLOWED):
+                sql = _sql_argument(node, constants)
+                hit = None
+                if _is_raw_sql(node, sql_functions, sql_modules):
+                    if sql is None:
+                        report("raw-sql", "raw SQL that is not a string literal cannot be checked (§2.2)")
+                    else:
+                        hit = mentions_tenant_table.search(sql)
+                elif sql is not None and _takes_sql(node):
+                    hit = statement_on_tenant_table.search(sql)
+                if hit:
+                    report("raw-sql", f"raw SQL on tenant table `{hit[1]}` skips the guard (§2.2)")
+
+        if path.startswith(SCHEDULER_DIR):
+            for module in _imported(node, path):
+                if module.startswith("control_plane") and not any(
+                    f"{module}.".startswith(f"{allowed}.") for allowed in SCHEDULER_IMPORTS
+                ):
+                    report("scheduler-imports", f"the scheduler may not import `{module}` (§1.3)")
 
         if _inside(path, CLOCK_INJECTED_DIRS):
             in_string = (
@@ -329,9 +501,14 @@ def check_source(source: str, path: str, tables: set[str]) -> list[Violation]:
                 isinstance(node, ast.Attribute)
                 and node.attr in SQL_CLOCK_FUNCS
                 and isinstance(node.value, ast.Name | ast.Attribute)
-                and "func" in set(_names(node.value))
+                and func_names & set(_names(node.value))
             )
-            if in_string or in_func:
+            in_import = (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").startswith("sqlalchemy")
+                and any(alias.name in SQL_CLOCK_FUNCS for alias in node.names)
+            )
+            if in_string or in_func or in_import:
                 report("sql-now", "scheduling SQL takes the injected clock as a parameter (§1.1)")
     return found
 
