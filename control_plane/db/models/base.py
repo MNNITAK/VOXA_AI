@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import DateTime, String
+from sqlalchemy.dialects import postgresql as postgresql_dialect
+from sqlalchemy.types import UserDefinedType
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 #: The workspace that held every row before tenancy existed. The admin claims it
@@ -64,3 +66,41 @@ class PlatformMixin:
     """
 
     __platform_table__ = True
+
+
+class Vector(UserDefinedType):
+    """pgvector ``vector(n)`` column (extension created in migration 0013).
+
+    A minimal type instead of the ``pgvector`` package: the control plane
+    stores and queries embeddings (the ``embedder`` service computes them), and
+    the bind/result processors below are all that requires. Values are lists of
+    floats on the Python side and the ``[x,y,…]`` text form on the wire.
+    """
+
+    cache_ok = True
+
+    def __init__(self, dim: int | None = None) -> None:
+        self.dim = dim
+
+    def get_col_spec(self, **kw: object) -> str:
+        return "VECTOR" if self.dim is None else f"VECTOR({self.dim})"
+
+    def bind_processor(self, dialect):  # noqa: ANN001, ANN201
+        def process(value):  # noqa: ANN001, ANN202
+            if value is None or isinstance(value, str):
+                return value
+            return "[" + ",".join(repr(float(x)) for x in value) + "]"
+
+        return process
+
+    def result_processor(self, dialect, coltype):  # noqa: ANN001, ANN201
+        def process(value):  # noqa: ANN001, ANN202
+            if value is None or not isinstance(value, str):
+                return value
+            return [float(x) for x in value.strip("[]").split(",") if x]
+
+        return process
+
+
+# Let reflection (alembic check) recognise the column type.
+postgresql_dialect.base.ischema_names["vector"] = Vector
