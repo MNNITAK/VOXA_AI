@@ -73,7 +73,7 @@ class VadSession(Base, TimestampMixin, WorkspaceMixin):
     __table_args__ = (Index("ix_vad_sessions_agent", "agent_id"),)
 
 
-class VadChunk(Base):
+class VadChunk(Base, WorkspaceMixin):
     """A compressed run of frames.
 
     One row per few seconds of audio rather than one per 20 ms frame: at 50

@@ -15,9 +15,11 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from control_plane.db.models.base import Base, TimestampMixin, WorkspaceMixin, _uuid
+from control_plane.db.models.base import Base, PlatformMixin, TimestampMixin, WorkspaceMixin, _uuid
+from core.config.enums import TrustLevel
 
 if TYPE_CHECKING:
     from control_plane.db.models.calls import Call
@@ -59,7 +61,17 @@ class Workspace(Base, TimestampMixin):
     #: hand-created and self-hosted workspaces are unaffected.
     clerk_org_id: Mapped[str | None] = mapped_column(String(64), index=True, unique=True)
 
-    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    #: IANA zone. No implicit UTC (B9): set at bootstrap from the owner's
+    #: browser, NULL until then.
+    timezone: Mapped[str | None] = mapped_column(String(64))
+    #: sandbox / approved / suspended (A3). New workspaces start in sandbox.
+    trust_level: Mapped[str] = mapped_column(
+        String(16), default=TrustLevel.SANDBOX, server_default=TrustLevel.SANDBOX.value
+    )
+    #: Free-form workspace preferences (caps overrides, defaults).
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    #: The user this one-per-user workspace belongs to (scope correction).
+    owner_user_id: Mapped[str | None] = mapped_column(String(36), index=True)
     #: What the customer is billed per minute. Recorded per workspace so a
     #: price change never silently re-rates an existing agreement.
     rate_per_minute_usd: Mapped[float] = mapped_column(Float, default=0.045)
@@ -137,7 +149,7 @@ class Agent(Base, TimestampMixin, WorkspaceMixin):
 # --------------------------------------------------------------------------- #
 
 
-class Credential(Base, TimestampMixin):
+class Credential(Base, TimestampMixin, PlatformMixin):
     """An encrypted provider API key.
 
     The plaintext secret is never stored or returned by the API - only
@@ -165,7 +177,7 @@ class Credential(Base, TimestampMixin):
 # --------------------------------------------------------------------------- #
 
 
-class ProviderProfile(Base, TimestampMixin):
+class ProviderProfile(Base, TimestampMixin, PlatformMixin):
     """A named, reusable failover ladder.
 
     Lets an operator define "Mandarin stack" once and attach it to many agents,

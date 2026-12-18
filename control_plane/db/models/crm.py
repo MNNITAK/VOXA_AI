@@ -20,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from control_plane.db.models.base import Base, TimestampMixin, WorkspaceMixin, _now, _uuid
-from core.config.enums import ContactStage
+from core.config.enums import ContactStage, RoutingStrategy, UnknownCallerPolicy
 
 
 # --------------------------------------------------------------------------- #
@@ -60,6 +60,9 @@ class Contact(Base, TimestampMixin, WorkspaceMixin):
     notes: Mapped[str] = mapped_column(Text, default="")
     #: Suppression list. Checked before any outbound dial.
     do_not_call: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: IANA zone of the person, for calling hours (§6.2 row 12).
+    timezone: Mapped[str | None] = mapped_column(String(64))
+    language: Mapped[str | None] = mapped_column(String(16))
 
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -105,5 +108,22 @@ class PhoneNumber(Base, TimestampMixin, WorkspaceMixin):
     sip_trunk_id: Mapped[str | None] = mapped_column(String(64))
     monthly_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # -- routing and registration (0007) -----------------------------------
+    #: fixed_agent (workspace DID) or by_caller_id (the shared DID, §10).
+    routing_strategy: Mapped[str] = mapped_column(
+        String(24), default=RoutingStrategy.FIXED_AGENT, server_default=RoutingStrategy.FIXED_AGENT.value
+    )
+    unknown_caller_policy: Mapped[str] = mapped_column(
+        String(16), default=UnknownCallerPolicy.REJECT, server_default=UnknownCallerPolicy.REJECT.value
+    )
+    fallback_agent_id: Mapped[str | None] = mapped_column(String(36))
+    #: LiveKit outbound trunk for this DID; required for third-party outbound.
+    outbound_trunk_id: Mapped[str | None] = mapped_column(String(64))
+    #: Admin-recorded DLT/header registration (A3, finding 4).
+    registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    registration_ref: Mapped[str | None] = mapped_column(String(255))
+    #: The platform's shared DID: only personal_self, verification and admin calls.
+    is_shared: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     __table_args__ = (Index("ix_numbers_workspace_active", "workspace_id", "is_active"),)

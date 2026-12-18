@@ -13,10 +13,11 @@ from sqlalchemy import (
     Integer,
     String,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from control_plane.db.models.base import Base, TimestampMixin, WorkspaceMixin, _uuid
-from core.config.enums import CallStatus, CampaignStatus
+from core.config.enums import CallStatus, CampaignKind, CampaignStatus
 
 if TYPE_CHECKING:
     from control_plane.db.models.calls import Call
@@ -45,6 +46,13 @@ class Campaign(Base, TimestampMixin, WorkspaceMixin):
     #: Per-call overrides applied to the agent config.
     overrides: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
+    #: campaign (CSV dial list) or intent_batch (B6 scheduled-intent briefs).
+    kind: Mapped[str] = mapped_column(
+        String(16), default=CampaignKind.CAMPAIGN, server_default=CampaignKind.CAMPAIGN.value
+    )
+    #: Brief fields applied to every brief the campaign materialises.
+    brief_template: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
     total_contacts: Mapped[int] = mapped_column(Integer, default=0)
     completed_contacts: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -54,7 +62,7 @@ class Campaign(Base, TimestampMixin, WorkspaceMixin):
     )
 
 
-class CampaignContact(Base, TimestampMixin):
+class CampaignContact(Base, TimestampMixin, WorkspaceMixin):
     """One row of an uploaded CSV / contact list.
 
     Deliberately still its own table rather than a many-to-many on

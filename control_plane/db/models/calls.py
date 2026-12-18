@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -18,7 +19,14 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from control_plane.db.models.base import Base, TimestampMixin, WorkspaceMixin, _uuid
-from core.config.enums import CallDirection, CallOutcome, CallStatus, Sentiment
+from core.config.enums import (
+    CallDirection,
+    CallOutcome,
+    CallStatus,
+    FinalSource,
+    Principal,
+    Sentiment,
+)
 
 if TYPE_CHECKING:
     from control_plane.db.models.campaigns import Campaign
@@ -80,6 +88,31 @@ class Call(Base, TimestampMixin, WorkspaceMixin):
     call_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     attempt: Mapped[int] = mapped_column(Integer, default=1)
 
+    # -- briefs, principal and lifecycle (0007) ----------------------------
+    #: The Call Brief and attempt that placed this call (A6). NULL for inbound,
+    #: web and pre-brief calls.
+    brief_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    attempt_id: Mapped[str | None] = mapped_column(String(36))
+    principal: Mapped[str] = mapped_column(
+        String(16), default=Principal.UNKNOWN, server_default=Principal.UNKNOWN.value
+    )
+    principal_user_id: Mapped[str | None] = mapped_column(String(36))
+    pin_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: sha256 of the per-call token minted at dispatch (§4.4). Never the token.
+    call_token_hash: Mapped[str | None] = mapped_column(String(64))
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: none / reconciled / reported; upgrades one way only (§5.7).
+    final_source: Mapped[str] = mapped_column(
+        String(16), default=FinalSource.NONE, server_default=FinalSource.NONE.value
+    )
+    finalised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    analysis_rev: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    analysis_status: Mapped[str | None] = mapped_column(String(16))
+    ended_reason: Mapped[str | None] = mapped_column(String(64))
+    sip_status_code: Mapped[int | None] = mapped_column(Integer)
+    #: Verification calls: transcript replaced, no monitor events (§11.1 P1).
+    redacted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
     agent: Mapped["Agent | None"] = relationship(back_populates="calls")
     campaign: Mapped["Campaign | None"] = relationship(back_populates="calls")
 
@@ -88,4 +121,6 @@ class Call(Base, TimestampMixin, WorkspaceMixin):
         Index("ix_calls_started", "started_at"),
         Index("ix_calls_agent", "agent_id"),
         Index("ix_calls_campaign", "campaign_id"),
+        Index("ix_calls_workspace_created", "workspace_id", "created_at"),
+        Index("ix_calls_phone_created", "phone_number", "created_at"),
     )
