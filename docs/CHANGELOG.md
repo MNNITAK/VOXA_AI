@@ -11,7 +11,8 @@ Newest first.
 - sim: `control_plane/sim` has the `fake` dial backend with scripted outcomes, an
   in-memory attempt journal, crash points for every journal step, and a headless
   call from compliance gate to stored record. It refuses to run in production.
-- bench: `python -m bench.engine_latency --check` gates engine latency at +10%.
+- bench: `python -m bench.engine_latency --check` gates modelled engine latency at
+  +20 ms. CPU cost is advisory unless the base was measured in the same job.
 - engine: dataclass timestamps resolve `time.*` when called, so a virtual clock
   applies to them. No behaviour change.
 - docs: `docs/SIM_HARNESS.md`.
