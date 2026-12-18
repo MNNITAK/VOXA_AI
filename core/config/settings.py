@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: Local development database (docker compose ``postgres`` service).
-DEFAULT_DATABASE_URL = "postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa"
+#: The docker compose ``postgres`` service, as reached from the host.
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://voiceos:voiceos@127.0.0.1:5432/voiceos"
 
 
 class Settings(BaseSettings):
