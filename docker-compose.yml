@@ -18,8 +18,9 @@ services:
       POSTGRES_USER: voiceos
       POSTGRES_PASSWORD: voiceos
       POSTGRES_DB: voiceos
+    # Loopback only: the default credentials are public.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - voiceos-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -27,6 +28,26 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # One-shot schema upgrade; never started by `up`:
+  #
+  #   docker compose run --rm migrate
+  #
+  # Connects with MIGRATE_DATABASE_URL (voxa_owner) when set, else DATABASE_URL.
+  # A database that predates Alembic is refused: see docs/ARCHITECTURE.md §16.3.
+  migrate:
+    build: .
+    profiles: [migrate]
+    restart: "no"
+    env_file: [.env]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    command: ["alembic", "upgrade", "head"]
 
   control-plane:
     build: .
@@ -60,6 +81,14 @@ services:
     depends_on:
       control-plane:
         condition: service_healthy
+    # The image's own check probes the control plane's port; the worker answers
+    # on livekit-agents' production port.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     command: ["python", "-m", "worker.agent", "start"]
 
   dashboard:

@@ -24,8 +24,12 @@ COPY core/ ./core/
 COPY control_plane/ ./control_plane/
 COPY worker/ ./worker/
 COPY scripts/ ./scripts/
+# The control plane checks the schema revision at boot, and the `migrate` service
+# upgrades it, so both processes need the migration chain.
+COPY alembic.ini .
+COPY migrations/ ./migrations/
 
-# SQLite database and recordings live here; mounted as a volume in compose.
+# Recordings live here; mounted as a volume in compose.
 RUN mkdir -p /app/data/recordings
 
 EXPOSE 8000
