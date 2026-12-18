@@ -479,6 +479,62 @@ async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
     assert resolved["call_id"]
 
 
+async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
+    client, monkeypatch
+):
+    """Captured fields are JSON-typed (int/bool/float); prompt variables are str.
+
+    Feeding a contact's numeric/boolean captured fields back as variables used
+    to fail `dict[str, str]` validation inside `launch()`, so every follow-up
+    call to that contact crashed before dialling.
+    """
+    from control_plane.services.telephony import DispatchResult, telephony
+
+    dispatched: dict = {}
+
+    async def capture(**kwargs):
+        dispatched.update(kwargs)
+        return DispatchResult(room_name="typed-room", call_id=kwargs["call_id"])
+
+    monkeypatch.setattr(telephony, "place_call", capture)
+
+    agent_id = await _dental_agent(client)
+    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.post(f"{API}/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
+    await client.post(
+        f"{API}/numbers/inbound/resolve",
+        json={"dialled": "+14155550666", "caller": "+14155557070", "room_name": "typed"},
+    )
+    contact_id = (
+        await client.get(f"{API}/contacts", params={"search": "+14155557070"})
+    ).json()["items"][0]["id"]
+    patched = await client.patch(
+        f"{API}/contacts/{contact_id}",
+        json={"fields": {"age": 42, "is_new_patient": True, "balance": 12.5, "note": None}},
+    )
+    assert patched.status_code == 200, patched.text
+
+    response = await client.post(
+        f"{API}/calls",
+        json={
+            "agent_id": agent_id,
+            "phone_number": "+14155557070",
+            "variables": {"visits": 3},
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] != "failed", response.json()
+    variables = dispatched["variables"]
+    assert variables["age"] == "42"
+    assert variables["is_new_patient"] == "true"
+    assert variables["balance"] == "12.5"
+    assert variables["visits"] == "3"
+    assert "note" not in variables
+    assert all(isinstance(v, str) for v in variables.values()), variables
+    assert dispatched["agent_config"]["variables"] == variables
+
+
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
     await client.post(f"{API}/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
