@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - integration
+      - "feat/**"
+      - "feature/**"
+      - "fix/**"
+      - "chore/**"
+  pull_request:
+    branches:
+      - main
+      - integration
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python tests (SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # No secrets needed. tests/conftest.py disables the .env file and the test
+    # modules set their own DATABASE_URL (a temp SQLite file) and a dummy
+    # MASTER_KEY, so no provider keys are read. A Postgres run is not wired up
+    # because test_api.py / test_vad_api.py hard-set DATABASE_URL to SQLite.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: pytest
+        run: pytest -q
+
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff==0.17.8
+      - name: ruff check
+        run: ruff check --output-format=github .
