@@ -1,6 +1,6 @@
 """Control-plane API tests.
 
-Runs against an isolated temporary database so it never touches the operator's
+Runs against the per-process Postgres database (tests/conftest.py) so it never touches the operator's
 real data, and covers the paths the dashboard actually depends on.
 """
 
@@ -13,10 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Point at a throwaway database *before* anything imports the engine module.
-_TMP_DB = Path(tempfile.gettempdir()) / "voiceos_test.db"
-_TMP_DB.unlink(missing_ok=True)
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+# The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 os.environ.pop("API_KEY", None)
 

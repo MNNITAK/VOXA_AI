@@ -20,10 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ.setdefault(
-    "DATABASE_URL",
-    f"sqlite+aiosqlite:///{Path(tempfile.gettempdir()) / 'voiceos_test.db'}",
-)
+# DATABASE_URL points at the per-process Postgres database (tests/conftest.py).
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 
 import pytest  # noqa: E402
