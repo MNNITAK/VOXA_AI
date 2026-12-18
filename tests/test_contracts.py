@@ -291,3 +291,198 @@ def test_scope_contextvar():
         with platform_read():
             assert in_platform_read()
     assert not in_platform_read()
+
+
+# --------------------------------------------------------------------------- #
+#  Review fixes: the frozen interfaces
+# --------------------------------------------------------------------------- #
+
+
+async def test_place_call_uses_the_injected_clock(monkeypatch):
+    """A permit issued on simulated time is valid on that clock, not on wall time."""
+    from control_plane.services import telephony
+    from core.utils.clock import FakeClock
+
+    class Backend:
+        async def place_call(self, permit, plan, journal):
+            return telephony.DispatchResult(room_name="sim", call_id=plan.call_id)
+
+    monkeypatch.setitem(telephony._backends, "fake", Backend())
+    clock = FakeClock(datetime(2020, 1, 1, tzinfo=timezone.utc))
+    plan = CallPlan(
+        call_id="c1", workspace_id="w", purpose="service", timezone="UTC", phone="+919800000001"
+    )
+    permit = issue_permit(attempt_id="a", call_id="c1", phone=plan.phone, now=clock.now())
+
+    result = await telephony.place_call(permit, plan, None, clock=clock)  # type: ignore[arg-type]
+    assert result.room_name == "sim"
+    with pytest.raises(PermitInvalid):
+        await telephony.place_call(permit, plan, None)  # type: ignore[arg-type]
+    clock.advance(PERMIT_TTL_S)
+    with pytest.raises(PermitInvalid):
+        await telephony.place_call(permit, plan, None, clock=clock)  # type: ignore[arg-type]
+
+
+def test_transfer_contract_takes_now_and_returns_the_number():
+    import inspect
+
+    from control_plane.compliance.gate import Decision, can_transfer
+
+    assert inspect.signature(can_transfer).parameters["now"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert Decision(verdict="block").destination_e164 is None
+
+
+async def test_verification_attempts_share_the_journal_table(db):
+    from sqlalchemy.exc import IntegrityError
+
+    from control_plane.db.models import BriefAttempt
+
+    async with session_scope() as session:
+        session.add(
+            BriefAttempt(workspace_id=DEFAULT_WORKSPACE_ID, kind="verification", attempt_no=1)
+        )
+    for bad in ({"kind": "brief"}, {"kind": "verification", "brief_id": "b"}, {"kind": "other"}):
+        with pytest.raises(IntegrityError, match="ck_attempt_kind_brief"):
+            async with session_scope() as session:
+                session.add(BriefAttempt(workspace_id=DEFAULT_WORKSPACE_ID, attempt_no=1, **bad))
+
+
+def test_exhausted_series_completes():
+    assert (
+        next_brief_status(BriefStatus.SCHEDULED, BriefEvent.SERIES_COMPLETE) == BriefStatus.DONE
+    )
+
+
+def test_every_table_declares_how_the_guard_treats_it():
+    """Exactly one marker each, so no tenant table can escape the guard unnoticed."""
+    from control_plane.db.models import Base, OptionalWorkspaceMixin, PlatformMixin, WorkspaceMixin
+
+    markers = (WorkspaceMixin, OptionalWorkspaceMixin, PlatformMixin)
+    identity_tables = {"workspaces", "users"}  # resolved before a scope exists
+    for mapper in Base.registry.mappers:
+        found = [m.__name__ for m in markers if issubclass(mapper.class_, m)]
+        table = mapper.local_table.name
+        assert len(found) == (0 if table in identity_tables else 1), (table, found)
+        assert ("workspace_id" in mapper.columns) == (
+            found not in ([], ["PlatformMixin"])
+        ), table
+
+
+async def test_optional_workspace_rows_are_invisible_to_a_tenant_filter(db):
+    """The criteria the guard must install, on the marker rather than on each model."""
+    from sqlalchemy.orm import with_loader_criteria
+
+    from control_plane.db.models import Event, Job, OptionalWorkspaceMixin
+
+    async with session_scope() as session:
+        for workspace_id in (None, "ws-a", "ws-b"):
+            session.add(Event(workspace_id=workspace_id, type="test.guard"))
+            session.add(Job(workspace_id=workspace_id, kind="test.guard"))
+        await session.flush()
+        tenant = with_loader_criteria(
+            OptionalWorkspaceMixin, lambda cls: cls.workspace_id == "ws-a", include_aliases=True
+        )
+        for model in (Event, Job):
+            rows = (await session.execute(select(model).options(tenant))).scalars().all()
+            assert [r.workspace_id for r in rows] == ["ws-a"]
+        await session.rollback()
+
+
+def test_metered_llm_names_the_workspace_it_charges():
+    from control_plane.metering.llm import MeteredLLM
+    from control_plane.tenancy.scope import Scope, SystemScope
+    from core.config.enums import UsagePool
+
+    assert MeteredLLM(Scope("ws1"), UsagePool.SELF).charged_workspace_id == "ws1"
+    system = MeteredLLM(SystemScope("scheduler"), UsagePool.PLATFORM)
+    assert system.charged_workspace_id == "platform"
+    with pytest.raises(ValueError, match="with_scope"):
+        MeteredLLM(SystemScope("scheduler"), UsagePool.APPROVED)
+
+
+def test_connector_tools_can_differ_per_account():
+    from types import SimpleNamespace
+
+    from control_plane.connectors.base import Connector, ConnectorTool, RiskTier, ToolResult
+
+    class Hook(ConnectorTool):
+        def __init__(self, name, tier):
+            self.name, self.tier, self.description = name, tier, "hook"
+
+        async def run(self, ctx, args):
+            return ToolResult(ok=True, content="")
+
+    class Hooks(Connector):
+        id, name, auth_kind = "hooks", "Hooks", "api_key"
+
+        def tools(self, account=None):
+            return [Hook(*spec) for spec in account.settings["tools"]] if account else []
+
+    def account(*tools):
+        return SimpleNamespace(settings={"tools": tools})
+
+    assert Hooks().tools() == []
+    (read,) = Hooks().tools(account(("a.get", RiskTier.READ)))
+    (send,) = Hooks().tools(account(("b.post", RiskTier.EXTERNAL_SEND)))
+    assert (read.name, read.tier.requires_readback) == ("a.get", False)
+    assert (send.name, send.tier.requires_readback) == ("b.post", True)
+
+
+async def test_connector_tools_never_reach_a_builtin():
+    from core.config.schemas import ToolConfig
+    from core.engine.tools import ToolExecutionContext, ToolRegistry
+    from core.providers.base import ToolCall
+
+    # Same name as a builtin, so a fall-through would run that builtin.
+    config = ToolConfig(name="get_current_time", description="", kind="connector")
+    registry = ToolRegistry([config], ToolExecutionContext(call_id="c1"))
+    call = ToolCall(id="t1", name="get_current_time", arguments={"x": 1})
+
+    refused = await registry.execute(call)
+    assert not refused.ok and "not available" in refused.content
+
+    async def dispatch(cfg, arguments, context):
+        return f"{cfg.name}:{arguments['x']}:{context.call_id}"
+
+    registry.set_connector_dispatcher(dispatch)
+    assert (await registry.execute(call)).content == "get_current_time:1:c1"
+
+
+def test_worker_ignores_unknown_plan_fields_but_not_unknown_guards():
+    from pydantic import ValidationError
+
+    base = {
+        "call_id": "c", "workspace_id": "w", "purpose": "service",
+        "timezone": "UTC", "phone": "+919800000001",
+    }
+    assert CallPlan.model_validate({**base, "added_later": 1}).call_id == "c"
+    with pytest.raises(ValidationError):
+        CallPlan.model_validate({**base, "guards": {"added_later": True}})
+
+
+async def test_check_call_reads_finished_calls_from_the_database(db, capsys):
+    from control_plane.db.models import Call
+    from scripts.check_call import fetch, report
+
+    async with session_scope() as session:
+        session.add(
+            Call(
+                id="diag-1", workspace_id=DEFAULT_WORKSPACE_ID, direction="web",
+                status="completed", started_at=NOW, ended_at=NOW,
+                transcript=[{"timestamp": 1.0, "speaker": "agent", "text": "Namaste"}],
+            )
+        )
+    (row,) = await fetch("diag", 1)
+    assert report(row)
+    assert "Namaste" in capsys.readouterr().out
+
+
+def test_compose_worker_health_and_published_ports():
+    import yaml
+
+    services = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
+    )["services"]
+    assert "http://localhost:8081/" in services["worker"]["healthcheck"]["test"]
+    assert services["postgres"]["ports"] == ["127.0.0.1:5432:5432"]
+    assert services["migrate"]["command"] == ["alembic", "upgrade", "head"]
