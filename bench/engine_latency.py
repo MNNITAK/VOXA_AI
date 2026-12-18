@@ -4,19 +4,20 @@ Two kinds of number:
 
 * **modelled** - call latencies in virtual time, with fixed provider delays.
   Identical on every machine, so any change is a change in the engine: a new
-  wait, a longer silence window, a lost overlap. Always gated.
-* **cpu** - processor time spent in engine code per audio frame and per turn. Only
-  comparable on like hardware, so gated only when the baseline came from the
-  same platform.
+  wait, a longer silence window, a lost overlap. Gated against
+  ``bench/baseline.json`` at +20 ms, one audio frame.
+* **cpu** - processor time spent in engine code per audio frame and per turn.
+  Depends on the machine and its load, so it is printed for information, and
+  gated (+25%) only against a file recorded by the same job on the same runner.
 
 Usage::
 
-    python -m bench.engine_latency                      # print
-    python -m bench.engine_latency --check              # gate on bench/baseline.json, +10%
+    python -m bench.engine_latency                         # print
+    python -m bench.engine_latency --check                 # gate modelled
+    python -m bench.engine_latency --check --cpu-baseline base.json   # and cpu
     python -m bench.engine_latency --out bench/baseline.json
 
-To gate the cpu numbers too, record the baseline on the same machine from the
-base commit, then ``--check --baseline <that file>``.
+The CI commands are in ``docs/SIM_HARNESS.md``.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import json
 import platform
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,9 @@ from core.sim.line import SimLine, registered
 from core.sim.providers import SIM_CREDENTIALS, with_sim_providers
 
 BASELINE = Path(__file__).parent / "baseline.json"
-TOLERANCE = 0.10
+#: One 20 ms frame: the resolution of everything measured in virtual time.
+MODELLED_LIMIT_MS = 20.0
+CPU_LIMIT = 0.25
 #: CPU time of this thread: other processes on the machine do not count, and
 #: virtual time does not patch it.
 _clock = time.thread_time
@@ -178,33 +181,43 @@ def measure() -> dict[str, Any]:
     return {"host": host(), "modelled": modelled(), "cpu": cpu()}
 
 
-def compare(now: dict[str, Any], base: dict[str, Any], *, tolerance: float, cpu_tolerance: float) -> list[str]:
-    """Regressions, as readable lines. Prints every metric on the way."""
-    regressions = []
-    for kind, limit in (("modelled", tolerance), ("cpu", cpu_tolerance)):
-        gated = kind == "modelled" or now["host"] == base["host"]
-        for name, stats in now[kind].items():
-            for stat, value in stats.items():
-                before = base[kind].get(name, {}).get(stat)
-                if before is None:
-                    print(f"{kind:9} {name:20} {stat} {value:10.1f}   (new)")
-                    continue
-                change = (value - before) / before if before else 0.0
-                bad = gated and change > limit
-                note = "REGRESSION" if bad else "" if gated else "(not gated: other platform)"
-                print(f"{kind:9} {name:20} {stat} {value:10.1f}  baseline {before:10.1f}  {change:+7.1%} {note}")
-                if bad:
-                    regressions.append(f"{name} {stat}: {before} -> {value} ({change:+.1%})")
-    return regressions
+def _rows(now: dict[str, Any], base: dict[str, Any], kind: str) -> Iterator[tuple[str, float, float]]:
+    for name, stats in now[kind].items():
+        for stat, value in stats.items():
+            before = base[kind].get(name, {}).get(stat)
+            if before is None:
+                print(f"{kind:9} {name} {stat} {value:.1f} (new)")
+                continue
+            print(f"{kind:9} {name:20} {stat} {value:10.1f}  baseline {before:10.1f}  {value - before:+9.1f}")
+            yield f"{name} {stat}", value, before
+
+
+def check_modelled(now: dict[str, Any], base: dict[str, Any]) -> list[str]:
+    return [
+        f"{label}: {before} -> {value} ms"
+        for label, value, before in _rows(now, base, "modelled")
+        if value - before > MODELLED_LIMIT_MS + 1e-6
+    ]
+
+
+def check_cpu(now: dict[str, Any], base: dict[str, Any]) -> list[str]:
+    if now["host"] != base["host"]:
+        return [f"cpu baseline is from {base['host']}, this is {now['host']}: record it in this job"]
+    return [
+        f"{label}: {before} -> {value} us ({value / before - 1:+.0%})"
+        for label, value, before in _rows(now, base, "cpu")
+        if value > before * (1 + CPU_LIMIT)
+    ]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true", help="exit 1 on a regression")
-    parser.add_argument("--baseline", type=Path, default=BASELINE)
+    parser.add_argument("--baseline", type=Path, default=BASELINE, help="for the modelled numbers")
+    parser.add_argument(
+        "--cpu-baseline", type=Path, help="gate cpu against this; record it in the same job, on the same runner"
+    )
     parser.add_argument("--out", type=Path, help="write the results as JSON")
-    parser.add_argument("--tolerance", type=float, default=TOLERANCE)
-    parser.add_argument("--cpu-tolerance", type=float, default=TOLERANCE)
     args = parser.parse_args()
 
     now = measure()
@@ -213,9 +226,13 @@ def main() -> int:
     if not args.baseline.exists():
         print(json.dumps(now, indent=2))
         return 1 if args.check else 0
-    regressions = compare(
-        now, json.loads(args.baseline.read_text()), tolerance=args.tolerance, cpu_tolerance=args.cpu_tolerance
-    )
+    base = json.loads(args.baseline.read_text())
+    regressions = check_modelled(now, base)
+    if args.cpu_baseline:
+        regressions += check_cpu(now, json.loads(args.cpu_baseline.read_text()))
+    else:
+        print("cpu, for information only:")
+        list(_rows(now, base, "cpu"))
     if args.check and regressions:
         print("\nLatency regressions:\n  " + "\n  ".join(regressions))
         return 1
