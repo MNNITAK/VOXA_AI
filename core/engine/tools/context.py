@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from core.config.schemas import ToolConfig
 
 
 @dataclass
@@ -38,6 +41,11 @@ class CallControl(Protocol):
 
 #: ``(arguments, context) -> result string``
 ToolHandler = Callable[[dict[str, Any], "ToolExecutionContext"], Awaitable[str]]
+
+#: ``(tool config, arguments, context) -> result string`` for ``kind="connector"`` tools.
+ConnectorDispatcher = Callable[
+    ["ToolConfig", dict[str, Any], "ToolExecutionContext"], Awaitable[str]
+]
 
 
 @dataclass

@@ -1,6 +1,6 @@
 """Tool / function calling.
 
-Two kinds of tool exist:
+Three kinds of tool exist:
 
 * **Builtin** - call-control actions the engine implements itself (`end_call`,
   `transfer_call`) plus anything registered at runtime. These need access to the
@@ -8,6 +8,9 @@ Two kinds of tool exist:
 * **Webhook** - an operator-configured HTTP endpoint. This is what makes the
   platform useful without writing code: a non-technical user can point an agent
   at their CRM from the dashboard.
+* **Connector** - a tool of the workspace's connected accounts. The worker holds
+  no connector credentials, so execution is delegated to a dispatcher that the
+  worker installs (:mod:`core.engine.tools.bridge`).
 
 Tool execution is on the conversation's critical path - the caller is listening
 to silence while it runs - so every tool has a hard timeout and failures return
@@ -26,7 +29,12 @@ import aiohttp
 
 from core.config.schemas import ToolConfig
 from core.engine.tools.builtins import BUILTIN_HANDLERS
-from core.engine.tools.context import ToolExecutionContext, ToolHandler, ToolResult
+from core.engine.tools.context import (
+    ConnectorDispatcher,
+    ToolExecutionContext,
+    ToolHandler,
+    ToolResult,
+)
 from core.providers.base import ToolCall
 
 logger = logging.getLogger("core.engine.tools")
@@ -45,6 +53,7 @@ class ToolRegistry:
         self.context = context
         self._configs = {t.name: t for t in tools if t.enabled}
         self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
+        self._connector_dispatcher: ConnectorDispatcher | None = None
         self._session = session
         self._owns_session = session is None
 
@@ -53,6 +62,10 @@ class ToolRegistry:
     def register(self, name: str, handler: ToolHandler) -> None:
         """Add a runtime builtin (used by integrations and tests)."""
         self._builtins[name] = handler
+
+    def set_connector_dispatcher(self, dispatcher: ConnectorDispatcher | None) -> None:
+        """Install what runs ``kind="connector"`` tools. Without one they fail, never fall back."""
+        self._connector_dispatcher = dispatcher
 
     def schemas(self) -> list[dict[str, Any]]:
         """Function schemas to advertise to the LLM."""
@@ -91,11 +104,19 @@ class ToolRegistry:
         try:
             if cfg.kind == "webhook":
                 content = await asyncio.wait_for(self._call_webhook(cfg, call.arguments), timeout_s)
-            else:
+            elif cfg.kind == "connector":
+                if self._connector_dispatcher is None:
+                    raise LookupError(f"connector tool '{call.name}' is not available on this call")
+                content = await asyncio.wait_for(
+                    self._connector_dispatcher(cfg, call.arguments, self.context), timeout_s
+                )
+            elif cfg.kind == "builtin":
                 handler = self._builtins.get(call.name)
                 if handler is None:
                     raise LookupError(f"builtin tool '{call.name}' has no handler")
                 content = await asyncio.wait_for(handler(call.arguments, self.context), timeout_s)
+            else:
+                raise LookupError(f"tool '{call.name}' has unsupported kind {cfg.kind!r}")
 
         except asyncio.TimeoutError:
             logger.warning("tool %s timed out after %dms", call.name, cfg.timeout_ms)

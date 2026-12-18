@@ -7,13 +7,20 @@
 """
 
 from core.engine.tools.builtins import BUILTIN_HANDLERS, BUILTIN_TOOL_CONFIGS
-from core.engine.tools.context import CallControl, ToolExecutionContext, ToolHandler, ToolResult
+from core.engine.tools.context import (
+    CallControl,
+    ConnectorDispatcher,
+    ToolExecutionContext,
+    ToolHandler,
+    ToolResult,
+)
 from core.engine.tools.registry import ToolRegistry
 
 __all__ = [
     "BUILTIN_HANDLERS",
     "BUILTIN_TOOL_CONFIGS",
     "CallControl",
+    "ConnectorDispatcher",
     "ToolExecutionContext",
     "ToolHandler",
     "ToolRegistry",

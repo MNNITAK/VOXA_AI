@@ -1,7 +1,10 @@
-"""Connector tool bridge (ARCHITECTURE §7.2). Owned by F4a.
+"""Connector tool bridge (ARCHITECTURE §7.2). Owned by F4a; empty in W0-1.
 
-Exposes the workspace's connector tools to the live call as ``kind="bridge"``
-tools that POST to ``/internal/v1/calls/{id}/tools/{name}``; the control
-plane's executor enforces policy. The worker never holds connector
-credentials. Empty in W0-1: no bridge tool is registered.
+Connector tools reach the live call as ``ToolConfig(kind="connector")``, compiled
+per workspace into the plan. F4a implements here the
+:data:`~core.engine.tools.context.ConnectorDispatcher` that the worker installs
+with ``ToolRegistry.set_connector_dispatcher()``. It calls
+``POST /internal/v1/tools/execute`` with the service token and ``X-Call-Token``;
+the control plane's executor enforces policy and loads the accounts, so the
+worker never holds connector credentials.
 """
