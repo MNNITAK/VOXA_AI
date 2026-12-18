@@ -39,6 +39,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import { openMonitorSocket } from "@/lib/monitor";
 import { clockTime, duration, latency, latencyTone, money, titleCase } from "@/lib/format";
 import type { LiveCall, LiveEvent } from "@/lib/types";
 
@@ -144,9 +145,11 @@ export default function MonitorPage() {
     const connect = async () => {
       if (closedRef.current) return;
       try {
-        // The URL is minted server-side so the API key never enters the bundle.
-        const { url } = await fetch("/api/ws-url").then((r) => r.json());
-        const socket = new WebSocket(url);
+        const socket = await openMonitorSocket();
+        if (closedRef.current) {
+          socket.close();
+          return;
+        }
         socketRef.current = socket;
 
         socket.onopen = () => {

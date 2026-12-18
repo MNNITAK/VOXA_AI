@@ -68,7 +68,7 @@ const NAV = [
 ];
 
 /** Routes shown to people who are not operators, and must carry no chrome. */
-const PUBLIC_PREFIXES = ["/try", "/start"];
+const PUBLIC_PREFIXES = ["/try", "/start", "/sign-in", "/sign-up"];
 
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();

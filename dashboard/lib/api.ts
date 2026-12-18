@@ -316,5 +316,7 @@ export const api = {
   monitor: {
     active: () => get<{ calls: LiveCall[]; count: number }>("/monitor/active"),
     call: (id: string) => get<LiveCall>(`/monitor/active/${id}`),
+    /** Single-use credential for the live stream. See `lib/monitor.ts`. */
+    ticket: () => post<{ ticket: string; expires_in: number }>("/monitor/tickets"),
   },
 };
