@@ -94,10 +94,13 @@ class ConnectorTool(ABC):
     """
 
     #: Dotted, unique within a workspace: ``calendar.create_event``, ``telegram.send_message``.
+    #: Compile it into ``ToolConfig(name=, connector_tool=)`` as is: the engine
+    #: advertises an LLM-safe form (``core.config.tool_names``) and maps it back.
     name: str
     description: str
     tier: RiskTier
-    #: JSON Schema for the arguments, advertised to the LLM. Never mutate it in
+    #: JSON Schema for the arguments (``ToolConfig.json_schema``), advertised to
+    #: the LLM. Never mutate it in
     #: place: the default is shared.
     parameters: dict[str, Any] = {"type": "object", "properties": {}}
 

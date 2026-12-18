@@ -390,15 +390,47 @@ class ToolConfig(_Base):
     #: Spoken while the tool runs so the line does not go dead.
     filler_phrase: str | None = "One moment while I check that."
     enabled: bool = True
+    #: Full JSON Schema of the arguments; takes precedence over ``parameters``,
+    #: which is flat and cannot express arrays or nested objects. Omitted from
+    #: dumps when unset, so a worker that predates the field still accepts them.
+    json_schema: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: Catalog name of the connector tool this runs (``calendar.create_event``).
+    #: Unset means ``name``. Omitted from dumps when unset, as above.
+    connector_tool: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @field_validator("json_schema")
+    @classmethod
+    def _schema_is_an_object(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is not None and v.get("type") != "object":
+            raise ValueError("a tool's json_schema must have type 'object'")
+        return v
 
     @model_validator(mode="after")
-    def _webhook_needs_url(self) -> "ToolConfig":
+    def _kind_matches_target(self) -> "ToolConfig":
         if self.kind == "webhook" and not self.url:
             raise ValueError(f"tool '{self.name}' is a webhook but has no url")
+        if self.connector_tool and self.kind != "connector":
+            raise ValueError(f"tool '{self.name}' names a connector tool but is a {self.kind}")
         return self
 
-    def to_json_schema(self) -> dict[str, Any]:
-        """Render as an OpenAI/Anthropic-style function schema."""
+    @property
+    def connector_target(self) -> str:
+        """The connector tool to execute, as the connector catalog spells it."""
+        return self.connector_tool or self.name
+
+    def to_json_schema(self, *, llm_name: str | None = None) -> dict[str, Any]:
+        """Render as an OpenAI/Anthropic-style function schema.
+
+        ``llm_name`` replaces ``name`` when that is not a valid function name
+        for the providers (see :class:`core.config.tool_names.ToolNameMap`).
+        """
+        if self.json_schema is not None:
+            return {
+                "name": llm_name or self.name,
+                "description": self.description,
+                "parameters": {"properties": {}, **self.json_schema},
+            }
+
         props: dict[str, Any] = {}
         required: list[str] = []
         for p in self.parameters:
@@ -409,7 +441,7 @@ class ToolConfig(_Base):
             if p.required:
                 required.append(p.name)
         return {
-            "name": self.name,
+            "name": llm_name or self.name,
             "description": self.description,
             "parameters": {"type": "object", "properties": props, "required": required},
         }

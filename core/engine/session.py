@@ -1229,19 +1229,20 @@ class VoiceSession:
             if generation != self._generation or self._closed:
                 return
 
+            tool_name = self.tools.configured_name(call.name)
             self.events.emit(
-                EventType.TOOL_CALL_STARTED, tool=call.name, arguments=call.arguments
+                EventType.TOOL_CALL_STARTED, tool=tool_name, arguments=call.arguments
             )
             result = await self.tools.execute(call)
 
             self.events.emit(
                 EventType.TOOL_CALL_COMPLETED if result.ok else EventType.TOOL_CALL_FAILED,
-                tool=call.name,
+                tool=tool_name,
                 duration_ms=round(result.duration_ms, 1),
                 ok=result.ok,
                 error=result.error,
             )
-            self.context.add_tool_result(call.id, call.name, result.content)
+            self.context.add_tool_result(call.id, tool_name, result.content)
 
             if result.transfers_call:
                 self.status = CallStatus.TRANSFERRED
