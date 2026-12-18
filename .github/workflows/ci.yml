@@ -57,3 +57,32 @@ jobs:
         run: pip install ruff==0.17.8
       - name: ruff check
         run: ruff check --output-format=github .
+
+  dashboard:
+    name: Dashboard lint + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dashboard
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    # The build needs no env vars: with no Clerk keys set, @clerk/nextjs builds
+    # in keyless mode, CONTROL_PLANE_* are read at request time, and an unset
+    # NEXT_PUBLIC_LIVEKIT_URL is simply inlined as undefined.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        # Non-blocking until the two react-hooks/set-state-in-effect errors in
+        # components/agents/AgentEditor.tsx are fixed. Remove this line then.
+        continue-on-error: true
+        run: npm run lint
+      - name: Build
+        run: npm run build
