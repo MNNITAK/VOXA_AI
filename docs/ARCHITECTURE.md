@@ -75,9 +75,9 @@ bench/ engine_latency.py live_latency.py knowledge_latency.py baseline.json
 - `worker` may import only `core`, plus HTTP calls to `/internal`.
 - Allowed chain: `api` → domain packages → `db.models`. Nothing imports `api`.
 - Leaf modules: `tenancy`, `jobs`, `metering`, `events.outbox`, `compliance.audit`, `security`.
-- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`.
+- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`, plus leaf modules, `events` and `db` (`scripts/lint_bans.py`).
 - `services.telephony` → `compliance.permit` only (for the `AttemptJournal` protocol).
-- `auth` and `crypto` are leaf modules too. `db.models` is the bottom layer; `db.session` and `db.migrate` are not layered.
+- `auth` and `crypto` are leaf modules too. `db.models` is the bottom layer; the rest of `db` may import leaf modules (the tenancy guard) but no domain package.
 - The contracts live in `pyproject.toml` (`lint-imports`). **A new package under `control_plane/` must be placed in a layer there**; planned packages are already listed as optional.
 - `tenancy.platform.platform_read()` may be imported only by `compliance/*` and `compliance/costguard.py` (`scripts/lint_bans.py`).
 
@@ -573,7 +573,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
 ### 6.8 No-bypass tests
-- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. Temporary exception: `services/calls.py` (W0-3, then F2).
+- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. LiveKit's own dial helpers are banned too, and `launch()`, `launch_batch()` and `retry_failed()` get no new callers. Temporary exceptions: `services/calls.py` and today's callers of those three (W0-3, then F2).
 - Permits: forged, expired, replayed (second consume returns 0 rows) and phone-mismatch cases are all refused.
 - Property test: every dial-capable API produces an audit row.
 - Race test: `fire_now` and `dial_loop` run concurrently on two briefs of one workspace at cap−1 → exactly one dial.
@@ -902,7 +902,7 @@ All routes are under `/api/v1` except `/internal`.
 
 **Benchmarks**
 - `bench/engine_latency.py` (offline): the CI gate is +10% at p50/p95 against `bench/baseline.json`.
-  - CI runs `python -m bench.engine_latency --check`: exit 0 within the limit, non-zero otherwise.
+  - CI runs `python -m bench.engine_latency --check`: exit 0 within the limit, non-zero otherwise. It gates modelled latency (virtual time). CPU time is **advisory** in CI: the committed baseline comes from another platform.
   - The baseline was captured from 79ef884.
   - The integration engine fixes were measured against it, and the baseline is **re-recorded on integration with the delta noted** if within ±10%.
 - `bench/live_latency.py`: real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
@@ -927,7 +927,7 @@ All routes are under `/api/v1` except `/internal`.
 - Image build, migrate and boot (`scripts/smoke_image.sh`), dashboard build, gitleaks, ruff.
 - `lint-imports`: the §1.3 contracts.
 - `python -m scripts.lint_bans`: the §6.8 scan, `platform_read`, `session.get(` in api, raw SQL on tenant tables, SQL `now()` in `scheduler/` and `jobs/`, provider chains outside `metering`. Violations older than the rules are listed in its `EXCEPTIONS` with the workstream that removes each. An entry that no longer matches fails the check, so it is deleted in the PR that fixes the code.
-- **Isolation matrix** (`tests/isolation/test_*.py`, W0-T) and **offline benchmark** (§13, W0-5): the jobs exist but show as *Skipped*, with a warning, until those files are in the tree. GitHub counts a skipped required check as passed, so the PR that adds each suite also deletes that job's `needs` and `if`.
+- **Isolation matrix** (`tests/isolation/test_*.py`, W0-T) and **offline benchmark** (§13, W0-5): the jobs exist but show as *Skipped*, with a warning, until those files are in the tree. GitHub counts a skipped required check as passed, so the PR that adds each suite also deletes that job's `needs` and `if`. If detection itself fails, both jobs run.
 - Nightly: real-LLM red-team and the bargain 50-run, **budget $2/night** (`SIM_NIGHTLY_USD=2`).
 
 ---
@@ -1021,7 +1021,7 @@ New or changed variables are in bold.
 
 ### 16.3 Migration runbook (finding 18)
 1. `pg_dump -Fc` the database and `pg_dump -s` the schema. Back up `MASTER_KEY`.
-2. Switch to the pgvector image. Build the new application image but do not start it. Check that any `docker-compose.override.yml` still resolves: `docker compose --profile migrate config -q`.
+2. Switch to the pgvector image. Build the new application image but do not start it. Check the override: `docker compose --profile migrate config` must succeed, and every `published` port in its output must have `host_ip: 127.0.0.1` and appear once. `config -q` is not enough: Compose appends `ports` lists unless the override says `!override`, so a second, public entry is still valid configuration.
 3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it automatically. On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
    - Only differences that 0006 knows how to reconcile are allowed.
    - If `alembic_version` is missing in prod, run `docker compose run --rm migrate alembic stamp d8b1c05e7742`, only after the diff passes.

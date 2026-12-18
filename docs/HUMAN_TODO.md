@@ -20,7 +20,10 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
 - [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
       require: *Python tests (Postgres)*, *Image builds and boots*, *Ruff, lint bans,
-      import contracts*, *Isolation matrix*, *Dashboard lint + build*, *Secret scan (gitleaks)*.
+      import contracts*, *Dashboard lint + build*, *Secret scan (gitleaks)*, and for now
+      *Detect optional suites*. Add *Isolation matrix* once W0-T, and *Engine latency
+      benchmark (offline)* once W0-5, have removed that job's `needs` and `if` from `ci.yml`:
+      before that a skipped job would count as passed. When both are in, drop *Detect*.
 
 ## Needed for connectors (later waves)
 
