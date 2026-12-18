@@ -53,10 +53,29 @@ def test_the_source_keeps_every_contract(source_copy: Path) -> None:
 LAYERS = "api -> domain packages -> leaf modules -> db.models"
 
 
+def test_db_may_install_the_tenancy_guard(source_copy: Path) -> None:
+    with (source_copy / "control_plane/db/session.py").open("a") as handle:
+        handle.write("\nimport control_plane.tenancy.guard\n")
+    assert _broken(source_copy) == set()
+
+
 @pytest.mark.parametrize(
     ("file", "line", "contract"),
     [
         ("core/engine/text.py", "import control_plane.crypto", "core imports neither the control plane nor the worker"),
+        ("core/engine/text.py", "import bench.engine_latency", "core imports neither the control plane nor the worker"),
+        ("worker/reporter.py", "import tests.fakes", "worker imports only core"),
+        (
+            "control_plane/services/users.py",
+            "import worker.reporter",
+            "the control plane imports no worker, script, benchmark or test code",
+        ),
+        ("control_plane/db/session.py", "import control_plane.services.users", "db imports no domain package"),
+        (
+            "control_plane/services/users.py",
+            "from openai import AsyncOpenAI",
+            "the control plane never imports a provider adapter or SDK directly",
+        ),
         ("worker/reporter.py", "import control_plane.db.session", "worker imports only core"),
         (
             "control_plane/services/vad.py",

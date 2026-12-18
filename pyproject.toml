@@ -32,14 +32,22 @@ id = "core-is-the-base"
 name = "core imports neither the control plane nor the worker"
 type = "forbidden"
 source_modules = ["core"]
-forbidden_modules = ["control_plane", "worker", "scripts"]
+# bench, embedder and tests are not root packages; they are matched as externals.
+forbidden_modules = ["control_plane", "worker", "scripts", "bench", "embedder", "tests"]
 
 [[tool.importlinter.contracts]]
 id = "worker-uses-core-only"
 name = "worker imports only core"
 type = "forbidden"
 source_modules = ["worker"]
-forbidden_modules = ["control_plane", "scripts"]
+forbidden_modules = ["control_plane", "scripts", "bench", "embedder", "tests"]
+
+[[tool.importlinter.contracts]]
+id = "control-plane-is-not-a-tool"
+name = "the control plane imports no worker, script, benchmark or test code"
+type = "forbidden"
+source_modules = ["control_plane"]
+forbidden_modules = ["worker", "scripts", "bench", "embedder", "tests"]
 
 [[tool.importlinter.contracts]]
 id = "nothing-imports-api"
@@ -65,6 +73,19 @@ layers = [
 exhaustive = true
 exhaustive_ignores = ["compliance", "events", "db"]
 
+# db.models is the bottom layer above. The rest of db may use leaf modules (the
+# tenancy guard is installed on the session) but no domain package.
+[[tool.importlinter.contracts]]
+id = "db-knows-no-domain"
+name = "db imports no domain package"
+type = "layers"
+containers = ["control_plane"]
+layers = [
+  "main : api : services : connectors : briefs : compliance.gate : (compliance.costguard) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "db",
+]
+
+# What the scheduler itself may import is in scripts/lint_bans.py.
 [[tool.importlinter.contracts]]
 id = "scheduler-direction"
 name = "scheduler -> briefs, compliance, jobs, services.telephony, never back"
@@ -88,5 +109,20 @@ id = "no-direct-provider-adapters"
 name = "the control plane never imports a provider adapter or SDK directly"
 type = "forbidden"
 source_modules = ["control_plane"]
-forbidden_modules = ["core.providers.llm", "core.providers.stt", "core.providers.tts", "anthropic"]
+forbidden_modules = [
+  "core.providers.llm",
+  "core.providers.stt",
+  "core.providers.tts",
+  "anthropic",
+  "assemblyai",
+  "cartesia",
+  "cohere",
+  "deepgram",
+  "elevenlabs",
+  "groq",
+  "litellm",
+  "mistralai",
+  "openai",
+  "sarvamai",
+]
 allow_indirect_imports = true
