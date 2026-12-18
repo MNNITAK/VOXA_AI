@@ -4,6 +4,21 @@ Newest first.
 
 ## Unreleased
 
+### Changed (W0-6 CI and deployment)
+- docker: control-plane, worker and migrate share the image
+  `voxa-ai-app:local`. Before, `docker compose build` skipped `migrate` and a
+  deploy could run an old one.
+- docker: `MIGRATE_DATABASE_URL` (schema owner) reaches only `migrate`; it is
+  blanked for control-plane and worker.
+- docker: postgres is an optional dependency (`required: false`), so an
+  override that puts it behind a profile no longer makes every compose command
+  fail. Needs Docker Compose 2.20.2+.
+- ci: new checks for import directions (`lint-imports`, contracts in
+  `pyproject.toml`) and project lint bans (`python -m scripts.lint_bans`).
+- ci: isolation and benchmark jobs, skipped until their suites exist.
+- tests: the stamp-verify and role-split tests also run on a real `create_all`
+  schema (`tests/fixtures/legacy_create_all.sql`).
+
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`
   dropped). The default `DATABASE_URL` is now

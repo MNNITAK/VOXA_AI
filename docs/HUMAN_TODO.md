@@ -18,6 +18,9 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       `2oymtjihuj9.india.sip.livekit.cloud`.
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
+- [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
+      require: *Python tests (Postgres)*, *Image builds and boots*, *Ruff, lint bans,
+      import contracts*, *Isolation matrix*, *Dashboard lint + build*, *Secret scan (gitleaks)*.
 
 ## Needed for connectors (later waves)
 
