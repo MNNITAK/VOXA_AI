@@ -25,3 +25,13 @@ from core.config.settings import Settings
 # Mutated rather than subclassed because production code calls `Settings()`
 # directly through `get_settings()`; a subclass would not be picked up.
 Settings.model_config["env_file"] = None
+
+# Several test modules keep their SQLite database at a fixed name under the
+# temp dir. Two suites running at once (parallel worktrees, two terminals) then
+# share one file and fail with "disk I/O error". A private temp dir per pytest
+# process keeps those fixed names unique without touching every module. It has
+# to happen here, at conftest import, because the modules read gettempdir() at
+# their own import time.
+import tempfile  # noqa: E402
+
+tempfile.tempdir = tempfile.mkdtemp(prefix="voxa-tests-")
