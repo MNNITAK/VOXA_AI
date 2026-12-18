@@ -76,13 +76,30 @@ class ToolResult:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class OAuthContext:
+    """What a token exchange may use (§7.1). No account exists yet at exchange
+    time, so this is deliberately narrower than :class:`ConnectorContext`."""
+
+    http: httpx.AsyncClient
+    clock: Clock = system_clock
+
+
 class ConnectorTool(ABC):
-    #: Dotted, globally unique: ``calendar.create_event``, ``telegram.send_message``.
-    name: ClassVar[str]
-    description: ClassVar[str]
-    tier: ClassVar[RiskTier]
-    #: JSON Schema for the arguments, advertised to the LLM.
-    parameters: ClassVar[dict[str, Any]] = {"type": "object", "properties": {}}
+    """One callable tool.
+
+    ``name``, ``description``, ``tier`` and ``parameters`` are read from the
+    *instance*: a fixed tool sets them as class attributes, a per-account one
+    (the webhook connector's "tier per config", §7.4) sets them in ``__init__``.
+    """
+
+    #: Dotted, unique within a workspace: ``calendar.create_event``, ``telegram.send_message``.
+    name: str
+    description: str
+    tier: RiskTier
+    #: JSON Schema for the arguments, advertised to the LLM. Never mutate it in
+    #: place: the default is shared.
+    parameters: dict[str, Any] = {"type": "object", "properties": {}}
 
     def readback(self, args: dict[str, Any]) -> str | None:
         """The sentence read to the caller before a ``write``+ tool runs.
@@ -107,8 +124,13 @@ class Connector(ABC):
     flag: ClassVar[str | None] = None
 
     @abstractmethod
-    def tools(self) -> list[ConnectorTool]:
-        """The tools this connector offers."""
+    def tools(self, account: ConnectorAccount | None = None) -> list[ConnectorTool]:
+        """The tools this connector offers.
+
+        With ``account``, the tools of that connected account, whose settings
+        may decide names, tiers and parameters. Without, the catalog view:
+        the fixed tools, or ``[]`` when every tool depends on an account.
+        """
 
     async def test(self, ctx: ConnectorContext) -> ToolResult:
         """``POST /connectors/{id}/test``: a cheap authenticated probe."""
@@ -120,12 +142,12 @@ class Connector(ABC):
         raise NotImplementedError
 
     async def exchange_code(
-        self, *, code: str, code_verifier: str, redirect_uri: str
+        self, ctx: OAuthContext, *, code: str, code_verifier: str, redirect_uri: str
     ) -> dict[str, Any]:
         """Return the token bundle to encrypt into ``connector_accounts.ciphertext``."""
         raise NotImplementedError
 
-    async def refresh(self, credentials: dict[str, Any]) -> dict[str, Any]:
+    async def refresh(self, ctx: OAuthContext, credentials: dict[str, Any]) -> dict[str, Any]:
         """Refresh tokens. ``invalid_grant`` must raise :class:`ReconnectRequired`."""
         raise NotImplementedError
 
