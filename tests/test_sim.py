@@ -131,6 +131,105 @@ def test_network_is_blocked_outside_real_io():
         run_virtual(lambda: connect(False))
 
 
+def _dial_out(port: int) -> None:
+    import socket
+
+    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+
+async def _sync_connect(port):
+    _dial_out(port)
+
+
+async def _connect_in_a_thread(port):
+    await asyncio.to_thread(_dial_out, port)
+
+
+async def _connect_in_a_plain_executor_call(port):
+    await asyncio.get_running_loop().run_in_executor(None, _dial_out, port)
+
+
+async def _connect_while_another_task_may(port):
+    done = asyncio.Event()
+
+    async def other():
+        with real_io():
+            await done.wait()
+
+    task = asyncio.create_task(other())
+    await asyncio.sleep(0)
+    try:
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.close()
+    finally:
+        done.set()
+        await task
+
+
+async def _connect_after_the_block_that_allowed_it(port):
+    leave = asyncio.Event()
+
+    async def child():
+        await leave.wait()
+        _dial_out(port)
+
+    with real_io():
+        task = asyncio.create_task(child())
+        await asyncio.sleep(0)
+    leave.set()
+    await task
+
+
+async def _resolve_a_name(port):
+    import socket
+
+    socket.getaddrinfo("localhost", port)
+
+
+async def _send_a_datagram(port):
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.sendto(b"x", ("127.0.0.1", port))
+
+
+LEAKS = [
+    _sync_connect,
+    _connect_in_a_thread,
+    _connect_in_a_plain_executor_call,
+    _connect_while_another_task_may,
+    _connect_after_the_block_that_allowed_it,
+    _resolve_a_name,
+    _send_a_datagram,
+]
+
+
+@pytest.mark.parametrize("leak", LEAKS, ids=lambda f: f.__name__.strip("_"))
+def test_other_ways_out_are_blocked_too(leak):
+    import socket
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        with pytest.raises(NetworkBlocked):
+            run_virtual(lambda: leak(server.getsockname()[1]))
+
+
+def test_real_io_covers_the_task_and_its_threads_and_the_guard_goes_away():
+    import socket
+
+    before = socket.getaddrinfo
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+
+        async def main():
+            with real_io():
+                _dial_out(port)
+                await asyncio.to_thread(_dial_out, port)
+
+        run_virtual(main)
+        _dial_out(port)
+    assert socket.getaddrinfo is before and "connect" not in vars(socket.socket)
+
+
 def test_deadlocks_and_endless_calls_fail_instead_of_hanging(monkeypatch):
     monkeypatch.setattr(vtime, "STALL_GUARD_S", 0.05)
 

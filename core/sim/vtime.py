@@ -13,18 +13,27 @@ restored when the last virtual loop exits.
 
 Real I/O does not move the virtual clock. Executor calls are waited for with
 time frozen; anything else that must touch a socket (the test database) goes in
-``with real_io():``. Outside it, opening a connection raises
-:class:`NetworkBlocked`, which is what keeps a simulated call off the network.
+``with real_io():``. Outside it, connecting, sending a datagram or resolving a
+name raises :class:`NetworkBlocked`, on the loop and in its executor threads.
+Permission belongs to the task that entered ``real_io()`` and what it starts
+inside the block, not to the whole loop.
+
+The guard wraps Python's ``socket`` module. It does not see native code with its
+own sockets (LiveKit's Rust runtime, gRPC, libpq), subprocesses, threads started
+directly with ``threading.Thread``, or sockets connected before the run.
 """
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import selectors
+import socket
 import threading
 import time
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
@@ -48,6 +57,28 @@ class VirtualTimeStalled(RuntimeError):
 
 class NetworkBlocked(RuntimeError):
     """Simulated code tried to open a connection outside :func:`real_io`."""
+
+
+class _IoPermit:
+    """Open while its ``real_io()`` block runs. Tasks started inside inherit it
+    and lose it when the block ends."""
+
+    open = True
+
+
+_permit: ContextVar[_IoPermit | None] = ContextVar("voxa_sim_io", default=None)
+#: ``guarded`` is set in executor threads while they work for a virtual loop.
+_thread = threading.local()
+
+
+def _io_allowed() -> bool:
+    permit = _permit.get()
+    return permit is not None and permit.open
+
+
+def _require_io() -> None:
+    if (current_virtual_loop() is not None or getattr(_thread, "guarded", False)) and not _io_allowed():
+        raise NetworkBlocked("a simulated call tried to use the network; wrap test I/O in real_io()")
 
 
 class _JumpingSelector(selectors.DefaultSelector):  # type: ignore[misc, valid-type]
@@ -76,7 +107,6 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         self._now = MONOTONIC_ORIGIN
         #: Outstanding real work; the clock does not move while it is non-zero.
         self._frozen = 0
-        self._io_allowed = 0
         selector = _JumpingSelector()
         selector.loop = self
         super().__init__(selector)
@@ -100,6 +130,19 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         self._frozen -= 1
 
     def run_in_executor(self, executor: Any, func: Callable[..., T], *args: Any) -> asyncio.Future[T]:
+        if not isinstance(executor, concurrent.futures.ProcessPoolExecutor):
+            permit = _permit.get()  # run_in_executor does not carry context over
+            work = func
+
+            def func(*args: Any) -> T:
+                _thread.guarded = True
+                token = _permit.set(permit)
+                try:
+                    return work(*args)
+                finally:
+                    _permit.reset(token)
+                    _thread.guarded = False
+
         future = super().run_in_executor(executor, func, *args)
         self._frozen += 1
         future.add_done_callback(self._thaw)
@@ -112,25 +155,9 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         finally:
             self._frozen -= 1
 
-    def _require_io(self) -> None:
-        if not self._io_allowed:
-            raise NetworkBlocked("a simulated call tried to use the network; wrap test I/O in real_io()")
-
-    async def create_connection(self, *args: Any, **kwargs: Any) -> Any:
-        self._require_io()
-        return await super().create_connection(*args, **kwargs)
-
-    async def create_datagram_endpoint(self, *args: Any, **kwargs: Any) -> Any:
-        self._require_io()
-        return await super().create_datagram_endpoint(*args, **kwargs)
-
-    async def sock_connect(self, *args: Any, **kwargs: Any) -> Any:
-        self._require_io()
-        return await super().sock_connect(*args, **kwargs)
-
 
 # --------------------------------------------------------------------------- #
-#  The time module, as seen from a virtual loop
+#  The time and socket modules, as seen from a virtual loop
 # --------------------------------------------------------------------------- #
 
 
@@ -154,17 +181,46 @@ def _time() -> float:
     return loop.epoch if loop is not None else _real_time()
 
 
+def _guard(original: Callable[..., Any]) -> Callable[..., Any]:
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        _require_io()
+        return original(*args, **kwargs)
+
+    return guarded
+
+
+_SOCKET_METHODS = ("connect", "connect_ex", "sendto", "sendmsg")
+
+
+def _guard_sockets() -> Callable[[], None]:
+    """Wrap the calls that reach another host. Returns the undo."""
+    resolve = socket.getaddrinfo
+    for name in _SOCKET_METHODS:
+        # Inherited from the C type, so removing the wrapper restores it.
+        setattr(socket.socket, name, _guard(getattr(socket.socket, name)))
+    socket.getaddrinfo = _guard(resolve)
+
+    def undo() -> None:
+        for name in _SOCKET_METHODS:
+            delattr(socket.socket, name)
+        socket.getaddrinfo = resolve
+
+    return undo
+
+
 _patch_lock = threading.Lock()
 _patch_depth = 0
+_unguard_sockets: Callable[[], None] = lambda: None
 
 
 @contextmanager
-def _patched_time() -> Iterator[None]:
-    global _patch_depth
+def _virtualised() -> Iterator[None]:
+    global _patch_depth, _unguard_sockets
     with _patch_lock:
         _patch_depth += 1
         if _patch_depth == 1:
             time.monotonic, time.perf_counter, time.time = _monotonic, _perf_counter, _time
+            _unguard_sockets = _guard_sockets()
     try:
         yield
     finally:
@@ -174,6 +230,7 @@ def _patched_time() -> Iterator[None]:
                 time.monotonic, time.perf_counter, time.time = (
                     _real_monotonic, _real_perf_counter, _real_time,
                 )
+                _unguard_sockets()
 
 
 # --------------------------------------------------------------------------- #
@@ -197,7 +254,7 @@ def run_virtual(
         async with asyncio.timeout(limit_s):
             return await main()
 
-    with _patched_time(), asyncio.Runner(loop_factory=lambda: VirtualTimeLoop(start)) as runner:
+    with _virtualised(), asyncio.Runner(loop_factory=lambda: VirtualTimeLoop(start)) as runner:
         return runner.run(bounded())
 
 
@@ -213,18 +270,23 @@ async def in_virtual_time(
 
 @contextmanager
 def real_io() -> Iterator[None]:
-    """Allow sockets and freeze the virtual clock. A no-op on an ordinary loop."""
+    """Let the current task use sockets, with the virtual clock frozen.
+
+    A no-op on an ordinary loop.
+    """
     loop = current_virtual_loop()
     if loop is None:
         yield
         return
+    permit = _IoPermit()
+    token = _permit.set(permit)
     loop._frozen += 1
-    loop._io_allowed += 1
     try:
         yield
     finally:
         loop._frozen -= 1
-        loop._io_allowed -= 1
+        permit.open = False
+        _permit.reset(token)
 
 
 class LoopClock:
