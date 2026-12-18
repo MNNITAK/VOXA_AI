@@ -4,6 +4,41 @@ Newest first.
 
 ## Unreleased
 
+### Added (W0-4 engine follow-ups)
+- engine: `VoiceSession(await_answer=)` with `mark_answered()` / `answered_at`.
+  While the phone rings nothing is spoken, heard or timed.
+- engine: `VoiceSession(first_message_interruptible=, extra_context=)`,
+  `set_pin_capture()`, `add_system_note()`; events `call.answered` and
+  `disclosure.completed`.
+- engine: STT cost, by audio streamed (`cost.stt`, `stt_audio_s`).
+- tools: `ToolConfig.json_schema` and `ToolConfig.connector_tool`. Tool names
+  that LLM APIs reject (`calendar.create_event`) are mapped to safe ones.
+- briefs: `CallPlan.from_wire()` for workers.
+
+### Changed (W0-4 engine follow-ups)
+- prompt: a `# Non-negotiable` section (AI honesty, no invented facts) always
+  comes last and cannot be overridden. System notes are part of the system
+  message instead of the caller's turns.
+- briefs: constructing a `CallPlan` rejects unknown fields. Only non-default
+  guards are serialised.
+- tools: `get_current_time` answers in the call's time zone (contact, else
+  workspace, else `DEFAULT_TIMEZONE`) instead of UTC.
+- metrics: `endpoint_ms` runs from the caller's last voiced frame, so it now
+  includes the VAD hangover and is larger than before.
+- deps: pydantic >= 2.12.
+
+### Fixed (W0-4 engine follow-ups)
+- engine: a hangup for silence or maximum duration closes the STT stream and
+  emits `session.ended`. The monitor loop used to cancel itself mid-teardown.
+- engine: the caller can interrupt a reply that is fully synthesised but still
+  playing.
+- engine: a backchannel ("haan") while the agent speaks no longer commits a
+  turn that cuts the agent off.
+- engine: a non-interruptible line could still be interrupted.
+- calls: `overrides.variables` was dropped by `launch()`. Precedence is agent,
+  contact, per-call, override, and each source is coerced on its own. Inbound
+  calls store coerced variables.
+
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`
   dropped). The default `DATABASE_URL` is now

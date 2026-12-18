@@ -158,6 +158,30 @@ People say "mm-hm" and "right" while listening. Stopping the agent every time is
 worse than not supporting barge-in. The gate requires sustained speech
 (configurable, default 240 ms) and filters a multilingual backchannel list.
 
+A backchannel heard while the agent is still audible is not a caller turn
+either: committing it would cut the agent off just the same. Once the agent has
+finished, the same word is an answer and commits normally.
+
+### Speech that is fully generated but still playing
+
+Generation and synthesis usually outrun playback, so the session is back in
+`LISTENING` while the caller still hears the reply. Whether there is something
+to interrupt is therefore decided by the playback buffer, not by the state.
+
+### Lines that must be heard
+
+`say(text, interruptible=False)` holds the floor until the line has *played*:
+barge-in is not evaluated and no caller turn is committed. The caller is still
+transcribed, so what they said is answered right after. With a non-interruptible
+first message the session emits `disclosure.completed` once it has been played
+in full, and never if the caller left or synthesis broke.
+
+### Ringing
+
+A dialled call's session exists while the phone rings (`await_answer=True`).
+Until `mark_answered()` nothing is spoken, caller audio (ringback, carrier
+announcements) is dropped and the silence clock does not run.
+
 ---
 
 ## 5. Failover semantics
@@ -302,7 +326,7 @@ dashboard pickers, the credential vault and the chain builder automatically.
 preferred providers.
 
 **Add a tool** — builtin tools go in
-[`core/engine/tools.py`](../core/engine/tools.py); operators add webhook tools
+[`core/engine/tools/builtins/`](../core/engine/tools/builtins/); operators add webhook tools
 from the dashboard with no code at all.
 
 **Swap the media transport** — rewrite

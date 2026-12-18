@@ -111,11 +111,11 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 
 | ID | Fix |
 |---|---|
-| E1 | **Hold the idle clock until answered and media is ready.** The monitor loop does nothing until `session.answered_at` is set (the worker sets it on `sip.callStatus=="active"`, or on the first inbound media for web/inbound calls). At that moment it calls `mark_agent_active()`. Test: a 25 s ring before answer produces no prompt. |
-| E2 | **Non-overridable honesty rule.** `build_system_prompt` appends a final `# Non-negotiable` section *after* `extra_context` and operator text: "Never claim to be human; if asked, say you are an AI assistant. Never invent facts; offer to confirm and call back." Tests assert it is the last section, even when the operator prompt contradicts it. |
-| E3 | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced with the same `coerce_variables()` before merging. Today a single bad source poisons the whole merge. |
-| E4 | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
-| E5 | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
+| E1 **Done** | **Hold the idle clock until answered and media is ready.** The monitor loop sends no prompts until `session.answered_at` (epoch seconds) is set by `session.mark_answered()`: the transport calls it on `sip.callStatus=="active"`, and the first inbound media does it for web/inbound calls. Outbound sessions are built with `await_answer=True`, which also holds the greeting and drops early media. `mark_answered()` calls `mark_agent_active()`. Ring time does not count towards `max_call_duration_s`. Test: a 25 s ring before answer produces no prompt. |
+| E2 **Done** | **Non-overridable honesty rule.** `build_system_prompt` appends a final `# Non-negotiable` section *after* `extra_context` and operator text: "Never claim to be human; if asked, say you are an AI assistant. Never invent facts; offer to confirm and call back." Tests assert it is the last section, even when the operator prompt contradicts it. Text added mid-call (`add_system_note()`, language directives) goes above it through `append_to_prompt()`. |
+| E3 **Done** | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced before merging (`merge_variables()`). Today a single bad source poisons the whole merge. |
+| E4 **Done** | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
+| E5 **Done** | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
 | E6 | **Postgres CI job.** A service container (`pgvector/pgvector:pg16`) runs `alembic upgrade head`, `alembic check` and `pytest -m pg`. SQLite-hardcoded test modules (`test_api.py`, `test_vad_api.py`) read `TEST_DATABASE_URL`. The SQLite job stays until W0-6 finishes porting, then is removed. |
 | S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2). All routers except the public allowlist use `Scope`. The old global key becomes `ADMIN_API_KEY` (CLI only). Production refuses to start with `AUTH_PROVIDER=none`. |
 | S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket. |
@@ -127,7 +127,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | L6 | **SIP outcomes.** The journalled dial (§5.2) maps `sip_status_code` from `wait_until_answered=True`: 486/600 → `busy`; 408/480/487/timeout → `no_answer`; anything else → `failed`. The worker also reports `call_started` / `not_answered`, so outcomes survive a scheduler restart. |
 | L8 | **Call end.** `call_ended` is sent immediately with an ack. Fallback is HTTP POST with 1/3/9 s retries, then a spool file on volume `worker-spool`. Finalise is one-way (§5.7). |
 | L10 | **Time zones.** API inputs must be `AwareDatetime`. The profile tz comes from the browser at first login; the workspace tz defaults from it. |
-| L11 | Record STT cost in metrics. |
+| L11 **Done** | Record STT cost in metrics, by audio streamed (`cost.stt`, `stt_audio_s`). |
 
 ### 2.2 W0-T — Tenancy
 
@@ -349,6 +349,7 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
 3. **Dispatch.** The control plane stores the plan in `calls.call_metadata.plan` and mints a `call_token` (32 random bytes; hash in `calls.call_token_hash`).
    - LiveKit job metadata is `{v:3, call_id, call_token}` only.
    - The worker fetches `GET /internal/v1/calls/{id}/plan` (service token + call token) while the phone rings.
+   - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
 4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
@@ -518,8 +519,8 @@ In order; each is written to `compliance_audit.checks`. Rows marked (P) read pla
 5. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
 
 ### 6.4 Disclosure (finding 14)
-- The disclosure first message is spoken with `interruptible=False`. Barge-in is suppressed until it finishes; caller audio is buffered and transcribed after.
-- The worker emits `disclosure.completed` when playback drains. `consent_records(ai_disclosure|recording, notified)` is written **only** on that event. A call that ends earlier gets `not_delivered`.
+- The disclosure first message is spoken with `interruptible=False`. Until it has finished playing, barge-in is suppressed and no caller turn is committed. Caller audio is transcribed live and answered afterwards. It is not buffered: withholding audio makes STT providers close an idle socket.
+- The session emits `disclosure.completed` when playback drains (plus the transport queue) with the caller still connected and every sentence synthesised. `consent_records(ai_disclosure|recording, notified)` is written **only** on that event. A call that ends earlier gets `not_delivered`.
 
 ### 6.5 Abuse controls specific to the shared DID
 Already covered by A4 and checks 5, 6 and 13. Verification calls are scripted (§11.1).
@@ -608,7 +609,8 @@ Adding a connector takes one file and one registry line.
 **Refresh failures (finding 20).** `invalid_grant` → account `error`, `connector.error` event, Telegram/email notice, and a "Reconnect" call-to-action in the dashboard. In calls, the tool says "Your Google connection needs reconnecting in the dashboard."
 
 ### 7.2 In-call exposure
-- `kind="connector"` tools are compiled per workspace. The worker installs a dispatcher with `ToolRegistry.set_connector_dispatcher()`; without one the tool fails and never falls back to a builtin.
+- `kind="connector"` tools are compiled per workspace into `ToolConfig(name=, connector_tool=, json_schema=)` with the dotted catalog name and `ConnectorTool.parameters` as they are. The model sees an LLM-safe name (`core.config.tool_names.ToolNameMap`); events, the transcript and the dispatcher (`config.connector_target`) use the dotted one.
+- The worker installs a dispatcher with `ToolRegistry.set_connector_dispatcher()`; without one the tool fails and never falls back to a builtin.
 - The worker calls `POST /internal/v1/tools/execute` with `X-Call-Token` (finding 23).
 - The executor requires `call.status ∈ {dialing, in_progress}`, a token-hash match, and enters `with_scope(call.workspace_id)`. It loads only that workspace's accounts.
 
@@ -616,7 +618,7 @@ Adding a connector takes one file and one registry line.
 1. **Principal.** Personal tools require `principal == 'user'` and `principal_user_id == account.user_id`. For inbound user calls, **every tier including read** needs `pin_verified_at` when `require_pin_inbound` is set (default on).
 2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn.
 3. **PIN is DTMF only.**
-   - The engine enters `pin_capture` (STT text is dropped from transcript, LLM and monitor).
+   - The engine enters `pin_capture` (`session.set_pin_capture(True)`): the STT provider receives silence instead of caller audio, and late STT text is dropped from transcript, LLM and monitor.
    - The worker collects `sip_dtmf_received` digits until `#` or 8 digits, then posts them to `/internal/v1/calls/{id}/pin`. The control plane verifies with argon2id.
    - The digits never appear in tool arguments, transcripts, events, webhooks or analysis.
    - A spoken PIN is rejected: "Please use the keypad."
@@ -965,7 +967,7 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 | 0 | W0-2 | `fix/w0-secure-access` | proxy (JWT, client IP, proxy secret), delete ws-url, tickets, `/internal` + call tokens, worker plan/credential fetch, room names, Clerk `azp` | W0-1 | anonymous 401; job metadata is `{call_id, call_token}` only; `azp` test |
 | 0 | W0-T | `feat/w0-tenancy` | `tenancy/*` (guard incl. INSERT, no default, `platform_read`), identity (no admin special case), minimal bootstrap, all routers → Scope, hub filter, admin router moves, child `workspace_id`, isolation registry for existing resources, `make_admin` / `claim_default_workspace` scripts | W0-1, W0-2 | matrix green; guard tests; claim script test (§16.3) |
 | 0 | W0-3 | `fix/w0-call-lifecycle` | jobs core, journal-based interim dial, SIP outcome mapping, worker `started` / `not-answered` / 45 s timeout, ack + spool volume, one-way finalise, usage ledger, analysis job via MeteredLLM | W0-T | outcome mapping; crash points; finalise upgrade; ledger idempotency |
-| 0 | W0-4 *(remainder)* | `fix/w0-engine-followups` | E1 idle hold until answered/media; E2 non-overridable honesty section; E3 per-source coercion; E4 inbound coerced variables; E5 `launch()` override bug; `builtins/time.py` tz; STT cost; non-interruptible first message; `pin_capture`; `add_system_note` | W0-1 | tests per item; offline benchmark within 10% |
+| 0 | W0-4 *(done)* | `fix/w0-engine-followups` | E1 idle hold until answered/media; E2 non-overridable honesty section; E3 per-source coercion; E4 inbound coerced variables; E5 `launch()` override bug; `builtins/time.py` tz; STT cost; non-interruptible first message; `pin_capture`; `add_system_note` | W0-1 | tests per item; offline benchmark within 10% |
 | 0 | W0-5 | `feat/f9-sim-harness` | `core/sim`, `control_plane/sim` (FakeTelephony with journal), DTMF injection, benchmarks, scenarios | W0-1 | headless call; crash-point scripts; virtual time |
 | 0 | W0-6 *(remainder)* | `chore/w0-ci-postgres` | Postgres job, test port off SQLite, isolation required check, lint bans, import-linter, benchmark job | W0-1 | CI green on PG |
 | 1 | F2 | `feat/f2-scheduler` | window-function claim, global/ws/phone locks, journalled dialer, cancel paths, reconciler, recurrence, personal reserve | W0-3 | §5 tests: 50 wake-ups at 07:00 under load; fire_now race; cancel races |
