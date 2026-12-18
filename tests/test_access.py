@@ -7,6 +7,7 @@ the whole path from header to handler is exercised without a Clerk account.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -170,6 +171,18 @@ async def test_a_signed_in_user_gets_in(client, clerk):
 )
 async def test_a_token_that_is_not_ours_is_401(client, clerk, claims):
     assert (await client.get(f"{API}/agents", headers=clerk(**claims))).status_code == 401
+
+
+@pytest.mark.parametrize("alg", ["ES256", "ES384", ["RS256"], {}, None, 5])
+async def test_a_token_whose_algorithm_does_not_fit_is_401(client, clerk, alg):
+    """The header is attacker-controlled: a bad one is a refusal, not a crash."""
+    _, claims, signature = clerk()["Authorization"].removeprefix("Bearer ").split(".")
+    kid = jwt.get_unverified_header(clerk()["Authorization"].removeprefix("Bearer "))["kid"]
+    header = base64.urlsafe_b64encode(json.dumps({"alg": alg, "kid": kid}).encode()).decode().rstrip("=")
+    response = await client.get(
+        f"{API}/agents", headers={"Authorization": f"Bearer {header}.{claims}.{signature}"}
+    )
+    assert response.status_code == 401
 
 
 async def test_users_cannot_reach_admin_or_internal_routes(client, clerk):

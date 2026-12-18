@@ -35,6 +35,7 @@ _JWKS_REFETCH_COOLDOWN_S = 30.0
 #: within a second of being issued, so with none a slightly slow host rejects
 #: them as not valid yet.
 _LEEWAY_S = 5.0
+_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "ES256", "ES384"})
 
 
 class ClerkAuthProvider(AuthProvider):
@@ -131,7 +132,8 @@ class ClerkAuthProvider(AuthProvider):
         # Pin to asymmetric algorithms. Honouring the token's own `alg` is the
         # classic JWT confusion attack: `none` accepts anything, and `HS256`
         # would let an attacker sign with the *public* key as an HMAC secret.
-        if algorithm not in {"RS256", "RS384", "RS512", "ES256", "ES384"}:
+        # The header is unverified JSON, so `alg` may not even be a string.
+        if not isinstance(algorithm, str) or algorithm not in _ALGORITHMS:
             raise AuthError(f"unsupported token algorithm {algorithm!r}")
 
         key = await self._key_for(kid)
@@ -152,7 +154,9 @@ class ClerkAuthProvider(AuthProvider):
                 options=options,
                 leeway=_LEEWAY_S,
             )
-        except PyJWTError as exc:
+        except (PyJWTError, TypeError, ValueError) as exc:
+            # PyJWT raises TypeError when `alg` does not fit the key type, e.g.
+            # ES256 with the id of an RSA key.
             raise AuthError(f"token rejected: {exc}") from exc
 
         # `azp` is the origin the token was issued to. Every site on the same
