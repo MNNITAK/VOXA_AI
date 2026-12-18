@@ -26,7 +26,7 @@ PLAN_VERSION = 3
 class TransferTarget(BaseModel):
     """A transfer destination the LLM may name by ``label`` only (§6.6)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     label: str
     #: Resolved server-side at runtime by ``can_transfer``; never shown to the LLM.
@@ -46,7 +46,11 @@ class CallGuards(BaseModel):
 
 
 class CallPlan(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    #: The control plane deploys before the worker, so a running worker may be
+    #: handed a plan with fields it does not know. It ignores them rather than
+    #: dropping the call. :class:`CallGuards` still forbids extras on purpose: a
+    #: worker must not run a call whose guard it cannot enforce.
+    model_config = ConfigDict(extra="ignore")
 
     v: int = PLAN_VERSION
     call_id: str
