@@ -1,0 +1,29 @@
+# gitleaks configuration. Requires gitleaks >= 8.25 ([[allowlists]] syntax).
+#
+# Every default rule stays on. The only exception is a narrow allowlist for the
+# fake credentials the test suite uses as fixtures: a finding is ignored only
+# when it is BOTH under tests/ AND matches one of the known fake values below.
+# A real-looking key added to tests/ (or a fake one added anywhere else) is
+# still reported.
+
+title = "voxa gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake credentials used as test fixtures"
+condition = "AND"
+paths = ['''^tests/''']
+regexTarget = "secret"
+regexes = [
+  # Dummy Fernet MASTER_KEY the tests set via os.environ / monkeypatch.
+  '''^3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=$''',
+  # Placeholder provider keys built from the alphabet, e.g.
+  # "sk-test-abcdefghijklmnop1234", "sk-proj-abcdefghijklmnop9876".
+  '''^sk-[a-z]+-abcdefghijklmnop[0-9]*$''',
+]
+
+[[allowlists]]
+description = "This file quotes the fake fixture values above"
+paths = ['''^\.gitleaks\.toml$''']

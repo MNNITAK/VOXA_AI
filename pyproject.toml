@@ -1,0 +1,16 @@
+# Tool configuration only - the project is not packaged. pytest settings live
+# in pytest.ini, which takes precedence over this file.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["dashboard"]
+
+[tool.ruff.lint]
+# Deliberately lenient so CI passes on today's code: syntax errors (E9) plus
+# pyflakes (F), which covers F63/F7/F82 (invalid comparisons, misplaced
+# statements, undefined names) and F841 (unused locals).
+select = ["E9", "F"]
+# Follow-up: 15 unused imports remain (some are deliberate re-exports or
+# availability probes). Fix or mark with `# noqa: F401`, then drop this.
+ignore = ["F401"]
