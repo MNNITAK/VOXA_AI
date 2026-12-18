@@ -5,7 +5,28 @@
 #
 #  Configure .env first (see .env.example). The worker needs LiveKit
 #  credentials; the control plane and dashboard run without them.
+#
+#  Needs Docker Compose 2.20.2+ (`depends_on.required`).
 # ---------------------------------------------------------------------------
+
+# One image for every Python service. `docker compose build` skips services
+# behind a profile, so with an image per service a deploy could run an old
+# `migrate` against the new code. Building any of these refreshes all of them.
+x-app-image: &app-image
+  image: voxa-ai-app:local
+  build: .
+
+# MIGRATE_DATABASE_URL carries the schema owner's credentials. Only `migrate`
+# may see it; blanking it here overrides the value env_file would pass on.
+x-no-owner-credentials: &no-owner-credentials
+  MIGRATE_DATABASE_URL: ""
+
+# `required: false`: an override may move postgres behind a profile (external
+# database). Without it Compose rejects the whole project in that case.
+x-needs-postgres: &needs-postgres
+  postgres:
+    condition: service_healthy
+    required: false
 
 services:
   # Postgres 16 + pgvector is the only supported database (ARCHITECTURE A2).
@@ -34,34 +55,32 @@ services:
   #   docker compose run --rm migrate
   #
   # Connects with MIGRATE_DATABASE_URL (voxa_owner) when set, else DATABASE_URL.
+  # The only service that receives it.
   # A database that predates Alembic is refused: see docs/ARCHITECTURE.md §16.3.
   migrate:
-    build: .
+    <<: *app-image
     profiles: [migrate]
     restart: "no"
     env_file: [.env]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
-    depends_on:
-      postgres:
-        condition: service_healthy
+    depends_on: *needs-postgres
     healthcheck:
       disable: true
     command: ["alembic", "upgrade", "head"]
 
   control-plane:
-    build: .
+    <<: *app-image
     restart: unless-stopped
     env_file: [.env]
     environment:
+      <<: *no-owner-credentials
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
     ports:
       - "8000:8000"
     volumes:
       - voiceos-data:/app/data
-    depends_on:
-      postgres:
-        condition: service_healthy
+    depends_on: *needs-postgres
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 30s
@@ -70,10 +89,11 @@ services:
       start_period: 15s
 
   worker:
-    build: .
+    <<: *app-image
     restart: unless-stopped
     env_file: [.env]
     environment:
+      <<: *no-owner-credentials
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
       CONTROL_PLANE_URL: http://control-plane:8000
     volumes:
