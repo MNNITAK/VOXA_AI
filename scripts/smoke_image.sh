@@ -58,6 +58,6 @@ docker run -d --name "$id-prod" --network "$id" -e ENVIRONMENT=production -e MAS
   -e TELEPHONY_BACKEND=fake -e DATABASE_URL="$(url voiceos)" "$image" >/dev/null
 wait_healthy "$id-prod"
 
-docker run -d --name "$id-dev" --network "$id" -e MASTER_KEY="$key" \
+docker run -d --name "$id-dev" --network "$id" -e ENVIRONMENT=development -e MASTER_KEY="$key" \
   -e TELEPHONY_BACKEND=fake -e DATABASE_URL="$(url dev)" "$image" >/dev/null
 wait_healthy "$id-dev"

@@ -264,6 +264,43 @@ def test_schema_is_hidden_outside_development():
     assert out.stdout.strip().splitlines()[-1] == "None None None"
 
 
+@pytest.mark.parametrize("environment", [{}, {"environment": "development"}])
+async def test_an_install_that_relied_on_api_key_does_not_become_open(monkeypatch, environment):
+    """API_KEY used to close the API. Ignoring it must not open one on upgrade."""
+    from control_plane import main
+
+    settings = Settings(api_key="k" * 40, **environment)
+    assert not settings.open_access
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    with pytest.raises(main.InsecureConfiguration, match="ENVIRONMENT=production.*ADMIN_API_KEY"):
+        async with main.lifespan(app):
+            pytest.fail("the API started")
+
+    assert Settings(api_key=" ", **environment).open_access  # blank, as in an old .env
+    # Closed by Clerk, so the leftover key is harmless.
+    assert Settings(api_key="k" * 40, auth_provider="clerk", **environment).access_problems() == []
+
+
+@pytest.mark.parametrize(
+    "environment,local",
+    [
+        ("development", True), (" Dev ", True), ("local", True), ("test", True),
+        ("production", False), ("production ", False), ("staging", False), ("", False),
+    ],
+)
+def test_anything_not_explicitly_local_is_production(environment, local):
+    settings = Settings(environment=environment)
+    assert (settings.is_local, settings.is_production) == (local, not local)
+
+
+def test_containers_are_closed_by_default():
+    root = Path(__file__).resolve().parents[1]
+    assert "ENVIRONMENT=production" in (root / "Dockerfile").read_text()
+    compose = (root / "docker-compose.yml").read_text()
+    assert '"127.0.0.1:8000:8000"' in compose
+    assert '- "8000:8000"' not in compose
+
+
 # --------------------------------------------------------------------------- #
 #  Internal API and call tokens
 # --------------------------------------------------------------------------- #

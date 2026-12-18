@@ -65,7 +65,8 @@ class Settings(BaseSettings):
     #: 2.6, which is what most environments still resolve to.)
     cors_origins: str = "http://localhost:3000"
     #: Retired. The old dashboard handed this key to browsers, so nothing
-    #: accepts it any more. Read only to refuse reusing it as another secret.
+    #: accepts it any more. Read only to refuse starting an install that still
+    #: relies on it, and to refuse reusing it as another secret.
     api_key: str | None = None
     #: Shared secret for worker → control-plane calls (``/internal/v1``, sent as
     #: ``X-Service-Token``). Those routes return decrypted provider keys, so
@@ -85,7 +86,7 @@ class Settings(BaseSettings):
     #:             environment refuses to start.
     #: ``stub``  - development only. Accepts unsigned tokens so the tenancy work
     #:             is testable before an identity provider exists. Refuses to
-    #:             load when ENVIRONMENT is production.
+    #:             load outside development.
     #: ``clerk`` - verifies Clerk-issued JWTs against the published JWKS.
     auth_provider: str = "none"
     #: Token issuer, e.g. ``https://your-app.clerk.accounts.dev``. JWKS is
@@ -335,7 +336,8 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        """Everything that is not explicitly local, ``staging`` and typos included."""
+        return not self.is_local
 
     @property
     def is_local(self) -> bool:
@@ -352,10 +354,16 @@ class Settings(BaseSettings):
 
         Only for local development with no identity provider chosen. Compared
         with the raw setting, because :attr:`auth_mode` also answers ``none``
-        for a provider name it does not recognise.
+        for a provider name it does not recognise. A leftover ``API_KEY`` means
+        somebody meant this install to be closed, so it is never open.
         """
         chosen = (self.auth_provider or "none").strip().lower()
-        return self.is_local and chosen == "none" and not self.admin_api_key
+        return (
+            self.is_local
+            and chosen == "none"
+            and not self.admin_api_key
+            and not self.api_key
+        )
 
     @property
     def livekit_configured(self) -> bool:
@@ -385,10 +393,18 @@ class Settings(BaseSettings):
     def access_problems(self) -> list[str]:
         """Reasons a deployed control plane must not start (§2.1 S1, S3, S5).
 
-        Empty in local development. Elsewhere the API is reachable from the
-        internet, so a missing setting here means an open door.
+        Outside local development the API is reachable from the internet, so a
+        missing setting here means an open door. Locally the only problem is a
+        leftover ``API_KEY``: it used to close the API and no longer does.
         """
         if self.is_local:
+            if self.api_key and self.auth_mode != "clerk":
+                return [
+                    "API_KEY is set, but it no longer protects the API. If anyone else can "
+                    "reach this server, set ENVIRONMENT=production and the sign-in settings "
+                    "it asks for. On your own machine, delete API_KEY; scripts that sent it "
+                    "can use a new ADMIN_API_KEY."
+                ]
             return []
 
         problems: list[str] = []
