@@ -9,13 +9,47 @@ defined once.
 from __future__ import annotations
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.config.settings import REPO_ROOT
 
+#: The revision the pre-Alembic (``create_all``) schema corresponds to.
+LEGACY_REVISION = "d8b1c05e7742"
+
 
 class SchemaNotAtHead(RuntimeError):
     """The database is not at the Alembic head this build expects."""
+
+
+class UnstampedDatabase(SchemaNotAtHead):
+    """Tables exist but Alembic has no record of them.
+
+    Images before W0-1 built the schema with ``create_all`` and could not stamp
+    it. Upgrading would replay the first revision and fail on the first
+    ``CREATE TABLE``; stamping blindly would hide real drift. So: stop, and let
+    the operator verify (docs/ARCHITECTURE.md §16.3).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this database has application tables but no alembic revision: it was created "
+            "by an older build, and `alembic upgrade head` cannot run on it. Nothing was "
+            "changed. Follow the stamp-verify procedure in docs/ARCHITECTURE.md §16.3: "
+            f"back up, compare the schema with revision {LEGACY_REVISION}, and only if they "
+            f"match run `alembic stamp {LEGACY_REVISION}`, then the migrate service."
+        )
+
+
+_HAS_APP_TABLES = text(
+    "SELECT to_regclass('agents') IS NOT NULL OR to_regclass('calls') IS NOT NULL"
+)
+
+
+def refuse_unstamped(connection: Connection) -> None:
+    """Called by env.py before an upgrade from no revision (CLI and in-process alike)."""
+    if connection.execute(_HAS_APP_TABLES).scalar():
+        raise UnstampedDatabase
 
 
 def alembic_config(url: str | None = None, *, configure_logger: bool = False):  # noqa: ANN201
@@ -66,6 +100,13 @@ def downgrade(url: str | None, revision: str) -> None:
     command.downgrade(alembic_config(url), revision)
 
 
+def stamp(url: str | None, revision: str) -> None:
+    """Record ``revision`` without running anything. Operator use only (§16.3)."""
+    from alembic import command
+
+    command.stamp(alembic_config(url), revision)
+
+
 def check(url: str | None = None) -> None:
     """``alembic check``: raises if the models and the migrations disagree."""
     from alembic import command
@@ -94,9 +135,12 @@ async def assert_at_head(engine: AsyncEngine) -> str:
     """
     head = head_revision()
     current = await current_revision(engine)
+    if current is None:
+        async with engine.connect() as conn:
+            await conn.run_sync(refuse_unstamped)
     if current != head:
         raise SchemaNotAtHead(
             f"database is at alembic revision {current!r}, this build needs {head!r}. "
-            "Run the migrate service (alembic upgrade head) before starting."
+            "Run `docker compose run --rm migrate` before starting."
         )
     return head

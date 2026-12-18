@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
 
 # Import the models package so `Base.metadata` is fully populated.
+from control_plane.db.migrate import refuse_unstamped
 from control_plane.db.models import Base
 from core.config.settings import get_settings
 
@@ -70,6 +71,12 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection: Connection) -> None:
     _configure(connection=connection)
+    migration = context.get_context()
+    # `stamp` and `check` must still work on such a database; `upgrade` must not.
+    if migration.opts["fn"].__name__ == "upgrade" and not migration.get_current_heads():
+        refuse_unstamped(connection)
+    # End the read transaction, or Alembic treats it as the caller's and never commits.
+    connection.rollback()
     with context.begin_transaction():
         context.run_migrations()
 
