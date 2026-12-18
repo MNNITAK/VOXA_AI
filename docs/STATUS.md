@@ -11,7 +11,7 @@ merged (to `integration`), blocked.
 | Engine fixes B5/B6/B8 (part of W0-4, W0-3) | `fix/engine-turn-prompt` | merged | reviewer APPROVE; follow-ups: hold idle clock until answered, non-overridable honesty rule |
 | Test temp dir | `chore/test-tmpdir` | merged | parallel suites no longer collide |
 | W0-1 contracts | `chore/w0-contracts` | merged | 328 tests on Postgres; re-review approved; follow-ups N1-N6 assigned to W0-4 and W0-6 |
-| W0-2 secure access | `fix/w0-secure-access` | in review | 389 tests; image smoke test outstanding; deploy needs Clerk keys |
+| W0-2 secure access | `fix/w0-secure-access` | changes required | 1 blocker (open access when ENVIRONMENT unset), fixes in progress; must not deploy without W0-T |
 | W0-T tenancy | `feat/w0-tenancy` | planned | after W0-1, W0-2 |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
 | W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | E1-E5, flaky reprompt test, contract follow-ups N2/N4/N5 |
