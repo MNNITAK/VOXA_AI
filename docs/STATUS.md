@@ -10,7 +10,7 @@ merged (to `integration`), blocked.
 | CI (part of W0-6) | `chore/ci` | merged | pytest, ruff, dashboard build, gitleaks; Postgres job pending |
 | Engine fixes B5/B6/B8 (part of W0-4, W0-3) | `fix/engine-turn-prompt` | merged | reviewer APPROVE; follow-ups: hold idle clock until answered, non-overridable honesty rule |
 | Test temp dir | `chore/test-tmpdir` | merged | parallel suites no longer collide |
-| W0-1 contracts | `chore/w0-contracts` | in progress | models split, migrations 0006-0013, Postgres-only tests, frozen contracts |
+| W0-1 contracts | `chore/w0-contracts` | in review | 311 tests on Postgres; review: changes required (1 Critical, 4 High, 9 Medium), fixes in progress |
 | W0-2 secure access | `fix/w0-secure-access` | planned | after W0-1 |
 | W0-T tenancy | `feat/w0-tenancy` | planned | after W0-1, W0-2 |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
