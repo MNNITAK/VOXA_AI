@@ -6,6 +6,8 @@ revision --autogenerate`` and edited; data steps are hand-written below.
 Backfill: ``contacts.do_not_call`` -> workspace ``dnc_entries`` (source
 ``manual``). Grants: when the ``voxa_app`` role exists it gets DML only, and
 ``compliance_audit`` / ``consent_records`` are append-only (INSERT, SELECT).
+Later revisions grant on their own new tables only: a blanket re-grant would
+reopen UPDATE/DELETE on the audit tables.
 
 Revision ID: 0010
 Revises: 0009
@@ -128,7 +130,7 @@ def _post_upgrade() -> None:
 
     # Runtime role (voxa_app): DML only, no DDL; audit tables append-only.
     # Conditional so development and CI databases without the roles still
-    # migrate; production creates both roles first (§16.3 step 3).
+    # migrate; production creates both roles first (§16.3 step 4).
     op.execute(
         """
         DO $$
@@ -145,6 +147,8 @@ def _post_upgrade() -> None:
                 GRANT USAGE, SELECT ON SEQUENCES TO voxa_app;
             END IF;
             REVOKE UPDATE, DELETE, TRUNCATE ON compliance_audit, consent_records FROM voxa_app;
+            -- The boot gate reads the revision; only voxa_owner moves it.
+            REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM voxa_app;
           END IF;
         END $$;
         """

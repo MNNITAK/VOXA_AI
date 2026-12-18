@@ -4,7 +4,8 @@ ARCHITECTURE §3.2 / §3.3. Generated from the models with ``alembic
 revision --autogenerate`` and edited; data steps are hand-written below.
 
 Creates the ``vector`` extension (pgvector) for ``notes.embedding``; the
-downgrade leaves the extension in place.
+downgrade leaves the extension in place. ``voxa_owner`` may not create it, so
+``scripts/db/bootstrap_roles.sql`` does that first as a superuser.
 
 Revision ID: 0013
 Revises: 0012
@@ -194,10 +195,11 @@ def _post_upgrade() -> None:
         DO $$
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'voxa_app') THEN
-            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO voxa_app;
+            GRANT SELECT, INSERT, UPDATE, DELETE
+              ON user_profile, pin_attempts, user_phones, notes, tasks, deferred_batches,
+                 deferred_task_runs
+              TO voxa_app;
             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO voxa_app;
-            REVOKE UPDATE, DELETE, TRUNCATE
-              ON compliance_audit, consent_records, tool_audit FROM voxa_app;
           END IF;
         END $$;
         """

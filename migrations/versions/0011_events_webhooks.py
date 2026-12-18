@@ -102,7 +102,20 @@ def _pre_upgrade() -> None:
 
 
 def _post_upgrade() -> None:
-    pass
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'voxa_app') THEN
+            GRANT SELECT, INSERT, UPDATE, DELETE
+              ON events, webhook_subscriptions,
+                 webhook_deliveries, webhook_receipts
+              TO voxa_app;
+            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO voxa_app;
+          END IF;
+        END $$;
+        """
+    )
 
 
 def _post_downgrade() -> None:

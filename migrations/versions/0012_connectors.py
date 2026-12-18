@@ -143,8 +143,12 @@ def _post_upgrade() -> None:
         DO $$
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'voxa_app') THEN
-            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO voxa_app;
+            GRANT SELECT, INSERT, UPDATE, DELETE
+              ON connector_accounts, oauth_states, tool_policies, pending_confirmations
+              TO voxa_app;
+            GRANT SELECT, INSERT ON tool_audit TO voxa_app;
             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO voxa_app;
+            -- voxa_owner's default privileges (0010) include them.
             REVOKE UPDATE, DELETE, TRUNCATE ON tool_audit FROM voxa_app;
           END IF;
         END $$;
