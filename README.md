@@ -429,7 +429,8 @@ docker compose up --build
 ```
 
 Runs the control plane, the worker and the dashboard together. Configure `.env`
-first — the compose file reads from it.
+first — the compose file reads from it. The API's port 8000 is published on
+this machine only; put a reverse proxy in front of it to reach it from outside.
 
 For production:
 

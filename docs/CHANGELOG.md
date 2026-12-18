@@ -12,7 +12,15 @@ Newest first.
 - **Breaking:** outside development the control plane refuses to start without
   Clerk, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and
   `PROXY_SECRET`. `/docs` and `/openapi.json` are development only.
-- **Breaking:** `API_KEY` is accepted nowhere. Scripts use `ADMIN_API_KEY`.
+- **Breaking:** any `ENVIRONMENT` except `development`, `dev`, `local` and
+  `test` is production, for the schema and `MASTER_KEY` checks too: `staging`
+  no longer migrates itself. The Docker image defaults to production.
+- **Breaking:** `API_KEY` is accepted nowhere. Scripts use `ADMIN_API_KEY`. An
+  install that still sets it without Clerk refuses to start, because it would
+  otherwise have become open.
+- docker: port 8000 is published on loopback only. Without a reverse proxy, the
+  live monitor works only from a browser on the same machine.
+- dashboard: shared `/try/<agent>` links need a sign-in.
 - api: every route needs a signed-in user, except `/health` and
   `GET /api/v1/public/meta/languages`. `/meta` and `/monitor` were open.
 - api: worker routes moved from `/api/v1` to `/internal/v1`: inbound resolve,
