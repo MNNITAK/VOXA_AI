@@ -114,13 +114,16 @@ connector shows as "not set up" and nothing else is affected.
 - [ ] **Public address.** Set `PUBLIC_BASE_URL=https://<domain>`. Google and Spotify
       send people back to `https://<domain>/connectors/callback`, so this must be the
       dashboard's address.
-- [ ] **Google: Calendar, Contacts, Gmail sending and Sheets.** About 15 minutes, in the
-      project **VOXA AI** that already serves Clerk sign-in. Add a **second** client for
-      this; do not touch or reuse the one Clerk uses.
-      1. console.cloud.google.com → choose **VOXA AI** at the top → APIs & Services →
-         Library. Enable these four: **Google Calendar API**, **People API**,
+- [ ] **Google: Calendar, Contacts, Gmail sending and Sheets.** About 20 minutes, in a
+      **new Google project of its own**, not in **VOXA AI**. Google's limits for apps it
+      has not verified count per project, and VOXA AI serves Clerk sign-in: kept apart,
+      they can never stop anybody from signing in. Change nothing in VOXA AI.
+      1. console.cloud.google.com → project list at the top → **New project**, name
+         `Voxa connectors` → Create, and make sure it is the one chosen at the top for
+         every step below. Then APIs & Services → Library. Enable these four: **Google Calendar API**, **People API**,
          **Gmail API**, **Google Sheets API**.
-      2. Google Auth Platform → **Branding**: home page `https://voxa.voidcraft.work`, a
+      2. Google Auth Platform → Get started: app name `Voxa AI Connectors`, your support
+         address, audience **External**. Then **Branding**: home page `https://voxa.voidcraft.work`, a
          link to your privacy policy, authorised domain `voidcraft.work`.
       3. Google Auth Platform → **Data access** → Add or remove scopes → paste these under
          "Manually add scopes", then Add to table, Update and **Save**:
@@ -140,15 +143,13 @@ connector shows as "not set up" and nothing else is affected.
          stops after 7 days.
       6. On the server set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in
          `.env` and deploy. `DOMAIN` must be `voxa.voidcraft.work`. Leave `GMAIL_READ=false`.
-      7. Try it. There is no Connectors page yet, so while signed in to the dashboard open
-         `https://voxa.voidcraft.work/api/proxy/connectors/google/oauth/start?service=gcal&service=gcontacts&service=gmail`
-         and then, in the same browser within 10 minutes, the `authorization_url` it
-         shows. Google warns that the app is not verified: Advanced → Go to VOXA AI. Tick
-         **every** box. The page you return to lists what is connected.
+      7. Try it. In the dashboard open **Connectors**, tick the Google services and press
+         **Connect**. Google warns that the app is not verified: Advanced → Go to
+         Voxa AI Connectors. Tick **every** box. Back on Connectors, press **Test** on each.
       8. **Before about 80 people have connected Google**, press Submit for verification
          in the Verification Center. Until Google approves the scopes, at most 100 people
-         can ever accept them in this project. That number never resets, and reaching it
-         could also disturb sign-in, as it is the same project. Google will ask for a
+         can ever accept them in this project, and that number never resets. Sign-in is not
+         affected, as it is in the other project. Google will ask for a
          short video of the consent screen and of each permission in use.
 - [ ] **Telegram bot.**
       1. In Telegram, message @BotFather: `/newbot`. Set `TELEGRAM_BOT_TOKEN` and
