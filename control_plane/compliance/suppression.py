@@ -50,6 +50,16 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
     model saying ``confirmed`` is not enough. Runs in the call's scope.
     """
     sure = confirmed and optout.is_question(question) and optout.agrees(reply)
+    return await _opt_out(call_id, sure=sure, method="spoken", question=question, reply=reply, now=now)
+
+
+async def opt_out_by_key(call_id: str, *, key: str, now: datetime) -> None:
+    """The call said which key ends all calls, and the person pressed it."""
+    offered = f"press {key} to stop all calls to this number"
+    await _opt_out(call_id, sure=True, method="keypad", question=offered, reply=key, now=now)
+
+
+async def _opt_out(call_id: str, *, sure: bool, method: str, question: str, reply: str, now: datetime) -> bool:
     async with session_scope() as session:
         # A dial being decided at this moment is either before this or sees it.
         await lock_lines(session)
@@ -65,7 +75,7 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
         session.add(
             ConsentRecord(
                 workspace_id=workspace_id, phone=phone, contact_id=call.contact_id, kind="marketing",
-                status="withdrawn", method="spoken", recorded_at=now,
+                status="withdrawn", method=method, recorded_at=now,
                 evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
             )
         )
