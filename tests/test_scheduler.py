@@ -1673,7 +1673,8 @@ async def test_every_loop_is_watched(monkeypatch, stuck):
     }[stuck]
     monkeypatch.setattr(owner, name, hang)
     monkeypatch.setattr(loop, "Pulse", Watched)
-    silent = {"jobs", "notify"} if stuck in ("jobs", "notify") else {stuck}
+    runners = {"jobs", "slow_jobs", "notify"}  # one class
+    silent = runners if stuck in runners else {stuck}
     with fake_telephony():
         running = asyncio.create_task(loop.run_background(stop))
         async with asyncio.timeout(20):

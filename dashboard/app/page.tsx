@@ -99,7 +99,6 @@ export default function HomePage() {
             body={t("products.personalBody")}
             points={(["a", "b", "c"] as const).map((k) => t(`products.personalPoints.${k}`))}
             status={<Badge tone="accent">{t("products.coming")}</Badge>}
-            action={<ButtonLink href="/personal">{t("products.personalCta")}</ButtonLink>}
           />
         </div>
 
@@ -235,7 +234,7 @@ function Product({
   body: string;
   points: string[];
   status: ReactNode;
-  action: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <Card className="flex flex-col">
@@ -253,7 +252,7 @@ function Product({
           </li>
         ))}
       </ul>
-      <div className="mt-auto">{action}</div>
+      {action && <div className="mt-auto">{action}</div>}
     </Card>
   );
 }

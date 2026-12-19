@@ -6,13 +6,14 @@ person, and an opt-out of one did not stop calls to the other.
 
 Data only. A contact whose other form exists as well is merged into it: calls and
 whatever else points at it move over, "do not call" of either one wins, the E.164
-contact keeps its own details and takes what it lacks. ``compliance_audit`` is a
+contact keeps its own details and takes what it lacks. Both may have a lead since
+0017, and those are merged in the same way. ``compliance_audit`` is a
 record of what happened and stays as written.
 
 There is nothing to undo on the way down.
 
 Revision ID: 0020
-Revises: 0016
+Revises: 0019
 """
 
 from typing import Sequence, Union
@@ -21,8 +22,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0020"
-# C2 has 0017 to 0019. Whoever merges second sets this to the other's last one.
-down_revision: Union[str, Sequence[str], None] = "0016"
+down_revision: Union[str, Sequence[str], None] = "0019"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -73,6 +73,11 @@ def upgrade() -> None:
                 f"AND {_new('o.phone')} = {_new('d.phone')} AND o.phone < d.phone)))"
             )
         _run(f"UPDATE {table} SET {column} = {_new(column)} WHERE {_old(column)}")
+    # 0017 makes no lead of the owner's own phone, but did not know its other form.
+    _run(
+        "DELETE FROM leads l USING contacts c, user_phones u WHERE l.source = 'migration' AND c.id = l.contact_id "
+        "AND u.workspace_id = l.workspace_id AND u.e164 = c.phone_number AND u.verified_at IS NOT NULL"
+    )
 
 
 def downgrade() -> None:
@@ -95,6 +100,7 @@ def _merge_contacts() -> None:
         SELECT id, keep FROM ranked WHERE id <> keep
         """
     )
+    _merge_leads()
     # Every table that points at a contact, those of later migrations too.
     referring = op.get_bind().execute(
         sa.text(
@@ -147,6 +153,62 @@ def _merge_contacts() -> None:
         """
     )
     _run("DELETE FROM contacts WHERE id IN (SELECT id FROM contact_merge)")
+
+
+def _merge_leads() -> None:
+    """A contact has one lead, and one more from self-demos (``uq_lead_contact``)."""
+    _run(
+        """
+        CREATE TEMPORARY TABLE lead_merge ON COMMIT DROP AS
+        WITH ranked AS (
+            SELECT l.id, first_value(l.id) OVER (
+                PARTITION BY l.workspace_id, coalesce(m.keep, l.contact_id), l.is_demo
+                ORDER BY m.id IS NOT NULL, l.created_at, l.id) AS keep
+            FROM leads l LEFT JOIN contact_merge m ON m.id = l.contact_id
+        )
+        SELECT id, keep FROM ranked WHERE id <> keep
+        """
+    )
+    _run(
+        """
+        UPDATE leads k SET
+            stage = CASE WHEN k.stage IN ('new', 'contacted') THEN coalesce(s.stage, k.stage) ELSE k.stage END,
+            closed_at = CASE WHEN k.stage IN ('new', 'contacted') THEN s.closed_at ELSE k.closed_at END,
+            notes = concat_ws(E'\\n', nullif(k.notes, ''), s.notes),
+            agent_id = CASE WHEN s.newer THEN coalesce(s.agent_id, k.agent_id) ELSE k.agent_id END,
+            last_call_id = CASE WHEN s.newer THEN coalesce(s.last_call_id, k.last_call_id) ELSE k.last_call_id END,
+            last_interaction_at = greatest(k.last_interaction_at, s.last_interaction_at),
+            interactions = k.interactions + s.interactions,
+            auto_recalls_total = k.auto_recalls_total + s.auto_recalls_total,
+            -- The stricter one.
+            followup_state = CASE WHEN 'stopped' IN (k.followup_state, s.strictest) THEN 'stopped'
+                                  WHEN 'paused' IN (k.followup_state, s.strictest) THEN 'paused'
+                                  WHEN 'parked' IN (k.followup_state, s.strictest) THEN 'parked'
+                                  ELSE k.followup_state END,
+            updated_at = now()
+        FROM (
+            SELECT m.keep,
+                   (array_agg(l.stage ORDER BY array_position(
+                       ARRAY['lost', 'won', 'booked', 'qualified', 'contacted', 'new'], l.stage::text)))[1] AS stage,
+                   max(l.closed_at) AS closed_at,
+                   string_agg(nullif(l.notes, ''), E'\\n' ORDER BY l.created_at) AS notes,
+                   (array_agg(l.agent_id ORDER BY l.last_interaction_at DESC NULLS LAST))[1] AS agent_id,
+                   (array_agg(l.last_call_id ORDER BY l.last_interaction_at DESC NULLS LAST))[1] AS last_call_id,
+                   max(l.last_interaction_at) AS last_interaction_at,
+                   sum(l.interactions) AS interactions, sum(l.auto_recalls_total) AS auto_recalls_total,
+                   (array_agg(l.followup_state ORDER BY array_position(
+                       ARRAY['stopped', 'paused', 'parked', 'active'], l.followup_state::text)))[1] AS strictest,
+                   coalesce(max(l.last_interaction_at) > max(o.last_interaction_at),
+                            max(o.last_interaction_at) IS NULL) AS newer
+            FROM lead_merge m JOIN leads l ON l.id = m.id JOIN leads o ON o.id = m.keep GROUP BY m.keep
+        ) s
+        WHERE k.id = s.keep
+        """
+    )
+    _run("UPDATE call_briefs r SET lead_id = m.keep FROM lead_merge m WHERE r.lead_id = m.id")
+    _run("UPDATE lead_score_history r SET lead_id = m.keep FROM lead_merge m WHERE r.lead_id = m.id")
+    # Nothing follows leads up yet, so followup_runs is empty.
+    _run("DELETE FROM leads WHERE id IN (SELECT id FROM lead_merge)")
 
 
 def _run(sql: str) -> None:

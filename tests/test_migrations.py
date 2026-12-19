@@ -268,6 +268,140 @@ def test_numbers_in_the_carriers_form_become_e164_and_their_contacts_merge(scrat
     ]
 
 
+_CALL = (
+    "INSERT INTO calls (id, agent_id, contact_id, direction, status, phone_number, duration_s, "
+    "transcript, events, outcome, sentiment, extracted, metrics, cost_total, cost_breakdown, "
+    "avg_latency_ms, turns, interruptions, providers_used, variables, call_metadata, attempt, "
+    "created_at, updated_at, workspace_id, principal, redacted) VALUES ('{id}', '{agent}', "
+    "'{contact}', 'outbound', '{status}', '+91', 10, '[]', '[]', 'unknown', 'neutral', '{{}}', "
+    "'{{}}', 0, '{{}}', 0, 0, 0, '{{}}', '{{}}', '{{}}', 1, {at}, now(), 'default', "
+    "'{principal}', {redacted})"
+)
+
+
+def _lead_call(id: str, contact: str, **over: str) -> str:
+    row = {"agent": "a1", "status": "completed", "principal": "third_party", "redacted": "false",
+           "at": "now()"}
+    return _CALL.format(id=id, contact=contact, **(row | over))
+
+
+def _lead_contact(id: str, stage: str = "new") -> str:
+    return (
+        "INSERT INTO contacts (id, phone_number, tags, fields, stage, source, notes, do_not_call, "
+        "first_seen_at, call_count, next_action, created_at, updated_at, workspace_id) VALUES "
+        f"('{id}', '+9198000001{id[1:]}', '[]', '{{}}', '{stage}', '', '', false, now(), 0, '', "
+        "now(), now(), 'default')"
+    )
+
+
+def test_leads_are_made_of_the_contacts_business_agents_called(scratch_url) -> None:
+    """0017 on existing data, down and up again, with briefs that name a lead."""
+    migrate.upgrade(scratch_url, "0016")
+    _run(
+        scratch_url,
+        _LEGACY_ROWS[0],
+        _LEGACY_ROWS[0].replace("'a1'", "'me'"),
+        "INSERT INTO users (id, external_id, email, name, is_platform_admin, is_active, created_at, updated_at) VALUES "
+        "('u1', 'u1', '', '', false, true, now(), now())",
+        "INSERT INTO user_profile (user_id, workspace_id, personal_agent_id, created_at, "
+        "updated_at) VALUES ('u1', 'default', 'me', now(), now())",
+        "INSERT INTO user_phones (id, user_id, e164, verified_at, created_at, updated_at, "
+        "workspace_id) VALUES ('p1', 'u1', '+919800000114', now(), now(), now(), 'default')",
+        *(_lead_contact(i, s) for i, s in (
+            ("k10", "qualified"), ("k11", "new"), ("k12", "new"), ("k13", "new"), ("k14", "new"),
+            ("k15", "do_not_call"), ("k16", "odd"), ("k17", "new"),
+        )),
+        _lead_call("c1", "k10", at="now() - interval '2 days'"),
+        _lead_call("c2", "k10"),
+        _lead_call("c3", "k11", agent="me"),
+        _lead_call("c4", "k12", principal="user"),
+        _lead_call("c5", "k13", redacted="true"),
+        _lead_call("c6", "k14"),  # the owner's own phone
+        _lead_call("c7", "k15"),
+        _lead_call("c8", "k16"),
+        _lead_call("c9", "k17", status="queued"),
+    )
+    query = (
+        "SELECT contact_id, stage, interactions, last_call_id, agent_id, followup_state, score, "
+        "closed_at IS NOT NULL FROM leads ORDER BY contact_id"
+    )
+    expected = [
+        ("k10", "qualified", 2, "c2", "a1", "parked", None, False),
+        ("k15", "lost", 1, "c7", "a1", "stopped", None, True),
+        ("k16", "contacted", 1, "c8", "a1", "parked", None, False),
+    ]
+    migrate.upgrade(scratch_url, "head")
+    assert [tuple(r) for r in _run(scratch_url, query)[0]] == expected
+
+    _run(
+        scratch_url,
+        "INSERT INTO call_briefs (id, workspace_id, kind, status, target_phone, spec, lead_id, "
+        "created_at, updated_at) SELECT 'b1', 'default', 'callback', 'draft', "
+        "'+919800000110', '{}', id, now(), now() FROM leads WHERE contact_id = 'k10'",
+    )
+    migrate.downgrade(scratch_url, "0016")
+    assert _run(scratch_url, "SELECT lead_id FROM call_briefs", "SELECT count(*) FROM contacts") == [
+        [(None,)], [(8,)]
+    ]
+    # An id a build between the two revisions could have left behind.
+    _run(scratch_url, "UPDATE call_briefs SET lead_id = 'gone'")
+    migrate.upgrade(scratch_url, "head")
+    assert [tuple(r) for r in _run(scratch_url, query)[0]] == expected
+    migrate.check(scratch_url)
+
+    _run(scratch_url, "UPDATE call_briefs SET lead_id = (SELECT id FROM leads LIMIT 1)")
+    _run(scratch_url, "DELETE FROM contacts WHERE id = 'k10'", "DELETE FROM leads")
+    assert _run(scratch_url, "SELECT id, lead_id FROM call_briefs") == [[("b1", None)]]
+
+
+def test_0013_to_head_merges_the_leads_of_one_person(scratch_url) -> None:
+    """0017 makes a lead of each form of a number; 0020 makes one person, and one lead, of them."""
+    migrate.upgrade(scratch_url, "0013")
+    _run(
+        scratch_url,
+        _LEGACY_ROWS[0],
+        "INSERT INTO users (id, external_id, email, name, is_platform_admin, is_active, created_at, updated_at) VALUES "
+        "('u1', 'u1', '', '', false, true, now(), now())",
+        "INSERT INTO user_phones (id, user_id, e164, verified_at, created_at, updated_at, workspace_id) "
+        "VALUES ('p1', 'u1', '+919812300009', now(), now(), now(), 'default')",
+        _contact("both", "+919812300001"),
+        _contact("zero", "09812300001", do_not_call="true", stage="do_not_call"),
+        _contact("z1", "09812300002"),
+        _contact("z2", "919812300002", stage="qualified"),
+        _contact("own", "09812300009"),
+        _lead_call("c1", "both", at="now() - interval '2 days'"),
+        _lead_call("c2", "zero"),
+        _lead_call("c3", "zero", at="now() - interval '1 day'"),
+        _lead_call("c4", "z1"),
+        _lead_call("c5", "z2", at="now() - interval '1 day'"),
+        _lead_call("c6", "own"),
+    )
+    migrate.upgrade(scratch_url, "0019")
+    assert _run(scratch_url, "SELECT count(*) FROM leads") == [[(5,)]]
+    _run(
+        scratch_url,
+        "INSERT INTO call_briefs (id, workspace_id, kind, status, target_phone, spec, lead_id, created_at, "
+        "updated_at) SELECT 'b1', 'default', 'callback', 'draft', '09812300001', '{}', id, now(), now() "
+        "FROM leads WHERE contact_id = 'zero'",
+        "INSERT INTO lead_score_history (lead_id, created_at, score, temperature, why, workspace_id) "
+        "SELECT id, now(), 5, 'cold', 'x', 'default' FROM leads WHERE contact_id = 'zero'",
+    )
+    migrate.upgrade(scratch_url, "head")
+    leads, briefs, history = _run(
+        scratch_url,
+        "SELECT c.phone_number, c.do_not_call, l.stage, l.interactions, l.last_call_id, l.followup_state, "
+        "l.closed_at IS NOT NULL FROM leads l JOIN contacts c ON c.id = l.contact_id ORDER BY 1",
+        "SELECT l.contact_id FROM call_briefs b JOIN leads l ON l.id = b.lead_id",
+        "SELECT l.contact_id FROM lead_score_history h JOIN leads l ON l.id = h.lead_id",
+    )
+    assert [tuple(row) for row in leads] == [
+        ("+919812300001", True, "lost", 3, "c2", "stopped", True),
+        ("+919812300002", False, "qualified", 2, "c4", "parked", False),
+    ]
+    assert briefs == history == [("both",)]
+    migrate.check(scratch_url)
+
+
 def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
     migrate.upgrade(scratch_url, "head")
     migrate.downgrade(scratch_url, "0006")

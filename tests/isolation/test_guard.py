@@ -717,7 +717,6 @@ async def test_a_spawned_task_keeps_the_scope_it_was_started_in(mine, theirs):
 #: systems, names, and append-only logs that only record an id.
 NOT_REFERENCES = {
     "brief_attempts": {"dispatch_id", "sip_call_id", "audit_id"},
-    "call_briefs": {"lead_id"},  # leads do not exist yet; C2 adds the table and the entry
     "compliance_audit": {"brief_id", "attempt_id", "call_id"},
     "connector_accounts": {"connector_id", "external_account_id"},
     "events": {"subject_id"},
@@ -745,7 +744,8 @@ def test_every_id_column_is_checked_or_explained():
 
 def test_child_tables_carry_their_workspace():
     for table in ("campaign_contacts", "vad_chunks", "vad_sessions", "brief_attempts",
-                  "webhook_deliveries", "deferred_task_runs"):
+                  "webhook_deliveries", "deferred_task_runs", "lead_score_history",
+                  "followup_runs", "knowledge_chunks", "sim_results"):
         assert not Base.metadata.tables[table].c.workspace_id.nullable
 
 

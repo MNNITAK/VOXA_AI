@@ -65,6 +65,33 @@ Newest first.
 - A brief that limits have put off for 8 days fails instead of being asked about for ever.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
 
+### Added (F4c, F4d Google)
+- connectors: Google Calendar (list, free/busy, add), Google Contacts (find by name)
+  and Gmail sending. Reading mail and drafts stay off (`GMAIL_READ`). Tested against a
+  fake Google only; setup steps are in docs/HUMAN_TODO.md.
+- api: one "Connect Google" sign-in for several services,
+  `GET /connectors/google/oauth/start?service=…`. `/connectors/oauth/complete` also
+  answers `connected` and `declined`, and `/connectors` a `group`.
+
+### Added (C2 contracts for wave 2)
+- Migrations 0017–0019: leads with score history, follow-up runs and policies;
+  knowledge sources, passages and fact sheets; quality-check runs. Contacts that
+  business agents have called become unscored leads. `call_briefs.lead_id` is a
+  foreign key now. 0018 creates the `pg_trgm` extension.
+- Schemas, routes, jobs, tools and settings of P1, P3, B1, B2, B3 and the Google
+  Calendar, Contacts and Gmail connectors, each in files of its own
+  (ARCHITECTURE §15.3 says who owns what). None can be reached until it is built.
+  `python -m control_plane.api.planned` prints the OpenAPI schema with all of them.
+- A separate runner for background work that takes minutes, one job at a time.
+- Messages to the owner for a claimed phone number, an unreadable document, a
+  promised call back and a finished quality check.
+
+### Changed (C2)
+- api: `/personal`, `/leads`, `/knowledge` and `/builder` answer 404 instead of 501.
+  `GET /webhooks/event-types` leaves out events that nothing sends yet.
+- dashboard: pages that are not built are gone from the menu and answer 404; they
+  used to show "coming soon".
+
 ### Added (F2 scheduler)
 - A `scheduler` service places every call, 512 MB. The control plane no longer
   does under Docker Compose. It is healthy only while all its loops work, and

@@ -3,8 +3,9 @@
 ``main.py`` calls :func:`mount_routers` and nothing else, so a workstream
 adding a router edits only this file's tables and never ``main.py``.
 
-* :data:`EXISTING_ROUTERS` - today's routers, mounted exactly as before.
-* :data:`PLANNED_ROUTERS` - every router of §12 not yet built. Each is a
+* :data:`EXISTING_ROUTERS` - today's routers, and the built part of the routers
+  that are being built (``built(...)``, :mod:`control_plane.api.unbuilt`).
+* :data:`PLANNED_ROUTERS` - routers of §12 that nobody has specified yet. Each is a
   catch-all stub that answers **501 Not Implemented** under its prefixes, so
   clients and route-enumeration tests see the final surface now. A workstream
   replaces a stub by moving its entry from ``PLANNED_ROUTERS`` to
@@ -32,6 +33,7 @@ from control_plane.api import (
     agents,
     analytics,
     briefs,
+    builder,
     calls,
     campaigns,
     compliance,
@@ -41,6 +43,8 @@ from control_plane.api import (
     credentials,
     hooks,
     internal,
+    knowledge,
+    leads,
     me,
     meta,
     monitor,
@@ -48,10 +52,12 @@ from control_plane.api import (
     personal,
     providers,
     public,
+    reminders,
     vad,
     webhooks,
 )
 from control_plane.api.deps import require_platform_admin, require_service_token, resolve_scope
+from control_plane.api.unbuilt import built
 
 API_PREFIX = "/api/v1"
 ADMIN_PREFIX = f"{API_PREFIX}/admin"
@@ -102,11 +108,16 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "internal_compliance": Mounted(compliance.internal_router, auth="S", prefix=INTERNAL_PREFIX),
     "admin_events": Mounted(webhooks.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "briefs": Mounted(briefs.router),
-    "personal": Mounted(personal.router),
     "webhooks": Mounted(webhooks.router),
     "events": Mounted(webhooks.events_router),
     "public": Mounted(public.router, auth="public"),
     "connectors": Mounted(connectors.router),
+    # Features in progress (§15.3). Their routes appear here as they are built.
+    "personal": Mounted(built(personal.router)),
+    "reminders": Mounted(built(reminders.router)),
+    "knowledge": Mounted(built(knowledge.router)),
+    "builder": Mounted(built(builder.router)),
+    "leads": Mounted(built(leads.router)),
     "hooks": Mounted(hooks.router, auth="H"),
     "internal": Mounted(internal.router, auth="S", prefix=INTERNAL_PREFIX),
     "internal_tools": Mounted(connector_tools.router, auth="S", prefix=INTERNAL_PREFIX),
@@ -129,10 +140,6 @@ class Planned:
 PLANNED_ROUTERS: dict[str, Planned] = {
     # GET /me exists; approval requests, export and deletion do not yet.
     "account": Planned(("/me", "/account"), owner="unassigned"),
-    # Call-me exists; the rest of P1 does not yet.
-    "personal_rest": Planned(("/personal",), owner="P1"),
-    "leads": Planned(("/leads",), owner="C2"),
-    "knowledge": Planned(("/knowledge", "/builder"), owner="C2"),
     "admin": Planned(("/admin",), owner="F1", auth="A"),
     # The rest of /internal/v1; what exists is mounted first and wins.
     "internal_rest": Planned(

@@ -82,12 +82,16 @@ class OAuth2Connector(Connector):
         bundle = self._bundle(response, ctx.clock, {})
         if not bundle.get("access_token") or not bundle.get("refresh_token"):
             raise OAuthError(f"{self.name} did not grant lasting access. Please try again.")
-        if missing := set(self.scopes) - set(bundle["scope"].split()):
-            logger.info("%s connected without scopes %s", self.id, sorted(missing))
+        if not self.parts(bundle):
+            logger.info("%s was not granted all of its scopes", self.id)
             raise OAuthError(
                 f"{self.name} needs every permission on its consent screen. Please try again and tick them all."
             )
         return bundle
+
+    def parts(self, credentials: dict[str, Any]) -> list[Connector]:
+        """The connectors these credentials are enough for. A user can untick permissions."""
+        return [self] if set(self.scopes) <= set(credentials["scope"].split()) else []
 
     async def refresh(self, ctx: OAuthContext, credentials: dict[str, Any]) -> dict[str, Any]:
         if not credentials.get("refresh_token"):

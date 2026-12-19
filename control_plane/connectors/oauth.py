@@ -23,6 +23,7 @@ from sqlalchemy import delete, select, update
 
 from control_plane.connectors import accounts, audit, registry
 from control_plane.connectors import http as provider_http
+from control_plane.connectors.adapters.google import GoogleSuite
 from control_plane.connectors.base import (
     Connection,
     Connector,
@@ -43,7 +44,7 @@ COOKIE = "voxa_oauth_nonce"
 STATE_TTL = timedelta(minutes=10)
 CALLBACK_PATH = "/connectors/callback"
 #: TEMPORARY: ``/connectors`` once that page exists.
-DEFAULT_REDIRECT = "/settings"
+DEFAULT_REDIRECT = "/"
 
 
 # --------------------------------------------------------------------------- #
@@ -118,8 +119,11 @@ async def start(
 
 @dataclass(frozen=True)
 class Completed:
-    account: ConnectorAccount
+    connector_id: str
     redirect_to: str
+    #: Names of what is connected now, and of what the user left out at the provider.
+    connected: list[str]
+    declined: list[str]
 
 
 async def complete(
@@ -143,7 +147,7 @@ async def complete(
             raise OAuthError("The connection was cancelled.")
         raise OAuthError("This connection link is not valid any more. Start again from the Connectors page.")
 
-    connector = registry.available(row.connector_id)
+    connector = registry.connectable(row.connector_id)
     if connector is None:
         raise OAuthError("This connector is not available.")
 
@@ -155,23 +159,36 @@ async def complete(
                 code_verifier=row.code_verifier or "",
                 redirect_uri=redirect_uri(),
             )
+            parts = connector.parts(credentials)
             async with session_scope() as session:
-                account = await accounts.save(
-                    session,
-                    connector,
-                    Connection(credentials=credentials),
-                    user_id=user_id,
-                    scopes=credentials["scope"].split(),
-                )
-            await _after_connect(connector, account, credentials, http, clock)
+                saved = [
+                    await accounts.save(
+                        session,
+                        part,
+                        Connection(credentials=credentials),
+                        user_id=user_id,
+                        scopes=list(part.scopes),
+                    )
+                    for part in parts
+                ]
+            for part, account in zip(parts, saved, strict=True):
+                await _after_connect(part, account, credentials, http, clock)
     except OAuthError:
         await _audit(user_id, connector.id, "failed", "exchange_failed")
         raise
     except httpx.HTTPError as exc:
         await _audit(user_id, connector.id, "failed", "provider_unreachable")
         raise OAuthError(f"{connector.name} could not be reached. Please try again.") from exc
-    await _audit(user_id, connector.id, "executed", None)
-    return Completed(account, safe_redirect(row.redirect_to))
+    for part in parts:
+        await _audit(user_id, part.id, "executed", None)
+    connected = [part.name for part in parts]
+    wanted = connector.members if isinstance(connector, GoogleSuite) else parts
+    return Completed(
+        connector_id=connector.id,
+        redirect_to=safe_redirect(row.redirect_to),
+        connected=connected,
+        declined=[c.name for c in wanted if c.name not in connected],
+    )
 
 
 async def _redeem(

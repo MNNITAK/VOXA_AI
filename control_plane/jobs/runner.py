@@ -81,7 +81,7 @@ class JobRunner:
 
     async def _start_due(self) -> int:
         free = self.slots - len(self._running)
-        if free <= 0:
+        if free <= 0 or not self.handlers:
             return 0
         jobs = await queue.claim(
             self.owner, kinds=list(self.handlers), limit=free, now=self.clock.now(), served=self._served,

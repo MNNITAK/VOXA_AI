@@ -153,7 +153,7 @@ function AdminOnly({ children }: { children: ReactNode }) {
   return (
     <>
       <PageHeader title={t("errors.adminTitle")} description={t("errors.adminBody")} />
-      <ButtonLink href="/">{t("soon.backHome")}</ButtonLink>
+      <ButtonLink href="/">{t("common.backHome")}</ButtonLink>
     </>
   );
 }
@@ -340,11 +340,6 @@ function NavLink({
         className={cx("h-4 w-4 shrink-0", active ? "text-[var(--accent)]" : "text-[var(--text-dim)]")}
       />
       <span className="min-w-0 truncate">{t(`nav.items.${item.id}`)}</span>
-      {item.status === "planned" && (
-        <span className="ml-auto shrink-0 text-[11px] font-normal text-[var(--text-dim)]">
-          {t("common.soon")}
-        </span>
-      )}
       {item.id === "monitor" && liveCalls > 0 && (
         <span className="ml-auto flex items-center gap-1">
           <Dot tone="ok" pulse />

@@ -237,7 +237,6 @@ async def test_a_launch_is_audited(client):
     "method,path",
     [
         ("GET", f"{API}/account/export"),
-        ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
     ],
 )

@@ -13,8 +13,9 @@ stores, so a leak is recognisable wherever it surfaces.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
@@ -64,6 +65,43 @@ def register(name: str, resource: Resource) -> None:
     if name in RESOURCE_FACTORIES:
         raise ValueError(f"isolation resource {name!r} registered twice")
     RESOURCE_FACTORIES[name] = resource
+
+
+# --------------------------------------------------------------------------- #
+#  Features in progress (§15.3): tests/isolation/resources
+# --------------------------------------------------------------------------- #
+
+#: Everything the features will register, built or not.
+PLANNED: dict[str, Resource] = {}
+#: Their routes without an id in the path, and what keeps tenants apart.
+PLANNED_WITHOUT_ID: dict[tuple[str, str], str] = {}
+
+
+def _is_built(method: str, path: str) -> bool:
+    from control_plane.api.planned import unbuilt_routes
+
+    return (method, _shape(path)) not in {(m, _shape(p)) for m, p in unbuilt_routes()}
+
+
+def _shape(path: str) -> str:
+    return re.sub(r"{[^}]+}", "{id}", path.split("?")[0])
+
+
+def plan(name: str, resource: Resource) -> None:
+    """Register what is built of ``resource``; the rest follows by itself."""
+    PLANNED[name] = resource
+    routes = tuple(r for r in resource.routes if _is_built(*r))
+    listings = tuple(u for u in resource.listings if _is_built("GET", u))
+    if routes or listings:
+        register(name, replace(resource, routes=routes, listings=listings))
+
+
+def plan_without_id(*routes: tuple[str, str], why: str) -> None:
+    PLANNED_WITHOUT_ID.update(dict.fromkeys(routes, why))
+
+
+def built_without_id() -> set[tuple[str, str]]:
+    return {route for route in PLANNED_WITHOUT_ID if _is_built(*route)}
 
 
 # --------------------------------------------------------------------------- #
@@ -430,3 +468,6 @@ register(
         path_params=("entry_id",),
     ),
 )
+
+# Last: they use the factories above.
+from tests.isolation import resources  # noqa: E402, F401

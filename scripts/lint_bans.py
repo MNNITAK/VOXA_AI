@@ -131,7 +131,7 @@ API_DIR = "control_plane/api/"
 CLOCK_INJECTED_DIRS = ("control_plane/scheduler/", "control_plane/jobs/")
 SCHEDULER_DIR = "control_plane/scheduler/"
 #: What the scheduler may import from the control plane (§1.3): four packages,
-#: the leaf modules and the database. import-linter cannot say this: it has no
+#: the features, the leaf modules and the database. import-linter cannot say this: it has no
 #: allow-list, and its layers would also judge what those packages import.
 SCHEDULER_IMPORTS = tuple(
     f"control_plane.{name}"
@@ -149,6 +149,11 @@ SCHEDULER_IMPORTS = tuple(
         "notify",
         "security",
         "tenancy",
+        # Through scheduler/features.py: what they add to the background work.
+        "personal",
+        "leads",
+        "knowledge",
+        "builder",
     )
 )
 SQL_CLOCK = re.compile(

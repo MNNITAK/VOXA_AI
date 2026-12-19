@@ -12,11 +12,19 @@ import uuid
 import pytest
 from sqlalchemy import select
 
+from control_plane.api.planned import unbuilt_routes
 from control_plane.api.registry import EXISTING_ROUTERS
 from control_plane.db.models import Base
 from control_plane.tenancy.guard import _FILTER_COLUMN
 from tests.db import system_session
-from tests.isolation.registry import API, CANARY, RESOURCE_FACTORIES
+from tests.isolation.registry import (
+    API,
+    CANARY,
+    PLANNED,
+    PLANNED_WITHOUT_ID,
+    RESOURCE_FACTORIES,
+    built_without_id,
+)
 
 #: Signed-in routes without an id that cannot show or change another
 #: workspace's rows because they read none. Say why.
@@ -104,6 +112,7 @@ def test_every_route_is_accounted_for():
     mounted = _routes("U")
 
     known = registered | listed | set(NO_TENANT_DATA) | TESTED_IN_REFERENCES | TESTED_IN_STREAMS
+    known |= built_without_id()
     missing = {(method, path) for method, path, _ in mounted} - known
     assert not missing, f"register these in tests/isolation/registry.py: {sorted(missing)}"
     assert not known - {(m, p) for m, p, _ in mounted}, "these routes no longer exist"
@@ -111,6 +120,20 @@ def test_every_route_is_accounted_for():
     for method, path, names in mounted:
         if (method, path) not in NO_TENANT_DATA:
             assert set(names) <= params, f"no factory provides {names} of {method} {path}"
+
+
+def test_every_planned_route_is_accounted_for():
+    """So that a feature finds its checks waiting when it mounts a route."""
+    planned = {(m, re.sub(r"{[^}]+}", "{id}", p)) for m, p in unbuilt_routes()}
+    known = set(PLANNED_WITHOUT_ID)
+    for resource in PLANNED.values():
+        known |= set(resource.routes) | {("GET", u.split("?")[0]) for u in resource.listings}
+    assert not planned - known, "add these to tests/isolation/resources"
+
+
+@pytest.mark.parametrize("name", PLANNED)
+async def test_planned_resources_can_be_made(a, name):
+    assert await PLANNED[name].factory(a)
 
 
 def test_every_route_without_a_scope_is_explained():
