@@ -35,8 +35,7 @@ class OptOutDesk:
         self._noted = self._recorded = False
 
     def _question(self) -> str:
-        hindi = (self._session.context.active_language or "").lower().startswith("hi")
-        return optout.QUESTIONS["hi" if hindi else "en"]
+        return optout.question_for(self._session.context.active_language)
 
     def on_turn(self, event: Event) -> None:
         """A phrase only makes the agent ask; it stores nothing."""
@@ -57,7 +56,9 @@ class OptOutDesk:
         heard = optout.read((str(e.speaker), e.text) for e in self._session.context.transcript)
         if heard.verdict == "refused":
             return "The caller does not want to stop all calls, so nothing was changed. Carry on."
-        if heard.verdict != "confirmed":
+        # A request that got an unclear answer, or a no, still stops this workspace.
+        answered = bool(heard.reply)
+        if heard.verdict != "confirmed" and not answered:
             return (
                 f'Nothing is recorded yet. Ask the caller, word for word: "{self._question()}" '
                 f"After they answer, call {opt_out.NAME} again."
@@ -68,7 +69,7 @@ class OptOutDesk:
                 self._call_token,
                 {
                     "call_id": self._call_id,
-                    "confirmed": True,
+                    "confirmed": heard.verdict == "confirmed",
                     "question": heard.question[:1_000],
                     "reply": heard.reply[:2_000],
                 },
@@ -105,7 +106,16 @@ def install(
             f"/calls/{plan.call_id}/transfer", call_token, {"destination": label}
         )
 
+    async def failed(audit_id: int, error: str) -> None:
+        try:
+            await client.post_private(
+                f"/calls/{plan.call_id}/transfer-failed", call_token, {"audit_id": audit_id, "error": error}
+            )
+        except ControlPlaneError as exc:
+            logger.error("call %s: failed transfer %s not reported: %s", plan.call_id, audit_id, exc)
+
     transport.approve_transfer = approve
+    transport.transfer_failed = failed
 
     desk = OptOutDesk(session, client, plan.call_id, call_token)
     session.tools.register(opt_out.NAME, desk.handle)

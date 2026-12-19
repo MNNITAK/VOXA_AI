@@ -88,6 +88,8 @@ class LiveKitTransport:
         self._caller_left = asyncio.Event()
         #: Asks the control plane about a transfer. Set by ``worker.compliance``.
         self.approve_transfer: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+        #: Reports an approved transfer that failed: the audit id and the error.
+        self.transfer_failed: Callable[[int, str], Awaitable[None]] | None = None
 
     # ------------------------------------------------------------------ #
     #  Setup
@@ -256,6 +258,8 @@ class LiveKitTransport:
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("call %s: transfer %s failed: %s", call_id, audit_id, type(exc).__name__)
+            if self.transfer_failed is not None:
+                await self.transfer_failed(audit_id, type(exc).__name__)
             return False
         logger.info("call %s: transferred (audit %s)", call_id, audit_id)
         return True
