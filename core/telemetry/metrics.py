@@ -30,7 +30,7 @@ class TurnMetrics:
 
     turn_index: int
     #: Monotonic timestamp when the turn detector closed the caller's turn.
-    committed_at: float = field(default_factory=time.perf_counter)
+    committed_at: float = field(default_factory=lambda: time.perf_counter())
 
     #: Caller stopped speaking → turn committed (our endpointing cost).
     endpoint_ms: float = 0.0

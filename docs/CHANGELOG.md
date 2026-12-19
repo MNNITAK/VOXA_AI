@@ -19,6 +19,8 @@ Newest first.
 - worker: a dialled call whose `sip.callStatus` is not `active` within 45 s is
   hung up and reported failed, and so is one that closes before the answer
   (it was `completed`). Audio alone (ringback) is not an answer.
+- sim: outbound calls wait for the answer like the worker's, and honour the
+  plan's first message and `extra_context`.
 
 ### Changed (W0-4 engine follow-ups)
 - prompt: a `# Non-negotiable` section (AI honesty, no invented facts) always
@@ -43,6 +45,25 @@ Newest first.
 - calls: `overrides.variables` was dropped by `launch()`. Precedence is agent,
   contact, per-call, override, and each source is coerced on its own. Inbound
   calls store coerced variables.
+- sim: a worker exception while the phone rings fails the test instead of
+  storing `busy`; an agent-ended call must close its session; a second SIP
+  outcome from the dialer is refused; `gethostbyname` is blocked too.
+- ci: `lint_bans` sees `_dispatch` through relative imports.
+
+### Changed (W0-6 CI and deployment)
+- docker: control-plane, worker and migrate share the image
+  `voxa-ai-app:local`. Before, `docker compose build` skipped `migrate` and a
+  deploy could run an old one.
+- docker: `MIGRATE_DATABASE_URL` (schema owner) reaches only `migrate`; it is
+  blanked for control-plane and worker.
+- docker: postgres is an optional dependency (`required: false`), so an
+  override that puts it behind a profile no longer makes every compose command
+  fail. Needs Docker Compose 2.20.2+.
+- ci: new checks for import directions (`lint-imports`, contracts in
+  `pyproject.toml`) and project lint bans (`python -m scripts.lint_bans`).
+- ci: isolation and benchmark jobs, skipped until their suites exist.
+- tests: the stamp-verify and role-split tests also run on a real `create_all`
+  schema (`tests/fixtures/legacy_create_all.sql`).
 
 ### Changed (W0-2 secure access)
 - **Breaking, deploy together:** the control plane and the worker must be the
@@ -77,6 +98,18 @@ Newest first.
   before they are dispatched.
 - worker: a call it cannot start is reported as failed and hung up, instead of
   leaving the caller in silence.
+### Added (W0-5 simulated calls)
+- sim: `core/sim` runs whole calls through the real engine in virtual time, with
+  scripted Hindi, Hinglish and English callers, silence, interruptions, DTMF and
+  provider outages. Scenarios are YAML; run them with `python -m core.sim`.
+- sim: `control_plane/sim` has the `fake` dial backend with scripted outcomes, an
+  in-memory attempt journal, crash points for every journal step, and a headless
+  call from compliance gate to stored record. It refuses to run in production.
+- bench: `python -m bench.engine_latency --check` gates modelled engine latency at
+  +20 ms. CPU cost is advisory unless the base was measured in the same job.
+- engine: dataclass timestamps resolve `time.*` when called, so a virtual clock
+  applies to them. No behaviour change.
+- docs: `docs/SIM_HARNESS.md`.
 
 ### Changed (W0-1 contracts)
 - db: **Postgres 16 + pgvector only**; SQLite support removed (`aiosqlite`

@@ -14,8 +14,10 @@ merged (to `integration`), blocked.
 | W0-2 secure access | `fix/w0-secure-access` | merged | 408 tests, re-review approved; must not deploy without W0-T; F1 pins ENVIRONMENT=production in server compose |
 | W0-T tenancy | `feat/w0-tenancy` | in progress | builds on W0-2 |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
-| W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | built (376 tests), 4 simulator-found bugs fixed; wiring to W0-2 before review |
-| W0-5 sim harness (F9) | `feat/f9-sim-harness` | changes required | must model ringing like the worker; merges after W0-4; its 4 engine bugs confirmed real |
-| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | changes required | two gaps in the dial ban; merges last in Wave 0a (after W0-2, W0-4, W0-5) |
-| F1 public access | `feat/f1-public-access` | blocked | needs domain + Clerk keys (HUMAN_TODO) |
+| W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | wired to W0-2; integrating with W0-5 and W0-6, then review |
+| W0-5 sim harness (F9) | `feat/f9-sim-harness` | merged | approved; W0-4 removes the engine-gap xfails and wires answer handling |
+| W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
+| F1 public access | `feat/f1-public-access` | in progress | built early; deploy still needs domain + Clerk keys (HUMAN_TODO) |
+| F4 connectors | `feat/f4-connector-framework` | in progress | started early; in-call wiring waits for W0-4, guard for W0-T |
+| F6 dashboard shell | `feat/f6-dashboard-shell` | in progress | started early |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |

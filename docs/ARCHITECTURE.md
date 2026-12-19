@@ -75,9 +75,11 @@ bench/ engine_latency.py live_latency.py knowledge_latency.py baseline.json
 - `worker` may import only `core`, plus HTTP calls to `/internal`.
 - Allowed chain: `api` → domain packages → `db.models`. Nothing imports `api`.
 - Leaf modules: `tenancy`, `jobs`, `metering`, `events.outbox`, `compliance.audit`, `security`.
-- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`.
+- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`, plus leaf modules, `events` and `db` (`scripts/lint_bans.py`).
 - `services.telephony` → `compliance.permit` only (for the `AttemptJournal` protocol).
-- `tenancy.platform.platform_read()` may be imported only by `compliance/*` and `compliance/costguard.py` (AST test).
+- `auth` and `crypto` are leaf modules too. `db.models` is the bottom layer; the rest of `db` may import leaf modules (the tenancy guard) but no domain package.
+- The contracts live in `pyproject.toml` (`lint-imports`). **A new package under `control_plane/` must be placed in a layer there**; planned packages are already listed as optional.
+- `tenancy.platform.platform_read()` may be imported only by `compliance/*` and `compliance/costguard.py` (`scripts/lint_bans.py`).
 
 ### 1.4 Latency-critical engine code
 Files: `session.py`, `turn.py`, `vad.py`, `audio.py`, providers.
@@ -116,7 +118,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | E3 **Done** | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced before merging (`merge_variables()`). Today a single bad source poisons the whole merge. |
 | E4 **Done** | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
 | E5 **Done** | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
-| E6 | **Postgres CI job.** A service container (`pgvector/pgvector:pg16`) runs `alembic upgrade head`, `alembic check` and `pytest -m pg`. SQLite-hardcoded test modules (`test_api.py`, `test_vad_api.py`) read `TEST_DATABASE_URL`. The SQLite job stays until W0-6 finishes porting, then is removed. |
+| E6 | **Postgres CI job.** **Done** (W0-1, W0-6): the suite runs on Postgres only; see §14. |
 | S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2), and an allowlist of other headers. All routers except the public allowlist require `Scope`, attached per row in `api/registry.py`. The old global `API_KEY` is accepted nowhere; `ADMIN_API_KEY` (CLI only, `X-API-Key`) replaces it, and an install that still sets it without Clerk refuses to start. Any `ENVIRONMENT` other than development, dev, local or test is production (the image's default) and refuses to start without `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and `PROXY_SECRET`. **Done (W0-2).** |
 | S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; filtering the stream by the ticket's workspace is W0-T. |
 | S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2)**, except the Caddy rule (F1). |
@@ -575,7 +577,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
 ### 6.8 No-bypass tests
-- AST scan: SIP APIs appear only in `telephony.py` / `transport.py`. `place_call` callers are only `dialer.py` and `sim/`.
+- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. LiveKit's own dial helpers are banned too, and `launch()`, `launch_batch()` and `retry_failed()` get no new callers. Temporary exceptions: `services/calls.py` and today's callers of those three (W0-3, then F2).
 - Permits: forged, expired, replayed (second consume returns 0 rows) and phone-mismatch cases are all refused.
 - Property test: every dial-capable API produces an audit row.
 - Race test: `fire_now` and `dial_loop` run concurrently on two briefs of one workspace at cap−1 → exactly one dial.
@@ -888,29 +890,30 @@ All routes are under `/api/v1` except `/internal`.
 
 ## 13. F9 simulated-call harness and latency benchmark
 
-**Harness components**
-- `SimSTT` / `SimTTS` providers. `TextCaller` sends 20 ms frames.
+**Harness components** (usage: `docs/SIM_HARNESS.md`)
+- `SimSTT` / `SimTTS` / `SimLLM` providers. `ScriptedCaller` speaks text as 20 ms frames of recorded speech plus trailing transcripts.
 - **DTMF injection** for PIN tests.
 - Personas:
   - scripted and LLM (metered);
   - red-team: cross-user data requests, spoofed caller ID with PIN guessing, push past the price floor, injection through knowledge documents, false opt-out phrases.
-- Virtual clock (`looptime`).
-- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points cover each journal step.
+- Virtual clock: our own event loop (`core/sim/vtime.py`). `looptime` does not cover `time.monotonic()` / `perf_counter()`, which the engine reads directly.
+- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points (before and after each journal step) come from `CrashingJournal`, which wraps any `AttemptJournal`, including the database one.
 - Headless finalise under the call's scope.
-- Cost counters through `MeteredLLM`.
+- Cost counters: call cost from the engine metrics; real-LLM mode through `MeteredLLM`, off unless `SIM_LIVE_LLM=1`.
 - Scenarios in YAML.
-- Multi-user scenarios:
+- Multi-user scenarios (added with the workstream that implements each behaviour):
   - shared contact numbers across users;
   - confirmed vs unconfirmed opt-out propagation;
   - takeover attempt with cooling-off;
   - two verified users on the shared DID.
 
 **Benchmarks**
-- `bench/engine_latency.py` (offline): the CI gate is +10% at p50/p95 against `bench/baseline.json`.
-  - The baseline was captured from 79ef884.
-  - The integration engine fixes were measured against it, and the baseline is **re-recorded on integration with the delta noted** if within ±10%.
-- `bench/live_latency.py`: real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
-- `bench/knowledge_latency.py`: p95 < 300 ms with 20 workspaces.
+- `bench/engine_latency.py` (offline): the CI gate is +20 ms on modelled p50/p95 against `bench/baseline.json`.
+  - Modelled latencies (virtual time) are identical on every machine and always gated. CPU time per frame and per turn is advisory, or gated at +25% against the base commit measured in the same job on the same runner.
+  - CI runs `python -m bench.engine_latency --check` and gates modelled latency only: the committed baseline comes from another platform, so CPU time is advisory there.
+  - The baseline was recorded on integration with W0-5, after the W0-1 merge. Re-record it with the delta noted in the commit.
+- `bench/live_latency.py` (F7): real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
+- `bench/knowledge_latency.py` (B1): p95 < 300 ms with 20 workspaces.
 
 ---
 
@@ -927,13 +930,11 @@ All routes are under `/api/v1` except `/internal`.
 8. Migrations: from empty, `alembic check`, and from the prod schema dump fixture (stamp-verify path).
 
 **CI**
-- *Done:* pytest (SQLite), ruff, dashboard build, gitleaks.
-- **Remaining (W0-6):**
-  - Postgres job: `pgvector/pgvector:pg16` service, `alembic upgrade head`, `alembic check`, `pytest -m "pg or not sqlite_only"`;
-  - `isolation` required check;
-  - import-linter and lint bans (`session.get(` in api, raw SQL on tenant tables, SQL `now()` in scheduler, provider chains outside `metering`);
-  - benchmark job;
-  - image build on main.
+- pytest on a `pgvector/pgvector:pg16` service. The suite itself runs `alembic upgrade head`, `alembic check` and the role split.
+- Image build, migrate and boot (`scripts/smoke_image.sh`), dashboard build, gitleaks, ruff.
+- `lint-imports`: the §1.3 contracts.
+- `python -m scripts.lint_bans`: the §6.8 scan, `platform_read`, `session.get(` in api, raw SQL on tenant tables, SQL `now()` in `scheduler/` and `jobs/`, provider chains outside `metering`. Violations older than the rules are listed in its `EXCEPTIONS` with the workstream that removes each. An entry that no longer matches fails the check, so it is deleted in the PR that fixes the code.
+- **Isolation matrix** (`tests/isolation/test_*.py`, W0-T) and **offline benchmark** (§13, W0-5): the jobs exist but show as *Skipped*, with a warning, until those files are in the tree. GitHub counts a skipped required check as passed, so the PR that adds each suite also deletes that job's `needs` and `if`. If detection itself fails, both jobs run.
 - Nightly: real-LLM red-team and the bargain 50-run, **budget $2/night** (`SIM_NIGHTLY_USD=2`).
 
 ---
@@ -994,7 +995,9 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 
 ### 16.1 Services
 - **postgres** (pgvector; `voxa_owner` / `voxa_app` roles).
-- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`).
+- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`, and is the only service that receives `MIGRATE_DATABASE_URL`).
+- control-plane, worker and migrate share one image (`voxa-ai-app:local`), so building any of them also refreshes `migrate`.
+- Needs Docker Compose 2.20.2+. The dependency on postgres is `required: false`, so an override may put postgres behind a profile.
 - **control-plane:** 1 uvicorn worker, `cpus: 1.0`, `cpu_shares: 1024`.
 - **scheduler:** `cpus: 0.75`, `cpu_shares: 512`.
 - **embedder:** `cpus: 1.0`, `cpu_shares: 256`.
@@ -1025,7 +1028,7 @@ New or changed variables are in bold.
 
 ### 16.3 Migration runbook (finding 18)
 1. `pg_dump -Fc` the database and `pg_dump -s` the schema. Back up `MASTER_KEY`.
-2. Switch to the pgvector image. Build the new application image but do not start it.
+2. Switch to the pgvector image. Build the new application image but do not start it. Check the override: `docker compose --profile migrate config` must succeed, and every `published` port in its output must have `host_ip: 127.0.0.1` and appear once. `config -q` is not enough: Compose appends `ports` lists unless the override says `!override`, so a second, public entry is still valid configuration.
 3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it automatically. On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
    - Only differences that 0006 knows how to reconcile are allowed.
    - If `alembic_version` is missing in prod, run `docker compose run --rm migrate alembic stamp d8b1c05e7742`, only after the diff passes.

@@ -1,0 +1,8 @@
+name: silent_caller
+description: Nobody speaks. The agent asks twice, then hangs up.
+caller: silent
+expect:
+  ended_by: agent
+  silence_prompts: 2
+  caller_lines: []
+  max_duration_s: 60

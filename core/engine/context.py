@@ -30,7 +30,7 @@ class TranscriptEntry:
 
     speaker: Speaker
     text: str
-    timestamp: float = field(default_factory=time.time)
+    timestamp: float = field(default_factory=lambda: time.time())
     #: Set when a barge-in cut this turn short.
     interrupted: bool = False
     language: str | None = None

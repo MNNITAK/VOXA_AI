@@ -114,13 +114,13 @@ class TurnDetector:
     #: fired "Are you still there?" a few seconds into every single call,
     #: before the caller had said a word. Matches `_last_audio_at` below,
     #: which had it right.
-    _last_speech_at: float = field(default_factory=time.monotonic)
+    _last_speech_at: float = field(default_factory=lambda: time.monotonic())
     #: When the agent was last audible. `idle_ms()` counts from whichever of
     #: this and `_last_speech_at` is more recent, so ring time and the agent's
     #: own greeting/replies never count as caller silence. Kept apart from
     #: `_last_speech_at` because endpointing reads that one.
-    _agent_active_at: float = field(default_factory=time.monotonic)
-    _last_audio_at: float = field(default_factory=time.monotonic)
+    _agent_active_at: float = field(default_factory=lambda: time.monotonic())
+    _last_audio_at: float = field(default_factory=lambda: time.monotonic())
     _provider_endpoint: bool = False
     #: Live VAD verdict. Tracked separately from ``state`` because the two can
     #: legitimately disagree - see :meth:`evaluate`.
