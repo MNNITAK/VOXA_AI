@@ -44,7 +44,9 @@ async def hit(session: AsyncSession, key: str, *, limit: int, window_s: int, now
         )
         .returning(RateLimit.count)
     )
-    # A platform table: writable only in a system scope (§2.2).
+    # A platform table, so a system scope (§2.2). Nothing of the tenant's may be
+    # written in it.
+    await session.flush()
     with system_scope("ratelimit"):
         count = (await session.execute(stmt)).scalar_one()
     return count <= limit
@@ -56,6 +58,7 @@ def _row(key: str, window_s: int, now: datetime) -> tuple:
 
 async def exhausted(session: AsyncSession, key: str, *, limit: int, window_s: int, now: datetime) -> bool:
     """Whether the next :func:`hit` would be refused. Counts nothing."""
+    await session.flush()
     with system_scope("ratelimit"):
         count = (
             await session.execute(select(RateLimit.count).where(*_row(key, window_s, now)))
@@ -71,5 +74,6 @@ async def give_back(session: AsyncSession, key: str, *, window_s: int, now: date
         .values(count=RateLimit.count - 1)
         .execution_options(synchronize_session=False)
     )
+    await session.flush()
     with system_scope("ratelimit"):
         await session.execute(stmt)

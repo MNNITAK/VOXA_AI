@@ -18,9 +18,9 @@ from sqlalchemy import select
 from control_plane.connectors import executor
 from control_plane.db.models import Call, UserProfile
 from control_plane.db.session import session_scope
-from control_plane.security.pin import MAX_DIGITS, check_pin
+from control_plane.security.pin import MAX_DIGITS, caller_key, check_pin
 from control_plane.tenancy import with_scope
-from core.config.enums import CallDirection, Principal
+from core.config.enums import Principal
 from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
@@ -161,8 +161,8 @@ async def confirm_tool(request: Request, x_call_token: CallToken = None) -> dict
 
 _PIN_MESSAGES = {
     "wrong": "That PIN is not right. Please enter it again on the keypad, then press hash.",
-    "locked": "There were too many wrong attempts. Please try again later.",
-    "reset_required": "There were too many wrong attempts. Please reset your PIN in the dashboard.",
+    "locked": "There were too many wrong attempts. Please try again later, or ask for a call from the dashboard.",
+    "too_many": "There were too many wrong attempts. Please unlock your PIN in the dashboard.",
     "not_set": "No PIN is set up for this account. You can set one in the dashboard.",
 }
 
@@ -193,7 +193,7 @@ async def submit_pin(call_id: str, request: Request, x_call_token: CallToken = N
             result = await check_pin(
                 session,
                 user_id=call.principal_user_id,
-                caller=call.phone_number or str(CallDirection.WEB),
+                caller=caller_key(call.direction, call.phone_number),
                 call_id=call.id,
                 digits=digits,
                 now=now,

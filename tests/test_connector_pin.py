@@ -131,20 +131,69 @@ async def test_backoff_per_caller_grows_1m_15m_1h_24h(monkeypatch):
     assert (await _try(person, WRONG, now)).reason == "wrong"  # success starts over
 
 
-async def test_twenty_failures_in_a_day_need_a_dashboard_reset(monkeypatch):
+async def test_twenty_failures_in_a_day_stop_every_inbound_caller(monkeypatch):
     monkeypatch.setattr(pin_module, "_matches", lambda pin_hash, digits: digits == PIN)
     person, other = await new_person(pin_hash=PIN_HASH), await new_person(pin_hash=PIN_HASH)
     for attempt in range(20):  # rotating caller IDs, as a spoofer would
         result = await _try(person, WRONG, START + timedelta(minutes=attempt), caller=f"+9198000000{attempt:02}")
-    assert result.reason == "reset_required"
-    for later in (timedelta(hours=1), timedelta(days=30)):
-        assert (await _try(person, PIN, START + later)).reason == "reset_required"
+    assert result.reason == "too_many"
+    assert result.retry_at == START + timedelta(hours=24)
+    assert (await _try(person, PIN, START + timedelta(hours=23))).reason == "too_many"
     assert (await _try(other, PIN, START)).ok  # nobody else is affected
 
     with scoped(person):
         async with session_scope() as session:
-            await clear_lockout(session, person.user_id, now=START + timedelta(days=30))
-    assert (await _try(person, PIN, START + timedelta(days=30))).ok
+            await clear_lockout(session, person.user_id, now=START + timedelta(hours=23))
+    assert (await _try(person, PIN, START + timedelta(hours=23))).ok
+
+
+async def test_old_failures_expire(monkeypatch):
+    monkeypatch.setattr(pin_module, "_matches", lambda pin_hash, digits: digits == PIN)
+    person, flooded = await new_person(pin_hash=PIN_HASH), await new_person(pin_hash=PIN_HASH)
+    for day in range(6):  # a wrong PIN every other day is no attack
+        assert (await _try(person, WRONG, START + timedelta(days=2 * day))).reason == "wrong"
+    for n in range(20):
+        await _try(flooded, WRONG, START, caller=f"+9198000000{n:02}")
+    assert (await _try(flooded, PIN, START + timedelta(hours=24, seconds=1))).ok
+
+
+async def test_a_forged_caller_id_cannot_keep_the_owner_out(monkeypatch):
+    """The forger burns every inbound try; our own call to the owner still takes the PIN."""
+    from control_plane.security.pin import caller_key
+
+    monkeypatch.setattr(pin_module, "_matches", lambda pin_hash, digits: digits == PIN)
+    person = await new_person(pin_hash=PIN_HASH)
+    inbound = caller_key("inbound", PHONE)
+    for n in range(40):
+        caller = inbound if n < 10 else f"+9198000000{n:02}"
+        await _try(person, WRONG, START + timedelta(minutes=n), caller=caller)
+    now = START + timedelta(hours=1)
+    assert not (await _try(person, PIN, now, caller=inbound)).ok
+    for direction, phone in (("outbound", PHONE), ("web", None)):
+        assert (await _try(person, PIN, now, caller=caller_key(direction, phone))).ok
+    # That success does not unlock the inbound side for the forger.
+    assert not (await _try(person, WRONG, now, caller=inbound)).ok
+
+    call = await new_call(person, direction="outbound")
+    async with http_client() as client:
+        assert (await _press(client, call, PIN)).json()["ok"] is True
+
+
+async def test_the_owner_is_told_once_per_lock(monkeypatch):
+    monkeypatch.setattr(pin_module, "_matches", lambda pin_hash, digits: False)
+    told = []
+
+    async def emit(session, type, *, subject_type=None, subject_id=None, payload=None):
+        told.append((type.value, subject_id, payload))
+
+    monkeypatch.setattr("control_plane.events.outbox.emit", emit)
+    person = await new_person(pin_hash=PIN_HASH)
+    for _ in range(10):
+        await _try(person, WRONG, START)
+    assert told == [
+        ("pin.locked", person.user_id, {"retry_at": "2026-06-01T06:01:00+00:00", "all_callers": False})
+    ]
+    assert PHONE not in str(told) and WRONG not in str(told)
 
 
 async def test_parallel_guesses_do_not_beat_the_limit(monkeypatch):

@@ -38,6 +38,7 @@ class EventType(StrEnum):
     TASK_CREATED = "task.created"
     DEFERRED_REPORT_READY = "deferred.report_ready"
     CONNECTOR_ERROR = "connector.error"
+    PIN_LOCKED = "pin.locked"
     USAGE_CAP_REACHED = "usage.cap_reached"
     # -- system (admin only) --------------------------------------------------
     SYSTEM_JOB_DEAD = "system.job_dead"
