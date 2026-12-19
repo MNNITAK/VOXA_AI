@@ -245,7 +245,9 @@ class CreateEvent(ConnectorTool):
             same.append(ctx.call_id or "")
         event_id = _event_id(*same)
         if stranger:
+            ctx.acting = False  # only looking: a failure here has added nothing
             events = await _events(ctx, start, end)
+            ctx.acting = True
             if events is None or any(e.busy and e.id != event_id and e.start < end and e.end > start for e in events):
                 return ToolResult(
                     ok=False, error="busy", content="The account owner is not free then. Offer another time."

@@ -277,7 +277,7 @@ async def test_oauth_declined_or_partial_consent_connects_nothing(oauth_connecto
         ("/\\evil.example", oauth.DEFAULT_REDIRECT),
         ("https://evil.example", oauth.DEFAULT_REDIRECT),
         ("/x\r\nSet-Cookie: a=b", oauth.DEFAULT_REDIRECT),
-        (None, "/"),  # a page that exists
+        (None, "/connectors"),
     ],
 )
 def test_oauth_only_returns_to_our_own_pages(asked, used):
@@ -632,6 +632,33 @@ async def test_no_and_expiry_and_a_newer_readback_close_a_confirmation(fake):
             )
         assert await gone(third)
     assert fake["send"].ran == []
+
+
+async def test_a_long_readback_does_not_use_up_the_time_to_answer(fake):
+    person = await new_person()
+    await add_account(person, "fake")
+    call = await new_call(person)
+    async with http_client() as client:
+        async def answered(token, **waited):
+            body = {"call_id": call[0], "confirmation_token": token, "reply": "yes", **waited}
+            return (await client.post(f"{INTERNAL}/tools/confirm", json=body, headers=call[1])).status_code
+
+        async def asked():
+            token = (await run(client, call, "fake.send", {"text": "a"}))["confirmation_token"]
+            async with system_session() as session:
+                written = datetime.now(timezone.utc) - timedelta(minutes=6)
+                await session.execute(
+                    update(PendingConfirmation)
+                    .where(PendingConfirmation.call_id == call[0])
+                    .values(created_at=written)
+                )
+            return token
+
+        assert await answered(await asked()) == 409  # a worker that does not say
+        assert await answered(await asked(), waited_s=181) == 409
+        token = await asked()
+        assert await answered(token, waited_s=20) == 200
+        assert (await run(client, call, "fake.send", {"text": "a"}, token))["status"] == "ok"
 
 
 async def test_injected_text_cannot_trigger_a_send_even_when_sends_are_automatic(fake):

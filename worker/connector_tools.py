@@ -45,8 +45,10 @@ class CallTools:
             "/tools/execute", self._call_token, body, timeout_s=TOOL_TIMEOUT_S
         )
 
-    async def confirm_tool(self, confirmation_token: str, reply: str) -> str:
+    async def confirm_tool(self, confirmation_token: str, reply: str, waited_s: float | None = None) -> str:
         body = {"call_id": self._call_id, "confirmation_token": confirmation_token, "reply": reply}
+        if waited_s is not None:
+            body["waited_s"] = waited_s
         return (await self._client.post_private("/tools/confirm", self._call_token, body))["answer"]
 
     async def submit_pin(self, digits: str) -> dict[str, Any]:
