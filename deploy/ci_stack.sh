@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# CI only: the first upgrade, a routine deploy, backups and both rollbacks,
-# against real containers on a throwaway machine. Deletes nothing it did not
-# make, but replaces .env, so it refuses to run anywhere else.
+# CI only, against real containers on a throwaway machine: the first upgrade and
+# its rollback, deploys with and without a schema change and their rollbacks,
+# backup and restore. Replaces .env, so it refuses to run anywhere else.
 #
-# Not covered: Let's Encrypt (localhost uses Caddy's own CA), a Clerk sign-in
+# Starts every service the production stack has today. Not covered: the embedder
+# (B1 writes its code), the old dashboard (it was never deployed), systemd
+# timers, Let's Encrypt (localhost uses Caddy's own CA), a Clerk sign-in
 # (made-up keys) and calls (TELEPHONY_BACKEND=fake).
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "this only runs on a GitHub runner" >&2; exit 1; }
@@ -26,7 +28,7 @@ expect() { [ "$2" = "$3" ] || { echo "FAIL: $1: expected '$2', got '$3'" >&2; ex
 
 step "LiveKit, so that the worker can register and become healthy"
 # Host network: publishes no Docker port, so the exposed-ports check stays strict.
-docker run -d --name ci-livekit --network host livekit/livekit-server:latest --dev --bind 0.0.0.0
+docker run -d --name ci-livekit --network host livekit/livekit-server:v1.14.1 --dev --bind 0.0.0.0
 
 step "The old deployment, as on the server"
 master_key="$(secret)"
@@ -36,6 +38,9 @@ MASTER_KEY=$master_key
 ENVIRONMENT=development
 API_KEY=$(secret)
 DATABASE_URL=postgresql+asyncpg://voiceos:old-password@postgres:5432/voiceos
+LIVEKIT_URL=ws://172.17.0.1:7880
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secret
 TELEPHONY_BACKEND=fake
 ENV
 cat > docker-compose.override.yml <<'YAML'
@@ -54,6 +59,8 @@ services:
 YAML
 cp .env docker-compose.override.yml "$old_tree/"
 (cd "$old_tree" && docker compose -p "$PROJECT" up -d --build --wait postgres control-plane)
+# Without --wait: its inherited health check probes the wrong port.
+(cd "$old_tree" && docker compose -p "$PROJECT" up -d --build worker)
 docker exec -i "$(docker ps -q --filter label=com.docker.compose.service=postgres)" \
   psql -v ON_ERROR_STOP=1 -U voiceos -d voiceos <<'SQL'
 -- The live database has no alembic_version.
@@ -102,9 +109,14 @@ expect "containers cannot reach the metadata server" 000 "$(probe)"
 sudo systemctl restart docker
 expect "still blocked after Docker restarts" 000 "$(probe)"
 docker start ci-livekit
-(cd "$old_tree" && docker compose -p "$PROJECT" up -d --no-build --wait postgres control-plane)
+(cd "$old_tree" && docker compose -p "$PROJECT" up -d --no-build --wait postgres control-plane &&
+  docker compose -p "$PROJECT" up -d --no-build worker)
 
 step "build, rehearse, cutover, start"
+if echo deploy | bash deploy/deploy.sh; then
+  echo "FAIL: deploy.sh ran on the old setup" >&2
+  exit 1
+fi
 upgrade build
 upgrade rehearse
 expect "the rehearsal left the old API running" 200 \
@@ -119,7 +131,11 @@ expect "the API runs as the limited role" voxa_app \
   "$(new_pg "SELECT DISTINCT usename FROM pg_stat_activity WHERE usename LIKE 'voxa_%'")"
 
 step "rollback to the old deployment, then forward again"
+docker compose stop postgres # the rollback has to start it to save its data
 echo rollback | upgrade rollback
+test -s "$(cat "$HOME/voxa-first-upgrade/rollback.dump")"
+expect "the old worker is back" running \
+  "$(docker inspect -f '{{.State.Status}}' "$(docker ps -q --filter label=com.docker.compose.service=worker)")"
 expect "the old API answers" 200 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health)"
 upgrade rehearse
 printf 'cutover\ndiscard\n' | upgrade cutover
@@ -136,6 +152,35 @@ echo deploy | bash deploy/deploy.sh
 expect "the new release runs" "voxa-ai-app:$(git rev-parse --short=12 HEAD)" \
   "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
 echo rollback | bash deploy/rollback.sh
+expect "the previous release runs" "voxa-ai-app:$first" \
+  "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
+
+step "a deploy that changes the schema, and its rollback"
+head="$(new_pg "SELECT version_num FROM alembic_version")"
+cat > migrations/versions/ci_probe.py <<PY
+"""CI only: a new revision, so that the previous release cannot run on this schema."""
+
+revision = "ci_probe"
+down_revision = "$head"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    pass
+
+
+def downgrade() -> None:
+    pass
+PY
+git add migrations
+git -c user.name=ci -c user.email=ci@example.com commit -q -m "schema change"
+echo deploy | bash deploy/deploy.sh
+expect "the new schema is live" ci_probe "$(new_pg "SELECT version_num FROM alembic_version")"
+new_pg "UPDATE agents SET name = 'written later' WHERE id = 'a1'"
+printf 'rollback\nreplace\n' | bash deploy/rollback.sh
+expect "the schema is back" "$head" "$(new_pg "SELECT version_num FROM alembic_version")"
+expect "so is the data from before" Asha "$(new_pg "SELECT name FROM agents WHERE id = 'a1'")"
 expect "the previous release runs" "voxa-ai-app:$first" \
   "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
 
