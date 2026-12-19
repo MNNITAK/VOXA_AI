@@ -11,11 +11,11 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import Agent, AgentFactSheet, KnowledgeChunk, KnowledgeSource, Workspace
+from control_plane.db.models import Agent, AgentFactSheet, Job, KnowledgeChunk, KnowledgeSource, Workspace
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs.queue import enqueue
@@ -23,7 +23,7 @@ from control_plane.knowledge.schemas import FaqItem
 from control_plane.metering import llm
 from control_plane.tenancy import require_tenant_scope
 from control_plane.tenancy.queries import require_scoped, tenant_key
-from core.config.enums import FactSheetStatus, KnowledgeStatus, TrustLevel, UsagePool
+from core.config.enums import FactSheetStatus, JobStatus, KnowledgeStatus, TrustLevel, UsagePool
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,8 @@ INGEST_JOB = "knowledge.ingest"
 EMBED_JOB = "knowledge.embed"
 #: A website that is down for a minute is tried again; the owner waits for the answer.
 INGEST_ATTEMPTS = 3
-
+#: Jobs of one workspace at once. All workspaces share the slow runner.
+MAX_QUEUED = 10
 
 #: Reading takes at most a few minutes, retries included.
 STUCK = timedelta(minutes=15)
@@ -62,7 +63,7 @@ async def list_sources(session: AsyncSession, agent_id: str | None) -> list[Know
 
 async def add(session: AsyncSession, source: KnowledgeSource, *, now: datetime) -> KnowledgeSource:
     """Store a file or page to be read in the background."""
-    await _make_room(session)
+    await _make_room(session, now)
     session.add(source)
     await session.flush()
     await _enqueue(session, INGEST_JOB, source, now)
@@ -95,7 +96,7 @@ async def add_faq(
     session: AsyncSession, *, title: str, items: list[FaqItem], agent_id: str | None, now: datetime
 ) -> KnowledgeSource:
     """There is nothing to read, so it can be asked about at once."""
-    await _make_room(session)
+    await _make_room(session, now)
     size = sum(len(i.question.encode()) + len(i.answer.encode()) for i in items)
     source = KnowledgeSource(
         kind="faq", title=title, agent_id=agent_id, size_bytes=size, chunk_count=len(items),
@@ -113,6 +114,7 @@ async def add_faq(
 
 async def refresh(session: AsyncSession, source: KnowledgeSource, *, now: datetime) -> KnowledgeSource:
     """Read a page again, or try a failed file again. ``source`` is locked."""
+    await _queue_has_room(session, now)
     if source.kind == "file" and source.status == KnowledgeStatus.FAILED:
         kept = await session.execute(
             select(KnowledgeSource.id).where(
@@ -160,10 +162,25 @@ async def _enqueue(
     )
 
 
-async def _make_room(session: AsyncSession) -> None:
+async def _queue_has_room(session: AsyncSession, now: datetime) -> None:
+    """Counts jobs, not sources: removing a source leaves its job behind."""
     workspace_id = require_tenant_scope().workspace_id
     # One at a time, or several uploads at once could all pass the check.
     await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"knowledge:{workspace_id}", 0))))
+    waiting = await session.execute(
+        select(func.count(Job.id)).where(
+            Job.workspace_id == workspace_id, Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+            # Not those that look again later for an embedder that was away.
+            or_(Job.kind == INGEST_JOB, and_(Job.kind == EMBED_JOB, Job.run_at <= now)),
+        )
+    )
+    if waiting.scalar_one() >= MAX_QUEUED:
+        raise Refused("Your earlier documents are still being read. Wait a few minutes and try again.")
+
+
+async def _make_room(session: AsyncSession, now: datetime) -> None:
+    await _queue_has_room(session, now)
+    workspace_id = require_tenant_scope().workspace_id
     count = await session.execute(
         select(func.count(KnowledgeSource.id)).where(KnowledgeSource.workspace_id == workspace_id)
     )

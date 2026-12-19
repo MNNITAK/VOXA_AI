@@ -7,7 +7,8 @@ Newest first.
 ### Added (B1 business knowledge)
 - Agents answer from PDF, Word, text and Markdown files, public web pages and
   questions with answers. Reading happens in the scheduler's slow job runner, in a
-  process without secrets: 5 MB, 200 pages, 20 sources per workspace.
+  process without secrets: 5 MB, 200 pages, 5,000 passages; 20 sources and 10
+  waiting jobs per workspace.
 - `knowledge.search` and `callback.request` on every call. Without an answer in the
   documents the agent offers a call back, which becomes a task and
   `callback.requested`. Hindi, Hinglish and English questions find either language.

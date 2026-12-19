@@ -1,8 +1,8 @@
 """A document as headings and text (§11.2 B1).
 
 The parsers meet files from strangers, so :func:`extract` runs them in a process
-of its own: no secrets in its environment, a limit on time and memory, and a
-crash or an endless loop costs one document instead of the scheduler, which also
+of its own: no secrets in its environment, a limit on time, memory and what
+comes back, and a crash or an endless loop costs one document instead of the scheduler, which also
 places the calls. This module is that process too (``python -m
 control_plane.knowledge.extract``) and must import nothing of the application.
 """
@@ -18,7 +18,7 @@ import re
 import sys
 import unicodedata
 import zipfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,10 @@ from xml.etree import ElementTree
 MAX_PAGES = 200
 #: About 400 printed pages.
 MAX_CHARS = 1_000_000
+#: The scheduler stores these one by one; a long brochure has a few hundred.
+MAX_PASSAGES = 5_000
+#: Paragraphs while reading, before small ones are joined: keeps the memory down.
+MAX_BLOCKS = 50_000
 #: A Word file is a zip: what its text may grow to.
 MAX_XML_BYTES = 50 * 1024 * 1024
 TIMEOUT_S = 90.0
@@ -40,7 +44,11 @@ class Unreadable(Exception):
     """There is nothing to read in it. The message is for the owner, and trying again will not help."""
 
 
-@dataclass
+_TOO_LONG = "The document is too long. Split it, or upload only the part callers ask about."
+_TOO_MANY = "The document has too many separate sections. Upload only the part callers ask about, with fewer headings."
+
+
+@dataclass(slots=True)
 class Block:
     """A paragraph or a table (rows on lines, cells split by `` | ``)."""
 
@@ -52,6 +60,25 @@ class Block:
 @dataclass
 class Document:
     blocks: list[Block] = field(default_factory=list)
+    title: str | None = None
+
+    def add(self, text: str, heading: str | None = None, table: bool = False) -> None:
+        if len(self.blocks) >= MAX_BLOCKS:
+            raise Unreadable(_TOO_MANY)
+        self.blocks.append(Block(text, heading, table))
+
+
+@dataclass(frozen=True)
+class Piece:
+    """A passage: what a search finds."""
+
+    text: str
+    heading: str | None = None
+
+
+@dataclass
+class Reading:
+    pieces: list[Piece]
     title: str | None = None
 
 
@@ -72,8 +99,8 @@ def sniff(data: bytes, content_type: str = "", filename: str = "") -> str:
     raise Unreadable("This kind of file cannot be read. Use PDF, Word (.docx), text or Markdown.")
 
 
-async def extract(data: bytes, kind: str) -> Document:
-    """Read ``data`` in another process. Raises :class:`Unreadable`."""
+async def extract(data: bytes, kind: str) -> Reading:
+    """Read ``data`` and cut it into passages in another process. Raises :class:`Unreadable`."""
     root = str(Path(__file__).resolve().parents[2])
     env = {"PYTHONPATH": os.pathsep.join([root, *filter(None, [os.environ.get("PYTHONPATH")])])}
     process = await asyncio.create_subprocess_exec(
@@ -97,7 +124,7 @@ async def extract(data: bytes, kind: str) -> Document:
         raise Unreadable("The document could not be read. It may be damaged.") from None
     if "error" in answer:
         raise Unreadable(answer["error"])
-    return Document([Block(**b) for b in answer["blocks"]], answer["title"])
+    return Reading([Piece(*p) for p in answer["pieces"]], answer["title"])
 
 
 # --------------------------------------------------------------------------- #
@@ -107,14 +134,16 @@ async def extract(data: bytes, kind: str) -> Document:
 
 def parse(data: bytes, kind: str) -> Document:
     document = {PDF: _pdf, DOCX: _docx, HTML: _html, TEXT: lambda d: _plain(_decode(d))}[kind](data)
-    blocks, size = [], 0
+    blocks, size, before = [], 0, None
     for block in document.blocks:
-        block.text, block.heading = _clean(block.text), _clean(block.heading or "")[:255] or None
-        if block.text:
-            blocks.append(block)
-            size += len(block.text)
-    if size > MAX_CHARS:
-        raise Unreadable("The document is too long. Split it, or upload only the part callers ask about.")
+        block.text, block.heading = _clean(block.text), _clean((block.heading or "")[:1_000])[:255] or None
+        if not block.text:
+            continue
+        blocks.append(block)
+        size += len(block.text) + (len(block.heading or "") if block.heading != before else 0)
+        before = block.heading
+        if size > MAX_CHARS:
+            raise Unreadable(_TOO_LONG)
     if not any(ch.isalnum() for block in blocks for ch in block.text):
         raise Unreadable(
             "No text was found. It looks like a scan or a picture: upload a version with real text."
@@ -166,13 +195,13 @@ def _heading(line: str) -> str | None:
 
 
 def _plain(text: str, heading: str | None = None) -> Document:
-    blocks: list[Block] = []
+    document = Document()
     lines: list[str] = []
     table = False
 
     def flush() -> None:
         if lines:
-            blocks.append(Block("\n".join(lines), heading, table))
+            document.add("\n".join(lines), heading, table)
             lines.clear()
 
     for raw in text.replace("\r\n", "\n").split("\n"):
@@ -190,7 +219,7 @@ def _plain(text: str, heading: str | None = None) -> Document:
             table = is_row
         lines.append(line.strip("|").strip() if is_row else line)
     flush()
-    return Document(blocks)
+    return document
 
 
 def _pdf(data: bytes) -> Document:
@@ -210,6 +239,8 @@ def _pdf(data: bytes) -> Document:
             page_blocks = _plain(_page_text(page), heading).blocks
             heading = page_blocks[-1].heading if page_blocks else heading
             document.blocks += page_blocks
+            if len(document.blocks) > MAX_BLOCKS:
+                raise Unreadable(_TOO_MANY)
         with contextlib.suppress(Exception):
             document.title = reader.metadata.title if reader.metadata else None
         return document
@@ -252,7 +283,7 @@ def _docx(data: bytes) -> Document:
                 )
                 for row in element.iter(f"{_W}tr")
             ]
-            document.blocks.append(Block("\n".join(r for r in rows if r.strip(" |")), heading, True))
+            document.add("\n".join(r for r in rows if r.strip(" |")), heading, True)
             continue
         for paragraph in element.iter(f"{_W}p"):
             text = _w_text(paragraph)
@@ -262,7 +293,7 @@ def _docx(data: bytes) -> Document:
                 heading = text
                 document.title = document.title or text
             elif text:
-                document.blocks.append(Block(text, heading))
+                document.add(text, heading)
     return document
 
 
@@ -302,7 +333,7 @@ class _Page(HTMLParser):
 
     def _flush(self) -> None:
         if self._rows is None and self._into == "" and (text := self._take()):
-            self.document.blocks.append(Block(text, self._heading))
+            self.document.add(text, self._heading)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.HIDDEN:
@@ -343,7 +374,7 @@ class _Page(HTMLParser):
             rows = [" | ".join(row) for row in self._rows if any(row)]
             self._rows = None
             self._text.clear()
-            self.document.blocks.append(Block("\n".join(rows), self._heading, True))
+            self.document.add("\n".join(rows), self._heading, True)
         elif tag in self.BREAKS:
             self._flush()
 
@@ -378,13 +409,24 @@ def _limit() -> None:
         Path("/proc/self/oom_score_adj").write_text("1000")
 
 
+def read(data: bytes, kind: str) -> Reading:
+    from control_plane.knowledge.chunk import split  # it imports this module
+
+    document = parse(data, kind)
+    pieces = split(document.blocks)
+    if len(pieces) > MAX_PASSAGES:
+        raise Unreadable(_TOO_MANY)
+    return Reading(pieces, document.title)
+
+
 def main() -> None:
     _limit()
     try:
-        answer: dict[str, Any] = asdict(parse(sys.stdin.buffer.read(), sys.argv[1]))
+        found = read(sys.stdin.buffer.read(), sys.argv[1])
+        answer: dict[str, Any] = {"pieces": [(p.text, p.heading) for p in found.pieces], "title": found.title}
     except Unreadable as exc:
         answer = {"error": str(exc)}
-    sys.stdout.write(json.dumps(answer))
+    sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False).encode())
 
 
 if __name__ == "__main__":

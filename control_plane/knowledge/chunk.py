@@ -4,20 +4,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
 
-from control_plane.knowledge.extract import Block
+from control_plane.knowledge.extract import Block, Piece
 
 #: Three of these and their headings fit one tool answer.
 MAX_PASSAGE = 1_000
 
 _SENTENCE = re.compile(r"(?<=[.!?।])\s+")
-
-
-@dataclass(frozen=True)
-class Piece:
-    text: str
-    heading: str | None = None
 
 
 def split(blocks: list[Block]) -> list[Piece]:

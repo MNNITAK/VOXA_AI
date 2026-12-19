@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import undefer
 
 from control_plane.db.models import KnowledgeChunk, KnowledgeSource
@@ -17,7 +17,7 @@ from control_plane.db.session import session_scope
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs.queue import ClaimedJob
-from control_plane.knowledge import chunk, extract, fetch, service
+from control_plane.knowledge import extract, fetch, service
 from control_plane.knowledge.embedder import EmbedderUnavailable, get_embedder
 from control_plane.tenancy.queries import get_scoped
 from core.config.enums import KnowledgeStatus
@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 #: Small, so that the embedder is never busy for long when a caller asks.
 EMBED_BATCH = 8
+#: Passages per statement. The event loop, which also places the calls, runs in between.
+STORE_BATCH = 100
 
 
 async def run_ingest_job(job: ClaimedJob) -> None:
@@ -50,7 +52,7 @@ async def run_ingest_job(job: ClaimedJob) -> None:
             data, content_type, name = page.content, page.content_type, ""
         if data is None:
             raise extract.Unreadable("The file is no longer here. Upload it again.")
-        document = await extract.extract(data, extract.sniff(data, content_type, name))
+        reading = await extract.extract(data, extract.sniff(data, content_type, name))
     except (extract.Unreadable, UnsafeURL) as exc:
         await _failed(source_id, rev, str(exc), keep_file=False)
     except fetch.FetchFailed as exc:
@@ -62,11 +64,11 @@ async def run_ingest_job(job: ClaimedJob) -> None:
             await _failed(source_id, rev, "Something went wrong on our side. Try again.", keep_file=True)
         raise
     else:
-        await _store(source_id, rev, data, document)
+        await _store(source_id, rev, data, reading)
 
 
-async def _store(source_id: str, rev: int, data: bytes, document: extract.Document) -> None:
-    pieces = chunk.split(document.blocks)
+async def _store(source_id: str, rev: int, data: bytes, reading: extract.Reading) -> None:
+    pieces = reading.pieces
     digest = hashlib.sha256(data).hexdigest()
     async with session_scope() as session:
         source = await get_scoped(session, KnowledgeSource, source_id, for_update=True)
@@ -77,13 +79,18 @@ async def _store(source_id: str, rev: int, data: bytes, document: extract.Docume
         if source.content_hash == digest and source.chunk_count:
             return
         source.content_hash, source.size_bytes, source.chunk_count = digest, len(data), len(pieces)
-        if source.kind == "url" and source.title == (source.url or "")[:255] and document.title:
-            source.title = document.title
+        if source.kind == "url" and source.title == (source.url or "")[:255] and reading.title:
+            source.title = reading.title
         await session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source_id))
-        session.add_all(
-            KnowledgeChunk(source_id=source_id, agent_id=source.agent_id, seq=n, heading=p.heading, text=p.text)
-            for n, p in enumerate(pieces)
-        )
+        for start in range(0, len(pieces), STORE_BATCH):
+            await session.execute(
+                insert(KnowledgeChunk),
+                [
+                    {"workspace_id": source.workspace_id, "source_id": source_id, "agent_id": source.agent_id,
+                     "seq": n, "heading": p.heading, "text": p.text}
+                    for n, p in enumerate(pieces[start:start + STORE_BATCH], start)
+                ],
+            )
         await service.ingested(session, source, now)
 
 

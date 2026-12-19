@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 
 import httpx
 import pytest
 from httpx import ASGITransport
 from sqlalchemy import func, select, update
 
-from control_plane.db.models import Agent, Call, Event, KnowledgeChunk, KnowledgeSource, Task
+from control_plane.db.models import Agent, Call, Event, Job, KnowledgeChunk, KnowledgeSource, Task
 from control_plane.db.session import session_scope
 from control_plane.knowledge import chunk, embedder, extract, fetch, search, service, terms
 from control_plane.main import app
@@ -138,8 +139,8 @@ async def test_the_parser_runs_apart_and_without_our_secrets(monkeypatch):
         return await start(*args, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
-    document = await extract.extract(BROCHURE.encode(), extract.TEXT)
-    assert "Rs 45,750" in document.blocks[0].text and set(seen) == {"PYTHONPATH"}
+    reading = await extract.extract(BROCHURE.encode(), extract.TEXT)
+    assert "Rs 45,750" in reading.pieces[0].text and set(seen) == {"PYTHONPATH"}
     with pytest.raises(extract.Unreadable, match="damaged"):
         await extract.extract(b"%PDF-1.4 broken", extract.PDF)
 
@@ -308,6 +309,57 @@ async def test_limits_and_unreadable_files(owner, monkeypatch):
         assert "scan" in (await session.execute(failed)).scalar_one()["error"]
 
 
+@pytest.mark.parametrize("repeats", [100_000, 400_000])
+async def test_a_small_file_of_headings_cannot_take_down_the_scheduler(owner, repeats):
+    """200,000 and 800,000 passages, from 1.2 and 4.8 MB."""
+    added = await upload(owner, b"# a\nb\n# c\nd\n" * repeats, "headings.md")
+    (source,) = (await owner.get(f"{K}/sources")).json()
+    assert source["status"] == "failed" and "too many" in source["error"] and source["chunk_count"] == 0
+    assert (await owner.post(f"{K}/sources/{added.json()['id']}/refresh")).status_code == 409
+    async with system_session() as session:
+        jobs = select(Job.status, Job.attempts).where(
+            Job.workspace_id == owner.person.workspace_id, Job.kind == service.INGEST_JOB
+        )
+        assert (await session.execute(jobs)).all() == [("done", 1)]  # not tried again
+
+
+def test_headings_count_towards_the_length():
+    with pytest.raises(extract.Unreadable, match="too long"):
+        extract.parse(b"".join(b"# %s%d\nb\n" % (b"a" * 240, n) for n in range(4_500)), extract.TEXT)
+
+
+async def test_the_most_passages_are_stored_without_holding_up_calls(owner):
+    late, done = [], asyncio.Event()
+
+    async def calls():
+        while not done.is_set():
+            start = time.monotonic()
+            await asyncio.sleep(0.01)
+            late.append(time.monotonic() - start)
+
+    ticking = asyncio.create_task(calls())
+    await upload(owner, "".join(f"# h{n}\nfact {n}\n" for n in range(extract.MAX_PASSAGES)))
+    done.set()
+    await ticking
+    (source,) = (await owner.get(f"{K}/sources")).json()
+    assert (source["status"], source["chunk_count"]) == ("ready", extract.MAX_PASSAGES)
+    print("longest stall", max(late))
+    assert max(late) < 1
+
+
+async def test_one_workspace_cannot_fill_the_queue(owner):
+    async def add(n):
+        return (await owner.post(f"{K}/sources/file", files={"file": (f"{n}.md", BROCHURE.encode())})).json()
+
+    added = [await add(n) for n in range(service.MAX_QUEUED)]
+    for source in added[:2]:  # removing a source does not take its job back
+        assert (await owner.delete(f"{K}/sources/{source['id']}")).status_code == 204
+    full = await owner.post(f"{K}/sources/sample", json={})
+    assert full.status_code == 409 and "being read" in full.json()["detail"]
+    await read_everything()
+    assert (await owner.post(f"{K}/sources/sample", json={})).status_code == 202
+
+
 async def test_a_source_of_one_agent_is_only_for_that_agent(owner):
     school, other = await new_agent(owner.person), await new_agent(owner.person, "Other")
     await upload(owner, agent_id=school)
@@ -413,8 +465,6 @@ async def test_meaning_finds_what_words_do_not(owner, monkeypatch):
 async def test_passages_get_their_vectors_once_the_embedder_is_back(owner, monkeypatch):
     await upload(owner)
     async with system_session() as session:
-        from control_plane.db.models import Job
-
         waiting = (await session.execute(select(Job).where(
             Job.workspace_id == owner.person.workspace_id, Job.kind == service.EMBED_JOB, Job.status == "queued"
         ))).scalars().all()
