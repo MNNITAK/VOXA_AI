@@ -177,6 +177,10 @@ class Settings(BaseSettings):
     calling_window: str = "09:00-21:00"
     helpline_number: str = "14416"
     compliance_allow_promotional: bool = False
+    #: Calls to one phone from every workspace together, in any 24 hours and 7
+    #: days. A user's own verified phones have their own cap (``self_phone_daily_calls``).
+    freq_cap_24h: int = 3
+    freq_cap_7d: int = 7
 
     # -- global pools, USD per day (§6.7) ---------------------------------------
     pool_self_usd: float = 6.0
@@ -195,6 +199,13 @@ class Settings(BaseSettings):
     approved_daily_minutes: int = 120
     approved_daily_usd: float = 3.0
     ws_daily_unique_targets: int = 30
+    #: Calls per day to one verified phone, whoever makes them.
+    self_phone_daily_calls: int = 30
+    #: Browser calls per day for a sandbox workspace.
+    web_daily_calls: int = 10
+    #: What a minute of a call is assumed to cost until its real cost is known:
+    #: line, speech and language model together. Too low lets a budget be overrun.
+    call_cost_per_minute_usd: float = 0.03
     #: Share of global concurrency reserved for personal_self calls.
     personal_reserve_pct: int = 50
     #: Hard ceiling on any call's duration, applied when compiling a plan.
