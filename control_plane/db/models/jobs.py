@@ -57,6 +57,7 @@ class Job(Base, OptionalWorkspaceMixin):
             postgresql_where=text("status = 'queued'"),
         ),
         Index("ix_jobs_running_lease", "lease_until", postgresql_where=text("status = 'running'")),
+        Index("ix_jobs_finished", "finished_at", postgresql_where=text("finished_at IS NOT NULL")),
         Index("ix_jobs_workspace_kind", "workspace_id", "kind"),
     )
 
