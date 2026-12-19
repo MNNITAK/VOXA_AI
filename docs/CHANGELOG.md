@@ -4,6 +4,19 @@ Newest first.
 
 ## Unreleased
 
+### Added (B2 agent builder)
+- Describe the business in plain words, or pick one of six templates, and get a draft
+  agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
+  words are the agent's only facts. `BUILDER_DAILY_DRAFTS` a day; without the model
+  the draft is the template.
+- Quality check: simulated callers, played by the model, talk to the agent through the
+  real engine, and the result says what went well and what to fix. No phone is dialled
+  and tools only pretend. It stops at `SIM_RUN_USD`, can be cancelled, and goes on
+  after a restart from the last stored call.
+- An agent saved in the wizard is switched off until it is published.
+- api: `/builder/*`. `industry`, `purpose` and `business_name` of a draft are optional.
+- events: `quality_check.completed`. Migration 0026: `sim_runs.owner_language`.
+
 ### Added (C2 contracts for wave 2)
 - Migrations 0017–0019: leads with score history, follow-up runs and policies;
   knowledge sources, passages and fact sheets; quality-check runs. Contacts that
