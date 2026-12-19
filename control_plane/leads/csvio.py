@@ -87,16 +87,11 @@ async def export(session: AsyncSession, *, demo: bool) -> list[str]:
 
 
 def _phone(raw: str) -> str:
-    """E.164. Indian numbers may lack the +91, or the + that Excel eats."""
+    """E.164. ``1.2E+11`` would pass for a number after its punctuation is gone."""
     if re.search(r"\d[eE]\+?\d", raw):
         raise ValueError("the spreadsheet shortened this number; format the column as text")
-    digits = re.sub(r"[\s\-().]", "", raw)
-    if re.fullmatch(r"0?[6-9]\d{9}", digits):
-        digits = "+91" + digits[-10:]
-    elif re.fullmatch(r"91[6-9]\d{9}", digits):
-        digits = "+" + digits
     try:
-        return normalise_number(digits)
+        return normalise_number(raw)
     except TelephonyError as exc:
         raise ValueError(str(exc)) from None
 
