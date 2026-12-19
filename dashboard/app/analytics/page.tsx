@@ -246,15 +246,15 @@ export default function AnalyticsPage() {
                 <p className="py-8 text-center text-xs text-[var(--text-dim)]">No agent activity yet.</p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="w-full whitespace-nowrap text-sm">
                     <thead>
                       <tr className="border-b text-left text-xs text-[var(--text-dim)]">
                         <th className="py-2 font-medium">Agent</th>
-                        <th className="py-2 text-right font-medium">Calls</th>
-                        <th className="py-2 text-right font-medium">Success</th>
-                        <th className="py-2 text-right font-medium">Avg duration</th>
-                        <th className="py-2 text-right font-medium">Avg latency</th>
-                        <th className="py-2 text-right font-medium">Cost</th>
+                        <th className="py-2 pl-5 text-right font-medium">Calls</th>
+                        <th className="py-2 pl-5 text-right font-medium">Success</th>
+                        <th className="py-2 pl-5 text-right font-medium">Avg duration</th>
+                        <th className="py-2 pl-5 text-right font-medium">Avg latency</th>
+                        <th className="py-2 pl-5 text-right font-medium">Cost</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -269,17 +269,17 @@ export default function AnalyticsPage() {
                               <span className="truncate">{agent.agent_name}</span>
                             </span>
                           </td>
-                          <td className="py-2.5 text-right tabular-nums">{agent.calls}</td>
-                          <td className="py-2.5 text-right tabular-nums">
+                          <td className="py-2.5 pl-5 text-right tabular-nums">{agent.calls}</td>
+                          <td className="py-2.5 pl-5 text-right tabular-nums">
                             {percent(agent.success_rate, 1)}
                           </td>
-                          <td className="py-2.5 text-right tabular-nums">
+                          <td className="py-2.5 pl-5 text-right tabular-nums">
                             {duration(agent.avg_duration_s)}
                           </td>
-                          <td className="py-2.5 text-right tabular-nums">
+                          <td className="py-2.5 pl-5 text-right tabular-nums">
                             {latency(agent.avg_latency_ms)}
                           </td>
-                          <td className="py-2.5 text-right tabular-nums">{money(agent.cost)}</td>
+                          <td className="py-2.5 pl-5 text-right tabular-nums">{money(agent.cost)}</td>
                         </tr>
                       ))}
                     </tbody>

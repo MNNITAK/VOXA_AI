@@ -15,7 +15,7 @@
  * every chart carries either a direct label or a legend.
  */
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 
 export const SERIES = [
   "var(--series-1)",
@@ -45,8 +45,7 @@ function niceCeiling(value: number): number {
 /*  Tooltip                                                            */
 /* ------------------------------------------------------------------ */
 
-/** Positioned by percentage because the SVG scales to its container. */
-function Tooltip({ left, top, children }: { left: string; top: number; children: ReactNode }) {
+function Tooltip({ left, top, children }: { left: number; top: number; children: ReactNode }) {
   return (
     <div
       className="pointer-events-none absolute z-20 -translate-x-1/2 rounded-lg border
@@ -69,6 +68,26 @@ export interface LineSeries {
   slot?: number;
 }
 
+/**
+ * The width of an element, kept up to date. Charts are drawn at the size they
+ * are shown: scaling a fixed drawing down makes its text unreadable on a phone.
+ */
+function useWidth(initial: number) {
+  const [width, setWidth] = useState(initial);
+  const ref = useCallback((element: HTMLDivElement) => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/** Room for one x label, and half the widest tooltip. */
+const LABEL_W = 52;
+const TOOLTIP_HALF = 80;
+
 export function LineChart({
   labels,
   series,
@@ -84,7 +103,7 @@ export function LineChart({
 }) {
   const [hover, setHover] = useState<number | null>(null);
 
-  const width = 640;
+  const [ref, width] = useWidth(640);
   const pad = { top: 12, right: 14, bottom: 24, left: 44 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
@@ -100,8 +119,12 @@ export function LineChart({
     return <div className="py-10 text-center text-xs text-[var(--text-dim)]">No data yet</div>;
   }
 
+  const labelEvery = Math.ceil(count / Math.max(2, Math.min(8, Math.floor(plotW / LABEL_W))));
+  const tooltipX = (i: number) =>
+    Math.min(Math.max(x(i), TOOLTIP_HALF), Math.max(width - TOOLTIP_HALF, TOOLTIP_HALF));
+
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       {/* Legend: always present for 2+ series; a single series is named by the
           card title instead, so no legend box is needed. */}
       {series.length > 1 && (
@@ -127,7 +150,7 @@ export function LineChart({
         {ticks.map((t) => (
           <g key={t}>
             <line x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />
-            <text x={pad.left - 8} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill={AXIS}>
+            <text x={pad.left - 8} y={y(t) + 3.5} textAnchor="end" fontSize={11} fill={AXIS}>
               {format(t)}
             </text>
           </g>
@@ -189,8 +212,8 @@ export function LineChart({
 
         {labels.map((label, i) =>
           // Thin the x labels so they never collide.
-          i % Math.ceil(count / 7) === 0 ? (
-            <text key={i} x={x(i)} y={height - 6} textAnchor="middle" fontSize={10} fill={AXIS}>
+          i % labelEvery === 0 ? (
+            <text key={i} x={x(i)} y={height - 6} textAnchor="middle" fontSize={11} fill={AXIS}>
               {label}
             </text>
           ) : null,
@@ -198,7 +221,7 @@ export function LineChart({
       </svg>
 
       {hover !== null && (
-        <Tooltip left={`${(x(hover) / width) * 100}%`} top={8}>
+        <Tooltip left={tooltipX(hover)} top={8}>
           <div className="mb-1 font-medium">{labels[hover]}</div>
           {series.map((s, i) => (
             <div key={s.label} className="flex items-center gap-2">
@@ -212,7 +235,7 @@ export function LineChart({
           ))}
         </Tooltip>
       )}
-      {yLabel && <p className="mt-1 text-[10px] text-[var(--text-dim)]">{yLabel}</p>}
+      {yLabel && <p className="mt-1 text-xs text-[var(--text-dim)]">{yLabel}</p>}
     </div>
   );
 }
@@ -452,7 +475,7 @@ export function LatencyStages({
               />
             </div>
           </div>
-          {stage.hint && <p className="mt-1 text-[10px] text-[var(--text-dim)]">{stage.hint}</p>}
+          {stage.hint && <p className="mt-1 text-xs text-[var(--text-dim)]">{stage.hint}</p>}
         </div>
       ))}
     </div>
