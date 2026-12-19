@@ -190,6 +190,84 @@ def test_backfills_turn_legacy_rows_into_drafts_dnc_and_ledger(scratch_url) -> N
     ]
 
 
+def _contact(id: str, phone: str, *, ws: str = "default", **over) -> str:
+    row = {
+        "name": None, "tags": "[]", "fields": "{}", "stage": "new", "source": "", "notes": "", "do_not_call": "false",
+        "call_count": "1", "next_action": "", "last_contacted_at": None, "last_call_id": None,
+    } | over
+    columns = ", ".join(row)
+    values = ", ".join("NULL" if v is None else f"'{v}'" for v in row.values())
+    return (
+        f"INSERT INTO contacts (id, workspace_id, phone_number, first_seen_at, created_at, updated_at, {columns}) "
+        f"VALUES ('{id}', '{ws}', '{phone}', now(), now(), now(), {values})"
+    )
+
+
+def test_numbers_in_the_carriers_form_become_e164_and_their_contacts_merge(scratch_url) -> None:
+    """An inbound caller used to be stored as 0XXXXXXXXXX: a second person, with opt-outs of their own."""
+    call = _LEGACY_ROWS[5]
+    migrate.upgrade(scratch_url, "0016")
+    _run(
+        scratch_url,
+        _LEGACY_ROWS[0],
+        # The same person twice, opted out in the carrier's form only.
+        _contact("both", "+919812300001", name="Asha", fields='{"city": "Pune"}', stage="qualified",
+                 last_contacted_at="2026-01-01", last_call_id="old", call_count="2"),
+        _contact("zero", "09812300001", name="Other", fields='{"city": "Delhi", "pet": "cat"}', notes="likes tea",
+                 do_not_call="true", last_contacted_at="2026-02-01", last_call_id="d1"),
+        # Only in carriers' forms, twice.
+        _contact("z1", "09812300002", next_action="call back"), _contact("z2", "919812300002", name="Ravi"),
+        _contact("alone", "09812300003", notes="keep"),
+        _contact("foreign", "+14155551234"), _contact("odd", "anonymous"),
+        _contact("theirs", "09812300001", ws="platform"),
+        call.replace("'+919800000004'", "'09812300001'"),
+        "UPDATE calls SET contact_id = 'zero' WHERE id = 'd1'",
+        *(
+            "INSERT INTO dnc_entries (id, workspace_id, phone, source, created_at, updated_at) VALUES "
+            f"('{i}', '{ws}', '{phone}', 'manual', now(), now())"
+            for i, ws, phone in (
+                ("n1", "default", "09812300001"), ("n2", "default", "+919812300001"),
+                ("n3", "platform", "09812300001"), ("n4", "default", "09812300009"), ("n5", "default", "9812300009"),
+            )
+        ),
+        *(
+            "INSERT INTO platform_dnc (phone, source, created_at, cleared_at, cleared_reason) VALUES "
+            f"('{phone}', 'x', now(), {cleared}, {reason})"
+            for phone, cleared, reason in (
+                ("+919812300004", "now()", "'asked'"), ("09812300004", "NULL", "NULL"),
+                ("09812300005", "now()", "'asked'"), ("09812300006", "NULL", "NULL"), ("9812300006", "now()", "'x'"),
+            )
+        ),
+    )
+    migrate.upgrade(scratch_url, "head")
+
+    contacts, calls, dnc, platform = _run(
+        scratch_url,
+        "SELECT id, phone_number, name, do_not_call, fields::jsonb, stage, notes, call_count, last_call_id, "
+        "next_action FROM contacts ORDER BY id",
+        "SELECT contact_id, phone_number FROM calls",
+        "SELECT workspace_id, phone FROM dnc_entries ORDER BY 1, 2",
+        "SELECT phone, cleared_at IS NULL, cleared_reason FROM platform_dnc ORDER BY 1",
+    )
+    found = {row[0]: tuple(row[1:]) for row in contacts}
+    assert found["both"] == (
+        "+919812300001", "Asha", True, {"city": "Pune", "pet": "cat"}, "qualified", "likes tea", 3, "d1", "",
+    )
+    (second,) = [row for id, row in found.items() if id in ("z1", "z2")]
+    assert (second[0], second[1], second[6], second[8]) == ("+919812300002", "Ravi", 2, "call back")
+    assert found["alone"][0] == "+919812300003" and found["theirs"][0] == "+919812300001"
+    assert found["theirs"][2] is False, "another workspace's contact is another matter"
+    assert found["foreign"][0] == "+14155551234" and found["odd"][0] == "anonymous"
+    assert len(found) == 6
+    assert [tuple(c) for c in calls] == [("both", "+919812300001")]
+    assert [tuple(d) for d in dnc] == [
+        ("default", "+919812300001"), ("default", "+919812300009"), ("platform", "+919812300001"),
+    ]
+    assert [tuple(p) for p in platform] == [
+        ("+919812300004", True, None), ("+919812300005", False, "asked"), ("+919812300006", True, None),
+    ]
+
+
 def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
     migrate.upgrade(scratch_url, "head")
     migrate.downgrade(scratch_url, "0006")
