@@ -20,6 +20,7 @@ from control_plane.knowledge.schemas import (
     FactSheetUpdate,
     FaqSource,
     PassageOut,
+    SampleSource,
     SearchIn,
     SearchOut,
     SourceOut,
@@ -106,6 +107,18 @@ async def add_faq(
         return await service.add_faq(
             session, title=payload.title, items=payload.items, agent_id=agent, now=system_clock.now()
         )
+    except service.Refused as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/sources/sample", response_model=SourceOut, status_code=202)
+async def add_sample(
+    payload: SampleSource, scope: Scope, session: AsyncSession = Depends(get_session)
+) -> Any:
+    """A brochure of a fictional coaching institute, in English and Hindi, to try questions on."""
+    agent = await service.check_agent(session, payload.agent_id)
+    try:
+        return await service.add_sample(session, agent_id=agent, now=system_clock.now())
     except service.Refused as exc:
         raise HTTPException(409, str(exc)) from None
 

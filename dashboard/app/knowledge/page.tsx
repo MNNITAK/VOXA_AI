@@ -83,6 +83,15 @@ export default function KnowledgePage() {
   const agents = useAsync(() => api.agents.list(), []).data ?? [];
   const [adding, setAdding] = useState(false);
 
+  const { busy, run, toast } = useAction();
+
+  const addSample = () =>
+    run(async () => {
+      await knowledge.addSample();
+      toast(t("sources.sampleAdded"), "ok");
+      reload();
+    });
+
   const addButton = (
     <Button variant="primary" onClick={() => setAdding(true)}>
       <Plus className="h-3.5 w-3.5" /> {t("add")}
@@ -105,7 +114,17 @@ export default function KnowledgePage() {
               icon={<BookOpen className="h-8 w-8" />}
               title={t("sources.empty")}
               description={t("sources.emptyHint")}
-              action={addButton}
+              action={
+                <>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {addButton}
+                    <Button loading={busy} onClick={addSample}>
+                      {t("sources.sample")}
+                    </Button>
+                  </div>
+                  <p className="max-w-md text-xs text-[var(--text-dim)]">{t("sources.sampleHint")}</p>
+                </>
+              }
             />
           ) : (
             <ul className="divide-y">

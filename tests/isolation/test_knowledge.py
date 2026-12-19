@@ -64,8 +64,9 @@ async def test_another_users_agent_cannot_be_given_a_source_or_asked_for(a, b):
         await b.post(f"{K}/sources/file", files=files, data={"agent_id": theirs}),
         await b.post(f"{K}/sources/url", json={"url": "https://x.example", "agent_id": theirs}),
         await b.post(f"{K}/sources/faq", json={"items": [{"question": "q", "answer": "a"}], "agent_id": theirs}),
+        await b.post(f"{K}/sources/sample", json={"agent_id": theirs}),
         await b.post(f"{K}/search", json={"query": "q", "agent_id": theirs}),
         await b.get(f"{K}/sources?agent_id={theirs}"),
     ]
-    assert [r.status_code for r in answers] == [404] * 5
+    assert [r.status_code for r in answers] == [404] * 6
     assert (await b.get(f"{K}/sources")).json() == []

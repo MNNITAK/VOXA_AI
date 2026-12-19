@@ -12,6 +12,7 @@ from httpx import ASGITransport
 from sqlalchemy import func, select, update
 
 from control_plane.db.models import Agent, Call, Event, KnowledgeChunk, KnowledgeSource, Task
+from control_plane.db.session import session_scope
 from control_plane.knowledge import chunk, embedder, extract, fetch, search, service, terms
 from control_plane.main import app
 from control_plane.metering import llm
@@ -345,7 +346,8 @@ ANSWERED = [
     ("kaunse documents chahiye, certificate?", "birth certificate"),
 ]
 UNANSWERED = [
-    "Is there a hostel?", "What is the hostel fee?", "hostel ki fees kitni hai", "Do you teach French?",
+    "Is there a hostel?", "What is the hostel fee?", "hostel ki fees kitni hai",
+    "What is the hostel fee for class 10?", "Is there a hostel for class 10?", "फीस हॉस्टल की कितनी है", "Do you teach French?",
     "Who is the principal?", "क्या स्विमिंग पूल है?", "What is the fee for class 12?", "hello", "क्या",
 ]
 
@@ -400,6 +402,8 @@ async def test_meaning_finds_what_words_do_not(owner, monkeypatch):
         assert (await session.execute(count)).scalar_one() == 2
     found = await ask(owner, "where do I buy the dress")
     assert found["grounded"] and "room 4" in found["passages"][0]["text"]
+    # Alike in meaning, but the passage does not name what the fee is for.
+    assert not (await ask(owner, "what is the dress fee"))["grounded"]
     before = len(fake.asked)
     assert await ask(owner, "Where do I buy the dress") == found
     # The vector is asked for while the cache is looked up; a hit does not wait for it.
@@ -490,6 +494,22 @@ def test_a_model_file_that_was_changed_is_not_used(tmp_path, monkeypatch):
     assert (tmp_path / "m.onnx").read_bytes() == good
 
 
+async def test_the_sample_brochure_is_one_click_away_and_bilingual(owner):
+    assert (await owner.get(f"{K}/sources")).json() == []  # nobody gets it unasked
+    added = [await owner.post(f"{K}/sources/sample", json={}) for _ in range(2)]
+    assert {r.status_code for r in added} == {202} and len({r.json()["id"] for r in added}) == 1
+    await read_everything()
+    for question, answer in (
+        ("What is the fee for class 10?", "28,750"), ("दसवीं की फीस कितनी है?", "28,750"),
+        ("class 12 ki fees kitni hai", "39,500"), ("admission ki last date kya hai", "30 "),
+        ("What are the evening batch timings?", "4:30"), ("demo class free hai kya", "demo"),
+        ("registration fee kitni hai", "500"),
+    ):
+        found = await ask(owner, question)
+        assert found["grounded"] and answer in str(found["passages"]).lower(), question
+    assert not (await ask(owner, "What is the hostel fee?"))["grounded"]
+
+
 # -- fact sheets --------------------------------------------------------------
 
 
@@ -514,6 +534,31 @@ async def test_an_approved_fact_sheet_is_in_the_prompt(owner):
     assert (await context()).endswith("- Fee: Rs 45,750")
     await owner.put(sheet, json={"draft": "", "approve": True})
     assert await context() is None
+
+
+async def test_a_scheduled_brief_has_the_fact_sheet_too(owner):
+    from control_plane.briefs import compile as briefs
+    from control_plane.db.models import BriefAttempt, CallBrief
+
+    agent = await new_agent(owner.person)
+    await owner.put(f"{K}/fact-sheets/{agent}", json={"draft": "- Fee: Rs 45,750", "approve": True})
+    call_id, _ = await new_call(owner.person, principal="third_party", agent_id=agent, direction="outbound")
+    spec = {
+        "kind": "followup", "agent_id": agent, "target": {"phone": "+919812345678"},
+        "objective": "Answer the question.", "schedule": {"timezone": "Asia/Kolkata"},
+    }
+    brief = CallBrief(
+        id="b", workspace_id=owner.person.workspace_id, agent_id=agent, kind="followup", spec=spec,
+        target_phone="+919812345678",
+    )
+    with scoped(owner.person):
+        async with session_scope() as session:
+            call = await session.get(Call, call_id)
+            attempt = BriefAttempt(id="a", call_id=call_id, workspace_id=owner.person.workspace_id)
+            for _ in range(2):  # the second time from the stored plan
+                plan = await briefs.plan_for(session, call, attempt, brief, None, None, purpose="service")
+                assert plan.extra_context.startswith("# This call") and plan.extra_context.count("Rs 45,750") == 1
+                assert any(t["name"] == "opt_out" for t in plan.agent_config["tools"])
 
 
 async def test_a_draft_keeps_only_numbers_that_the_sources_have(owner, monkeypatch):
@@ -551,7 +596,6 @@ async def test_the_tools_of_a_call(owner):
     call = await new_call(owner.person, principal="third_party", agent_id=school, direction="outbound")
     with scoped(owner.person):
         from control_plane.connectors import accounts
-        from control_plane.db.session import session_scope
 
         async with session_scope() as session:
             await accounts.ensure_internal(session, user_id=owner.person.user_id)

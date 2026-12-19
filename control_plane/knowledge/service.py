@@ -9,6 +9,7 @@ import logging
 import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -66,6 +67,28 @@ async def add(session: AsyncSession, source: KnowledgeSource, *, now: datetime) 
     await session.flush()
     await _enqueue(session, INGEST_JOB, source, now)
     return source
+
+
+SAMPLE_TITLE = "Sample brochure (fictional coaching institute)"
+_SAMPLE = Path(__file__).with_name("sample_brochure.md")
+
+
+async def add_sample(session: AsyncSession, *, agent_id: str | None, now: datetime) -> KnowledgeSource:
+    """The sample brochure, read like any upload. Asking twice gives the same one."""
+    have = await session.execute(
+        select(KnowledgeSource).where(
+            KnowledgeSource.workspace_id == require_tenant_scope().workspace_id,
+            KnowledgeSource.title == SAMPLE_TITLE, KnowledgeSource.agent_id.is_not_distinct_from(agent_id),
+        ).limit(1)
+    )
+    if found := have.scalar_one_or_none():
+        return found
+    data = _SAMPLE.read_bytes()
+    return await add(
+        session,
+        KnowledgeSource(kind="file", title=SAMPLE_TITLE, agent_id=agent_id, raw=data, size_bytes=len(data)),
+        now=now,
+    )
 
 
 async def add_faq(

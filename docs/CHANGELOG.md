@@ -11,8 +11,10 @@ Newest first.
 - `knowledge.search` and `callback.request` on every call. Without an answer in the
   documents the agent offers a call back, which becomes a task and
   `callback.requested`. Hindi, Hinglish and English questions find either language.
-- The approved fact sheet is in the prompt of calls made from an agent, browser
-  calls and inbound calls (`plans.facts_for`). Drafts keep only lines whose numbers
+- A passage without the noun the question is about ("hostel fee") is unsure, not an answer.
+- One click adds a sample brochure of a fictional coaching institute, in English and Hindi.
+- The approved fact sheet is in the prompt of every call, scheduled briefs included
+  (`plans.facts_for`); on calls that ask for a PIN first it stays out. Drafts keep only lines whose numbers
   are in the sources.
 - api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
   `knowledge.failed`, `callback.requested`.

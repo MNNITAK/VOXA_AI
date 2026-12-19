@@ -65,6 +65,7 @@ export const knowledge = {
     }
     return answer as Source;
   },
+  addSample: () => post<Source>("/knowledge/sources/sample", {}),
   refresh: (id: string) => post<Source>(`/knowledge/sources/${id}/refresh`),
   remove: (id: string) => del(`/knowledge/sources/${id}`),
   ask: (query: string, agent_id: string | null) =>
