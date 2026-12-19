@@ -88,7 +88,7 @@ async def _spent(session: AsyncSession, prefix: str, *where: Any) -> float:
     total = select(func.coalesce(func.sum(UsageLedger.amount), 0)).where(
         UsageLedger.workspace_id == require_tenant_scope().workspace_id,
         UsageLedger.source_kind == UsageSourceKind.LLM, UsageLedger.category == UsageCategory.USD,
-        UsageLedger.source_id.startswith(prefix, autoescape=True), *where,
+        UsageLedger.source_id.like(f"{prefix}%"), *where,
     )
     return float((await session.execute(total)).scalar_one())
 

@@ -15,7 +15,7 @@ from datetime import datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.deferred import Action, action_hash
@@ -142,7 +142,8 @@ async def steps_of(session: AsyncSession, *batch_ids: str) -> list[DeferredTaskR
 
 
 async def recent(session: AsyncSession, *, user_id: str, limit: int) -> list[ListOut]:
-    query = select(DeferredBatch).where(DeferredBatch.user_id == user_id)
+    discarded = and_(DeferredBatch.status == "done", DeferredBatch.start_at.is_(None))
+    query = select(DeferredBatch).where(DeferredBatch.user_id == user_id, not_(discarded))
     batches = list(
         (await session.execute(query.order_by(DeferredBatch.created_at.desc()).limit(limit))).scalars()
     )
