@@ -104,10 +104,6 @@ async def _claim(
         await refuse("expired", "not dialled: it waited in the queue for too long")
         return None
     contact = await get_scoped(session, Contact, call.contact_id) if call.contact_id else None
-    if contact is not None and contact.do_not_call:
-        # Checked at launch as well; it may have been set while the call was queued.
-        await refuse(lifecycle.BLOCKED, "not dialled: the contact is on the do-not-call list")
-        return None
 
     attempt = BriefAttempt(
         id=str(uuid.uuid4()),

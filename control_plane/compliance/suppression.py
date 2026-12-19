@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs import lifecycle
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.gate import GATE_VERSION, ReasonCode
-from control_plane.compliance.signals import notify
+from control_plane.compliance.signals import brief_closed, notify
 from control_plane.db.models import Call, CallBrief, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -72,7 +72,10 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
         await block_platform(
             session, phone, source="opt_out_confirmed", now=now, call_id=call.id, workspace_id=workspace_id
         )
-        await notify(session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id)
+        await notify(
+            session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id,
+            payload={"call_id": call.id, "phone_number": phone},
+        )
         own_brief = call.brief_id
     logger.warning("call %s: opt-out confirmed, nobody calls this number again", call_id)
     # Committed above: whatever happens now, the gate refuses the number.
@@ -115,7 +118,10 @@ async def _stop_workspace(session: AsyncSession, call: Call, now: datetime) -> N
         call_id=call.id, reason="asked on a call not to be called, without confirming it", now=now,
     )
     if added:
-        await notify(session, EventType.OPT_OUT_UNCONFIRMED, subject_type="call", subject_id=call.id)
+        await notify(
+            session, EventType.OPT_OUT_UNCONFIRMED, subject_type="call", subject_id=call.id,
+            payload={"call_id": call.id, "phone_number": call.phone_number},
+        )
 
 
 async def add_dnc(
@@ -232,6 +238,7 @@ async def _cancel(brief_id: str, phone: str, now: datetime) -> bool:
         brief.status, brief.cancelled_at, brief.completed_at = BriefStatus.CANCELLED, now, now
         brief.failure_reason = OPTED_OUT.upper()
         await session.flush()
+        await brief_closed(session, brief, now=now)
         for call in calls:
             # One the dialer has taken sees the cancelled brief and stops by itself.
             if call is not None and call.attempt_id is None:

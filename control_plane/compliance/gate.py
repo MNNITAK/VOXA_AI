@@ -53,6 +53,7 @@ from control_plane.events.types import EventType
 from control_plane.metering import pools
 from control_plane.metering.ledger import LEDGER_TZ
 from control_plane.services.credentials import agent_readiness
+from control_plane.security import ratelimit
 from control_plane.tenancy.platform import platform_read
 from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import require_tenant_scope
@@ -306,7 +307,10 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
                 session, EventType.COMPLIANCE_BLOCKED, subject_type="call", subject_id=req.call_id,
                 payload={"brief_id": req.brief_id, "reasons": reasons},
             )
-        if any(reason.startswith("USER_CAP_") for reason in reasons):
+        # The user is told once a day: a campaign is refused once per number.
+        if any(reason.startswith("USER_CAP_") for reason in reasons) and await ratelimit.hit(
+            session, f"cap_notice:{req.workspace_id}", limit=1, window_s=ratelimit.DAY_S, now=req.now
+        ):
             await notify(
                 session, EventType.USAGE_CAP_REACHED, subject_type="call", subject_id=req.call_id,
                 payload={"reasons": reasons},
