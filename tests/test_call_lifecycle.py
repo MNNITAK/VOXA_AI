@@ -1,6 +1,6 @@
 """One phone rings once, and every call ends with the right record (§5.2, §5.3, §5.7).
 
-The dial runs for real - job, gate, permit, database journal - against
+The dial runs for real - brief, gate, permit, database journal - against
 ``FakeTelephony``, which counts how often a phone rang.
 """
 
@@ -155,6 +155,10 @@ async def age(call_id: str, seconds: float) -> None:
         for name in ("created_at", "started_at", "last_heartbeat_at"):
             if value := getattr(call, name):
                 setattr(call, name, value - delta)
+        if call.brief_id:
+            brief = await session.get(CallBrief, call.brief_id)
+            if brief.next_attempt_at:
+                brief.next_attempt_at -= delta
         if call.attempt_id:
             attempt = await session.get(BriefAttempt, call.attempt_id)
             for name in ("lease_until", "sip_requested_at"):
@@ -280,7 +284,7 @@ async def test_a_dialer_crash_never_rings_twice_and_always_ends_the_call(point, 
                 await dial(call_id)
         assert len(fake.sip_requests) == rang
 
-        # The job's lease runs out and another dialer picks the call up.
+        # Another dialer looks at it.
         await dial(call_id, owner="second")
         assert len(fake.sip_requests) == rang
 
@@ -427,7 +431,7 @@ async def test_a_refused_dial_is_recorded_and_not_retried(monkeypatch):
     assert (await campaign_rows(campaign_id))[1].status == "failed"
 
 
-async def test_the_stored_plan_and_job_hold_no_call_token():
+async def test_the_stored_plan_holds_no_call_token():
     call_id = await launch()
     with fake_telephony() as fake:
         await dial(call_id)
@@ -435,11 +439,6 @@ async def test_the_stored_plan_and_job_hold_no_call_token():
         token = room.plan.call_token
     call, _, _ = await rows(call_id)
     assert token and "call_token" not in call.call_metadata["plan"]
-    async with system_session() as session:
-        payload = (
-            await session.execute(select(Job.payload).where(Job.idempotency_key == f"{WS}:dial:{call_id}"))
-        ).scalar_one()
-    assert payload == {"call_id": call_id}
 
 
 # --------------------------------------------------------------------------- #
@@ -887,8 +886,8 @@ async def test_two_calls_to_a_new_number_share_one_contact():
 
 
 async def test_a_lost_lease_stops_the_old_dialer():
-    clock = FakeClock(now())
     call_id = await launch()
+    clock = FakeClock(now())
     seen = {}
 
     async def capture(permit, plan, journal, *, clock):
@@ -926,18 +925,10 @@ async def test_the_background_loops_dial_queued_calls_and_stop():
     assert (await rows(call_id))[0].status == "busy"
 
 
-async def test_a_dial_job_that_runs_again_does_not_dial_again():
-    from control_plane.jobs import queue
-    from control_plane.scheduler.loop import dial_runner
-
+async def test_a_call_that_was_dialled_is_not_due_again():
     call_id = await launch()
     await park_other_dials(call_id)
     with fake_telephony() as fake:
-        await dial_runner().drain()
-        dialled = len(fake.sip_requests)
-        async with system_session() as session:
-            key = f"{WS}:dial:{call_id}"
-            await session.execute(update(Job).where(Job.idempotency_key == key).values(status="queued"))
-        assert await dial_runner().drain() == 1
-        assert len(fake.sip_requests) == dialled
-    assert queue.LEASE_S < dialer.LEASE_S
+        await dialer.Dialer().drain()
+        await dialer.Dialer().drain()
+        assert len(fake.sip_requests) == 1

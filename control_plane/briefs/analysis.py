@@ -9,6 +9,7 @@ F5 adds success evaluation and ``on_complete`` to it.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from control_plane.briefs import lifecycle
@@ -87,6 +88,7 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
         call.extracted = {**result["extracted"], **follow_up}
         call.analysis_status = AnalysisStatus.DONE
         await lifecycle.update_contact(session, call, count=False)
+        await lifecycle.settle_analysed(session, call_id, now=datetime.now(timezone.utc))
 
 
 async def _set_status(call_id: str, rev: int, status: AnalysisStatus) -> None:
@@ -94,3 +96,4 @@ async def _set_status(call_id: str, rev: int, status: AnalysisStatus) -> None:
         call, _, __ = await lifecycle.lock_call(session, call_id)
         if call is not None and call.analysis_rev == rev:
             call.analysis_status = status
+            await lifecycle.settle_analysed(session, call_id, now=datetime.now(timezone.utc))

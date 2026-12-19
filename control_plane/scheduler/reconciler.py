@@ -13,10 +13,14 @@ sip_requested, silent for    It may have rung: ``unknown``. Counts as an
 10 minutes, no room          attempt and is never dialled again.
 A live call without a        The worker died: failed, ``worker_lost``.
 heartbeat, and no room
-Queued and never claimed     Failed, ``expired``.
+Queued or scheduled, with    Failed, ``expired``. Nothing would dial it.
+no brief that is waiting
+A live brief whose call      Settled: the report it waited for (the SIP
+ended a while ago            code, the analysis) is not coming.
 ===========================  ==============================================
 
-It also covers calls with no attempt: browser and inbound calls, and whatever a
+What happens to the brief - another attempt, or the end - is decided where the
+call ends (``briefs/settle.py``). It also covers calls with no attempt: browser and inbound calls, and whatever a
 control-plane outage before this version left in progress. A later report from
 the worker still replaces anything written here.
 """
@@ -28,20 +32,23 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import aliased
 
 from control_plane.briefs import lifecycle
-from control_plane.db.models import BriefAttempt, Call
+from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
-from control_plane.scheduler.dialer import MAX_QUEUE_S
+from control_plane.scheduler.dialer import GRACE_LAUNCHED_S
 from control_plane.scheduler.journal import abandon
 from control_plane.services.telephony import build_room_name, telephony
 from control_plane.tenancy.scope import system_scope, with_scope
-from core.briefs.contract import AttemptState
+from core.briefs.contract import AttemptState, BriefStatus
 from core.config.enums import CallDirection, CallStatus, FinalSource
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
+
+later = aliased(BriefAttempt)
 
 #: The worker sends a heartbeat every 30 s.
 HEARTBEAT_STALE_S = 90.0
@@ -49,6 +56,8 @@ HEARTBEAT_STALE_S = 90.0
 SILENT_S = 600.0
 #: Past the longest possible call by this much, a room proves nothing.
 OVERDUE_GRACE_S = 600.0
+#: How long a brief waits for the SIP code or the analysis after its call.
+DECISION_S = 600.0
 BATCH = 100
 
 _UNDIALLED = (AttemptState.CLAIMED, AttemptState.DISPATCHING, AttemptState.DISPATCHED)
@@ -73,6 +82,38 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
                 settled += await _settle(call_id, rooms, clock)
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
+    return settled + await _settle_briefs(now)
+
+
+async def _settle_briefs(now: datetime) -> int:
+    with system_scope("scheduler.reconcile"):
+        async with session_scope() as session:
+            found = (
+                await session.execute(
+                    select(Call.id, Call.workspace_id)
+                    .join(BriefAttempt, BriefAttempt.id == Call.attempt_id)
+                    .join(CallBrief, CallBrief.id == BriefAttempt.brief_id)
+                    .where(
+                        CallBrief.status.in_((BriefStatus.DIALING, BriefStatus.IN_PROGRESS)),
+                        Call.final_source != FinalSource.NONE,
+                        Call.finalised_at < now - timedelta(seconds=DECISION_S),
+                        # Only its last call speaks for a brief.
+                        ~select(later.id)
+                        .where(later.brief_id == CallBrief.id, later.attempt_no > BriefAttempt.attempt_no)
+                        .exists(),
+                    )
+                    .order_by(Call.finalised_at)
+                    .limit(BATCH)
+                )
+            ).all()
+    settled = 0
+    for call_id, workspace_id in found:
+        try:
+            with with_scope(workspace_id):
+                async with session_scope() as session:
+                    settled += await lifecycle.settle_overdue(session, call_id, now=now)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not settle the brief of call %s", call_id)
     return settled
 
 
@@ -90,6 +131,7 @@ def _stale(now: datetime):
     return (
         select(Call.id, Call.workspace_id)
         .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
+        .outerjoin(CallBrief, CallBrief.id == Call.brief_id)
         .where(
             Call.final_source == FinalSource.NONE,
             or_(
@@ -109,8 +151,10 @@ def _stale(now: datetime):
                 ),
                 and_(
                     Call.attempt_id.is_(None),
-                    Call.status == CallStatus.QUEUED,
-                    Call.created_at < before(MAX_QUEUE_S + SILENT_S),
+                    Call.status.in_((CallStatus.QUEUED, CallStatus.SCHEDULED)),
+                    func.coalesce(Call.scheduled_at, Call.created_at) < before(GRACE_LAUNCHED_S + SILENT_S),
+                    # The dialer gives up on those that still have one.
+                    or_(CallBrief.id.is_(None), CallBrief.status != BriefStatus.SCHEDULED),
                 ),
             ),
         )
@@ -128,7 +172,7 @@ async def _settle(call_id: str, rooms: Rooms, clock: Clock) -> bool:
         seen = _fingerprint(call, attempt)
         room = call.room_name or build_room_name(call.id)
         undialled = attempt is not None and attempt.state in _UNDIALLED
-        queued = call.status == CallStatus.QUEUED
+        queued = attempt is None and call.status in (CallStatus.QUEUED, CallStatus.SCHEDULED)
         since = call.started_at or call.created_at
         beating = call.last_heartbeat_at is not None and (
             clock.now() - call.last_heartbeat_at <= timedelta(seconds=HEARTBEAT_STALE_S)
