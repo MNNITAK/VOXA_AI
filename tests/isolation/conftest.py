@@ -30,7 +30,10 @@ _ready = False
 async def _database(monkeypatch):
     """The platform's limits are shared, and these tests are not about them."""
     global _ready
-    for name in ("global_hourly_spike_usd", "lifetime_cap_usd", "max_concurrent_calls", "pool_sandbox_usd"):
+    for name in (
+        "global_hourly_spike_usd", "lifetime_cap_usd", "max_concurrent_calls", "global_daily_calls",
+        "pool_self_usd", "pool_sandbox_usd", "pool_approved_usd", "pool_platform_usd",
+    ):
         monkeypatch.setattr(get_settings(), name, 1_000)
     if not _ready:
         await init_db()
