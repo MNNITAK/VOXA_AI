@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs import completion
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
 from control_plane.jobs import enqueue
@@ -426,9 +427,10 @@ async def hang_up(session: AsyncSession, call_id: str) -> Call:
         call.ended_reason = "operator_hangup"
         if call.brief_id:
             brief = await get_scoped(session, CallBrief, call.brief_id, for_update=True)
-            if brief is not None:
+            if brief is not None and not BriefStatus(brief.status).is_terminal:
                 brief.cancelled_at = datetime.now(timezone.utc)
                 brief.status = BriefStatus.CANCELLED
+                await completion.closed(session, brief, now=brief.cancelled_at)
     await session.commit()
     if call.direction == CallDirection.WEB or not never_dialled:
         await telephony.hangup(call.room_name or build_room_name(call.id))

@@ -1,0 +1,335 @@
+"""Signed deliveries to the endpoints a workspace registered (ARCHITECTURE §8).
+
+``webhook_deliveries`` is the queue. Claiming a delivery counts the attempt and
+pushes ``next_attempt_at`` past the longest possible request, in a transaction
+that commits **before** the request. So nothing is sent twice at once, and a
+delivery whose sender died comes up again by itself.
+
+That means **at least once**: if we die after the endpoint answered and before we
+wrote it down, it gets the event again. The repeat is recognisable: the signed
+body and ``X-Voxa-Event-Id`` carry the same id, and ``X-Voxa-Attempt`` is
+above 1. Receivers drop ids they have seen.
+
+Every request goes through :mod:`core.utils.outbound`: HTTPS only, public
+addresses only, connected to the address that was checked, no redirects, bounded
+in time and size.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy import func, select, update
+
+from control_plane.crypto import VaultError, decrypt
+from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
+from control_plane.db.session import session_scope
+from control_plane.events import outbox
+from control_plane.events.types import EventType
+from control_plane.tenancy.queries import get_scoped
+from control_plane.tenancy.scope import require_tenant_scope, system_scope, with_scope
+from core.utils import outbound
+from core.utils.clock import Clock, system_clock
+
+logger = logging.getLogger(__name__)
+
+#: Wait after the 1st, 2nd, ... failed attempt. One more failure and it is dead.
+BACKOFF_S = (60, 300, 1_800, 7_200, 43_200)
+MAX_ATTEMPTS = len(BACKOFF_S) + 1
+#: Failed attempts in a row, over all its deliveries, that switch an endpoint off.
+DISABLE_AFTER = 20
+MAX_PER_WORKSPACE = 10
+
+#: Longer than a request may take, so a live sender never overlaps its successor.
+LEASE_S = outbound.TIMEOUT_S * 3
+POLL_S = 1.0
+SLOTS = 16
+#: Requests at once for one workspace, so that its slow endpoint holds up only itself.
+PER_WORKSPACE = 3
+#: Inside the 10 s Docker waits before killing the process. What is cut off here
+#: is sent again after its lease.
+SHUTDOWN_S = 8.0
+
+PENDING, DELIVERED, DEAD = "pending", "delivered", "dead"
+
+
+@dataclass(frozen=True)
+class Claimed:
+    id: int
+    workspace_id: str
+    #: 1 for the first try. Also the fence: a later claim has a higher one.
+    attempt: int
+
+
+@dataclass(frozen=True)
+class Result:
+    ok: bool
+    status_code: int | None = None
+    #: Safe to show the owner. Never contains what the endpoint answered.
+    error: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+#  The request
+# --------------------------------------------------------------------------- #
+
+
+def build_body(
+    *, event_uid: str, type: str, occurred_at: datetime, subject_type: str | None,
+    subject_id: str | None, data: dict[str, Any],
+) -> bytes:
+    """The same event gives the same bytes on every attempt."""
+    return json.dumps(
+        {
+            "id": event_uid,
+            "type": type,
+            "occurred_at": occurred_at.isoformat(),
+            "subject": {"type": subject_type, "id": subject_id},
+            "data": data,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode()
+
+
+async def send(
+    url: str, secret: str, body: bytes, *, event_uid: str, event_type: str, attempt: int,
+    delivery: str, now: datetime,
+) -> Result:
+    """One signed POST. Never raises for anything the endpoint does."""
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Voxa-Webhooks/1",
+        "X-Voxa-Event": event_type,
+        "X-Voxa-Event-Id": event_uid,
+        "X-Voxa-Delivery": delivery,
+        "X-Voxa-Attempt": str(attempt),
+        **outbound.sign(secret, int(now.timestamp()), body),
+    }
+    try:
+        response = await outbound.post(url, body=body, headers=headers)
+    except outbound.UnsafeURL as exc:
+        return Result(False, error=str(exc))
+    except outbound.ResponseTooLarge:
+        return Result(False, error="The endpoint's answer was too large.")
+    except (TimeoutError, httpx.TimeoutException):
+        return Result(False, error=f"The endpoint did not answer within {outbound.TIMEOUT_S:.0f} seconds.")
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, OSError) as exc:
+        # The type only: the message may repeat the URL, and with it a key in its query.
+        return Result(False, error=f"The connection failed ({type(exc).__name__}).")
+    if 200 <= response.status < 300:
+        return Result(True, response.status)
+    why = " Redirects are not followed." if 300 <= response.status < 400 else ""
+    return Result(False, response.status, f"The endpoint answered {response.status}.{why}")
+
+
+# --------------------------------------------------------------------------- #
+#  The queue
+# --------------------------------------------------------------------------- #
+
+
+async def claim(now: datetime, *, limit: int, busy: dict[str, int] | None = None) -> list[Claimed]:
+    """Take due deliveries of any workspace, counting the attempt before it is made.
+
+    ``busy`` is how many requests are running per workspace.
+    """
+    full = [ws for ws, running in (busy or {}).items() if running >= PER_WORKSPACE]
+    due = (WebhookDelivery.status == PENDING, WebhookDelivery.next_attempt_at <= now)
+    claimed: list[Claimed] = []
+    with system_scope("webhooks.claim"):
+        async with session_scope() as session:
+            turn = (
+                func.row_number()
+                .over(partition_by=WebhookDelivery.workspace_id, order_by=WebhookDelivery.next_attempt_at)
+                .label("turn")
+            )
+            ranked = (
+                select(WebhookDelivery.id, turn)
+                .where(*due, WebhookDelivery.workspace_id.not_in(full))
+                .subquery()
+            )
+            rows = (
+                await session.execute(
+                    select(WebhookDelivery)
+                    .join(ranked, ranked.c.id == WebhookDelivery.id)
+                    .where(ranked.c.turn <= PER_WORKSPACE, *due)
+                    .order_by(WebhookDelivery.next_attempt_at, WebhookDelivery.id)
+                    .limit(limit)
+                    .with_for_update(skip_locked=True, of=WebhookDelivery)
+                )
+            ).scalars()
+            for row in rows:
+                row.attempts += 1
+                row.next_attempt_at = now + timedelta(seconds=LEASE_S)
+                claimed.append(Claimed(row.id, row.workspace_id, row.attempts))
+    return claimed
+
+
+async def deliver(claimed: Claimed, *, clock: Clock = system_clock) -> None:
+    """Make one claimed attempt and write down how it went. Runs in its workspace's scope."""
+    with with_scope(claimed.workspace_id):
+        async with session_scope() as session:
+            found = (
+                await session.execute(
+                    select(WebhookDelivery, WebhookSubscription, Event)
+                    .join(WebhookSubscription, WebhookSubscription.id == WebhookDelivery.subscription_id)
+                    .join(Event, Event.id == WebhookDelivery.event_id)
+                    .where(WebhookDelivery.id == claimed.id, WebhookDelivery.attempts == claimed.attempt)
+                )
+            ).one_or_none()
+        if found is None:
+            return  # the endpoint was deleted, or somebody else has taken over
+        _, subscription, event = found
+        if not subscription.is_active:
+            await _close(claimed, "The endpoint is switched off.")
+            return
+        try:
+            secret = decrypt(subscription.secret_ciphertext)
+        except VaultError:
+            logger.error("webhook %s: its signing secret cannot be read", subscription.id)
+            await _close(claimed, "The signing secret cannot be read. Delete the endpoint and add it again.")
+            return
+        result = await send(
+            subscription.url,
+            secret,
+            build_body(
+                event_uid=event.event_uid, type=event.type, occurred_at=event.occurred_at,
+                subject_type=event.subject_type, subject_id=event.subject_id, data=event.payload,
+            ),
+            event_uid=event.event_uid,
+            event_type=event.type,
+            attempt=claimed.attempt,
+            delivery=str(claimed.id),
+            now=clock.now(),
+        )
+        await _record(claimed, subscription.id, result, clock.now())
+
+
+def _mine(claimed: Claimed):
+    return (
+        WebhookDelivery.id == claimed.id,
+        WebhookDelivery.attempts == claimed.attempt,
+        WebhookDelivery.status == PENDING,
+    )
+
+
+async def _close(claimed: Claimed, reason: str) -> None:
+    """Give up without a request. The attempt was not made, so it does not count."""
+    async with session_scope() as session:
+        await session.execute(
+            update(WebhookDelivery)
+            .where(*_mine(claimed))
+            .values(status=DEAD, next_attempt_at=None, last_error=reason, attempts=claimed.attempt - 1)
+        )
+
+
+async def _record(claimed: Claimed, subscription_id: str, result: Result, now: datetime) -> None:
+    values: dict[str, Any] = {"last_status_code": result.status_code, "last_error": result.error}
+    if result.ok:
+        values |= {"status": DELIVERED, "delivered_at": now, "next_attempt_at": None}
+    elif claimed.attempt >= MAX_ATTEMPTS:
+        values |= {"status": DEAD, "next_attempt_at": None}
+    else:
+        values["next_attempt_at"] = now + timedelta(seconds=BACKOFF_S[claimed.attempt - 1])
+    async with session_scope() as session:
+        written = await session.execute(update(WebhookDelivery).where(*_mine(claimed)).values(**values))
+        if written.rowcount != 1:
+            return
+        subscription = await get_scoped(session, WebhookSubscription, subscription_id, for_update=True)
+        if subscription is None:
+            return
+        if result.ok:
+            subscription.consecutive_failures = 0
+            return
+        subscription.consecutive_failures += 1
+        if subscription.is_active and subscription.consecutive_failures >= DISABLE_AFTER:
+            subscription.is_active = False
+            subscription.disabled_at = now
+            subscription.disabled_reason = (
+                f"Switched off after {DISABLE_AFTER} failed deliveries in a row. Last: {result.error}"
+            )
+            logger.warning("webhook %s switched off after %d failures", subscription_id, DISABLE_AFTER)
+            await outbox.emit(
+                session,
+                EventType.WEBHOOK_DISABLED,
+                subject_type="webhook",
+                subject_id=subscription_id,
+                # The host only: the rest of the URL may hold a key.
+                payload={"host": httpx.URL(subscription.url).host, "failures": DISABLE_AFTER},
+                occurred_at=now,
+            )
+
+
+async def redeliver(session, delivery: WebhookDelivery, *, now: datetime) -> None:
+    """Send a finished delivery once more, with the same event id and a higher attempt."""
+    if delivery.status == PENDING:
+        raise ValueError("this delivery is still being tried")
+    subscription = await get_scoped(session, WebhookSubscription, delivery.subscription_id)
+    if subscription is None or not subscription.is_active:
+        raise ValueError("switch the endpoint on first")
+    delivery.status, delivery.next_attempt_at, delivery.delivered_at = PENDING, now, None
+
+
+# --------------------------------------------------------------------------- #
+#  The loop
+# --------------------------------------------------------------------------- #
+
+
+class WebhookSender:
+    """Sends due deliveries, at most :data:`SLOTS` at a time. Several may run."""
+
+    def __init__(self, *, clock: Clock = system_clock, slots: int = SLOTS) -> None:
+        self.clock = clock
+        self.slots = slots
+        self._running: dict[asyncio.Task[None], str] = {}
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            started = 0
+            try:
+                started = await self._start_due()
+            except Exception:  # noqa: BLE001 - the database may be away for a while
+                logger.exception("could not claim webhook deliveries")
+            if started and len(self._running) < self.slots:
+                continue
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), POLL_S)
+        if self._running:
+            _, late = await asyncio.wait(self._running, timeout=SHUTDOWN_S)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+
+    async def drain(self) -> int:
+        """Send everything due now and wait for it. For tests and scripts."""
+        total = 0
+        while started := await self._start_due():
+            total += started
+            await asyncio.gather(*self._running)
+        return total
+
+    async def _start_due(self) -> int:
+        free = self.slots - len(self._running)
+        if free <= 0:
+            return 0
+        claimed = await claim(self.clock.now(), limit=free, busy=Counter(self._running.values()))
+        for item in claimed:
+            task = asyncio.create_task(self._deliver(item), name=f"webhook-{item.id}")
+            self._running[task] = item.workspace_id
+            task.add_done_callback(lambda done: self._running.pop(done, None))
+        return len(claimed)
+
+    async def _deliver(self, item: Claimed) -> None:
+        try:
+            await deliver(item, clock=self.clock)
+        except Exception:  # noqa: BLE001 - the lease runs out and it is claimed again
+            logger.exception("webhook delivery %s: attempt %d was lost", item.id, item.attempt)
