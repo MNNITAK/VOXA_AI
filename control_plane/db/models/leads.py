@@ -81,6 +81,7 @@ class Lead(Base, TimestampMixin, WorkspaceMixin):
         CheckConstraint("score BETWEEN 0 AND 100", name="ck_lead_score"),
         Index("ix_leads_contact", "contact_id"),
         Index("ix_leads_board", "workspace_id", "stage", "score"),
+        Index("ix_leads_created", "workspace_id", "created_at"),
         Index("ix_leads_recent", "workspace_id", "last_interaction_at"),
         Index(
             "ix_leads_followup_due", "next_followup_at",

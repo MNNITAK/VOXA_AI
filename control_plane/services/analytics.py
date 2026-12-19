@@ -19,6 +19,9 @@ from core.config.enums import CallOutcome, CallStatus
 #: Statuses that represent a call that actually connected and ran.
 _CONNECTED = (CallStatus.COMPLETED, CallStatus.TRANSFERRED)
 
+#: Enough to see which stage is slow. Each call brings all its turns into memory.
+_LATENCY_CALLS = 2_000
+
 #: Outcomes that count as a success for the success-rate headline.
 _SUCCESS_OUTCOMES = (CallOutcome.GOAL_ACHIEVED, CallOutcome.TRANSFERRED_TO_HUMAN)
 
@@ -230,7 +233,7 @@ async def provider_usage(session: AsyncSession, *, days: int = 30) -> dict[str, 
 
 
 async def latency_breakdown(session: AsyncSession, *, days: int = 7) -> dict[str, Any]:
-    """Average latency decomposed by stage, across recent calls.
+    """Average latency decomposed by stage, across the latest calls of the period.
 
     This is what tells an operator *which* provider to change when the agent
     starts feeling slow.
@@ -240,7 +243,7 @@ async def latency_breakdown(session: AsyncSession, *, days: int = 7) -> dict[str
             Call.created_at >= _window(days),
             Call.metrics.isnot(None),
             Call.turns > 0,
-        )
+        ).order_by(Call.created_at.desc()).limit(_LATENCY_CALLS)
     )
 
     stages = {"endpoint_ms": [], "llm_ttft_ms": [], "tts_ttfb_ms": [], "response_ms": []}

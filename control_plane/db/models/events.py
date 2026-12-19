@@ -76,6 +76,7 @@ class Event(Base, OptionalWorkspaceMixin):
         ),
         Index("ix_events_occurred", "occurred_at"),
         Index("ix_events_workspace_occurred", "workspace_id", "occurred_at"),
+        Index("ix_events_workspace_type", "workspace_id", "type", "occurred_at"),
     )
 
 

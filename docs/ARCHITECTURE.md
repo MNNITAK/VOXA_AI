@@ -988,6 +988,9 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Recalls are `promotional` → approved workspace, registered DID and the full gate. In sandbox, use self-demo.
 
 **B5 — Owner dashboard:** board, detail, actions, digest at 20:00 local, analytics (demo leads filterable).
+- `control_plane/business/`: every figure counts phone calls with customers only. Calls with the owner, browser tests, redacted calls and the personal assistant's are left out; self-demos are shown apart.
+- Answer rate = answered by a person / outgoing calls that rang. Conversion = booked or won / new leads of the period that an agent talked to. Cost per lead = cost of the period's calls / the same leads.
+- The digest has no loop: what happens in a day plans that day's (`digest.plan` → `digest.send`), and a digest plans the next while something is coming up. Off = `digest.ready` in `notify_prefs.muted`.
 
 **B6 — Scheduled intent calls**
 - Form or CSV → `intent_batch`. Presets: bargain, console (helpline label), pickup_ready, payment_reminder, survey, custom.
