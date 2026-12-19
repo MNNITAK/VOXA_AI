@@ -76,7 +76,7 @@ class VerifyOut(BaseModel):
 
 
 class PhoneConfirm(_In):
-    code: str = Field(pattern=r"^\d{6}$")
+    code: str = Field(pattern=r"^\d{6}$", repr=False)
 
 
 class PhoneUpdate(_In):
