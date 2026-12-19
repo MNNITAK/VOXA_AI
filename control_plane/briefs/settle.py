@@ -144,6 +144,9 @@ async def fail(
 
 
 async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: datetime) -> None:
+    from control_plane.briefs.occurrences import catch_up  # it builds on this module
+
+    await catch_up(session, brief)
     at = in_hours(brief, at)
     if has_lapsed(brief, at):
         if brief.status == BriefStatus.IN_PROGRESS:
