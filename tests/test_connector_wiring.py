@@ -50,7 +50,9 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     assert send["json_schema"]["properties"]["text"]["maxLength"] == 500
     assert "4711" not in json.dumps(owner)  # no credential reaches the plan
 
-    stranger = await _compiled(person, principal="third_party")
+    assert await _compiled(person, principal="third_party") == []  # nothing until the owner says so
+    chosen = AgentConfig(name="A", third_party_tools=["weather.forecast", "telegram.send_message"])
+    stranger = await _compiled(person, chosen, principal="third_party")
     assert [c["name"] for c in stranger] == ["weather.forecast"]
     assert await _compiled(await new_person()) == []
 

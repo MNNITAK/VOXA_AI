@@ -169,7 +169,7 @@ async def test_weather(provider):  # noqa: F811
     async with http_client() as client:
         await connect(client, person, "weather")
         assert (await test_connection(client, person, "weather"))["ok"] is False  # "Mumbai" is unknown here
-        call = await new_call(person, principal="third_party", direction="outbound")
+        call = await new_call(person, direction="outbound")
         now = await run(client, call, "weather.forecast", {"place": "Pune"})
         later = await run(client, call, "weather.forecast", {"place": "Pune", "days_ahead": 2})
         nowhere = await run(client, call, "weather.forecast", {"place": "Xyzzy"})
@@ -356,7 +356,12 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
     async with http_client() as client:
         connected = await connect(client, person, "razorpay_links")
         assert connected["account"]["settings"] == {"own_keys": False, "mode": "test"}
-        call = await new_call(person, principal="third_party", direction="outbound")
+        plan = {"agent_config": {
+            "third_party_tools": ["payment_link.create"], "caller_actions": {"payment_limit_rupees": 1500},
+        }}
+        call = await new_call(
+            person, principal="third_party", direction="outbound", call_metadata={"plan": plan}
+        )
         args = {"amount_rupees": 1499.5, "description": "Cleaning"}
         readback, sent = await run_confirmed(client, call, "payment_link.create", args)
         assert "1,499.50 rupees" in readback and "the number on this call" in readback
@@ -365,8 +370,8 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
 
         # A caller cannot have the link sent to somebody else.
         for other in ({"customer_phone": "+919800000009"}, {"customer_email": "x@example.com"}):
-            _, refused = await run_confirmed(client, call, "payment_link.create", {**args, **other})
-            assert refused["status"] == "failed" and "own number" in refused["content"]
+            refused = await run(client, call, "payment_link.create", {**args, **other})
+            assert refused["status"] == "failed" and "unknown field" in refused["content"]
 
     (request,) = provider.requests
     body = json.loads(request.content)

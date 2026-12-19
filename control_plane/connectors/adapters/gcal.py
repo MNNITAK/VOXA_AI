@@ -5,6 +5,7 @@ https://developers.google.com/workspace/calendar/api/v3/reference/events
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -12,9 +13,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from control_plane.connectors.adapters.google import GoogleConnector, auth, check
-from control_plane.connectors.base import ConnectorContext, ConnectorTool, RiskTier, ToolResult
+from control_plane.connectors.base import AgentSetup, ConnectorContext, ConnectorTool, Emit, RiskTier, ToolResult
 from control_plane.connectors.http import json_object
-from core.config.enums import Principal
+from core.config.schemas import CallerActionsConfig
 
 EVENTS = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 #: Longest stretch to look at, and how much of it fits an answer.
@@ -23,6 +24,16 @@ MAX_LISTED = 25
 MAX_PAGES = 4
 MAX_LENGTH = timedelta(days=14)
 INDIA = timedelta(hours=5, minutes=30)
+#: Marks an event with the call it was booked in. Only this app can read it.
+BOOKED_IN = "voxa_call"
+#: Appointments: the shortest notice, how far ahead, how far to look for a free time.
+NOTICE = timedelta(minutes=30)
+AHEAD = timedelta(days=60)
+LOOK = timedelta(days=8)
+MAX_OFFERED = 6
+#: Times one slot can be cancelled and booked again.
+MAX_REBOOKED = 6
+BOOKINGS_PER_CALL = 3
 
 _TIME = {
     "type": "string",
@@ -79,6 +90,8 @@ class _Event:
     all_day: bool
     #: Takes up time: not marked as free and not declined.
     busy: bool
+    #: The call it was booked in, if it was.
+    call: str | None
 
 
 def _time(value: dict[str, Any], calendar_zone: ZoneInfo) -> datetime | None:
@@ -89,6 +102,10 @@ def _time(value: dict[str, Any], calendar_zone: ZoneInfo) -> datetime | None:
         return datetime.combine(date.fromisoformat(value["date"]), time(), calendar_zone)
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _booked_in(event: dict[str, Any]) -> str | None:
+    return ((event.get("extendedProperties") or {}).get("private") or {}).get(BOOKED_IN)
 
 
 async def _events(ctx: ConnectorContext, start: datetime, end: datetime) -> list[_Event] | None:
@@ -122,6 +139,7 @@ async def _events(ctx: ConnectorContext, start: datetime, end: datetime) -> list
                     end=ends,
                     all_day="date" in (item.get("start") or {}),
                     busy=item.get("transparency") != "transparent" and not declined,
+                    call=_booked_in(item),
                 )
             )
         if not (page := body.get("nextPageToken")):
@@ -165,13 +183,11 @@ class ListEvents(ConnectorTool):
 
 
 class FreeBusy(ConnectorTool):
-    """For booking with somebody else on the line: says when, never what."""
+    """Says when, never what."""
 
     name = "calendar.free_busy"
     description = "Find out whether the account owner is free between two times."
     tier = RiskTier.READ
-    personal = False
-    third_party_opt_in = True
     returns_content = False
     parameters = ListEvents.parameters
 
@@ -208,8 +224,6 @@ class CreateEvent(ConnectorTool):
     name = "calendar.create_event"
     description = "Add an event to the account owner's Google Calendar."
     tier = RiskTier.WRITE
-    personal = False
-    third_party_opt_in = True
     returns_content = False
     parameters = {
         "type": "object",
@@ -239,20 +253,7 @@ class CreateEvent(ConnectorTool):
         start, end = _at(args["start"]), _at(args["end"])
         title = " ".join(args["title"].split()).casefold()
         same = [title, *(at.astimezone(timezone.utc).isoformat() for at in (start, end))]
-        stranger = ctx.principal is not Principal.USER
-        if stranger:
-            # Two people who ask for "Appointment" at five are not one event.
-            same.append(ctx.call_id or "")
         event_id = _event_id(*same)
-        if stranger:
-            ctx.acting = False  # only looking: a failure here has added nothing
-            events = await _events(ctx, start, end)
-            ctx.acting = True
-            if events is None or any(e.busy and e.id != event_id and e.start < end and e.end > start for e in events):
-                return ToolResult(
-                    ok=False, error="busy", content="The account owner is not free then. Offer another time."
-                )
-
         event = {
             "id": event_id,
             "summary": args["title"],
@@ -280,6 +281,201 @@ def _event_id(*parts: str) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
+class _Appointment(ConnectorTool):
+    """For an agent that books for callers. They are strangers: they learn which
+    of the offered times are free and nothing else of the calendar."""
+
+    personal = False
+    third_party_opt_in = True
+    returns_content = False
+    actions: CallerActionsConfig
+    zone: ZoneInfo
+
+    def for_agent(self, setup: AgentSetup) -> ConnectorTool | None:
+        # Also for the owner trying the agent out, but not in their own assistant.
+        if self.name not in setup.allowed:
+            return None
+        tool = copy.copy(self)
+        tool.actions, tool.zone = setup.actions, ZoneInfo(setup.timezone)
+        return tool
+
+    @property
+    def length(self) -> timedelta:
+        return timedelta(minutes=self.actions.booking_minutes)
+
+    def starts(self, day: date) -> list[datetime]:
+        """When an appointment can begin that day. Fixed times, so two never half overlap."""
+        if day.weekday() not in self.actions.booking_days:
+            return []
+        at = datetime.combine(day, time.fromisoformat(self.actions.booking_opens), self.zone)
+        closes = datetime.combine(day, time.fromisoformat(self.actions.booking_closes), self.zone)
+        found = []
+        while at + self.length <= closes:
+            found.append(at)
+            at += self.length
+        return found
+
+    def spoken(self, start: datetime) -> str:
+        start = start.astimezone(self.zone)
+        return f"{_span(start, start + self.length)}, {_zone(start)}"
+
+
+class FindAppointment(_Appointment):
+    name = "appointment.find_times"
+    description = (
+        "Find free appointment times at the business. Use it before you offer a time, and offer only times it "
+        "gives, two or three at once. It says nothing about why other times are taken; do not guess."
+    )
+    tier = RiskTier.READ
+    parameters = {
+        "type": "object",
+        "properties": {
+            "day": {
+                "type": "string", "pattern": r"\d{4}-\d\d-\d\d",
+                "description": "The day the caller wants, e.g. 2026-06-05. Leave it out for the next free times.",
+            },
+            "not_before": {
+                "type": "string", "pattern": r"([01]\d|2[0-3]):[0-5]\d",
+                "description": "Earliest time of day, e.g. 15:00 for the afternoon.",
+            },
+        },
+    }
+
+    def problem(self, args: dict[str, Any], now: datetime) -> str | None:
+        today = now.astimezone(self.zone).date()
+        try:
+            day = date.fromisoformat(args["day"]) if args.get("day") else today
+        except ValueError:
+            return f"That is not a real date. Today is {_day(today)}."
+        if day < today:
+            return f"That day has passed. Today is {_day(today)}."
+        if day > today + AHEAD:
+            return f"Appointments can be made at most {AHEAD.days} days ahead. Today is {_day(today)}."
+        return None
+
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        now = ctx.clock.now()
+        today = now.astimezone(self.zone).date()
+        first = date.fromisoformat(args["day"]) if args.get("day") else today
+        earliest = time.fromisoformat(args.get("not_before") or "00:00")
+        days = [first + timedelta(days=n) for n in range(LOOK.days)]
+        starts = [
+            s for day in days for s in self.starts(day) if s >= now + NOTICE and s.time() >= earliest
+        ]
+        free: list[datetime] = []
+        if starts:
+            events = await _events(ctx, starts[0], starts[-1] + self.length)
+            if events is None:
+                return TOO_MANY
+            busy = [e for e in events if e.busy]
+            free = [s for s in starts if not any(e.start < s + self.length and e.end > s for e in busy)]
+        intro = f"Today is {_day(today)}."
+        if not free:
+            return ToolResult(
+                ok=True, content=f"{intro} Nothing is free from {_day(first)} to {_day(days[-1])}. Ask for a later day."
+            )
+        day = free[0].date()
+        that_day = [s for s in free if s.date() == day]
+        if args.get("day") and day != first:
+            intro += f" Nothing is free on {_day(first)}. The next free day is {_day(day)}."
+        step = -(-len(that_day) // MAX_OFFERED)
+        lines = "\n".join(f"{self.spoken(s)} (start: {s.isoformat()})" for s in that_day[::step])
+        more = " Other times that day are free too; ask for one with not_before." if step > 1 else ""
+        return ToolResult(ok=True, content=f"{intro} Free:\n{lines}\n{more}".rstrip())
+
+
+class BookAppointment(_Appointment):
+    name = "appointment.book"
+    description = (
+        "Book one appointment at the business for the caller, at a start time that appointment.find_times gave. "
+        "Ask for their name and what it is for first."
+    )
+    tier = RiskTier.WRITE
+    call_quota = BOOKINGS_PER_CALL
+    parameters = {
+        "type": "object",
+        "properties": {
+            "start": _TIME,
+            "caller_name": {"type": "string", "minLength": 1, "maxLength": 80},
+            "purpose": {"type": "string", "minLength": 1, "maxLength": 120, "description": "In a few words."},
+        },
+        "required": ["start", "caller_name", "purpose"],
+    }
+
+    def problem(self, args: dict[str, Any], now: datetime) -> str | None:
+        start = _at(args["start"])
+        if start is None:
+            return "That is not a real date and time."
+        if start < now:
+            return "That time has already passed."
+        if start > now + AHEAD + timedelta(days=1):
+            return f"Appointments can be made at most {AHEAD.days} days ahead."
+        if start not in self.starts(start.astimezone(self.zone).date()):
+            return "That is not one of the appointment times. Use appointment.find_times and offer one it gives."
+        return None
+
+    def readback(self, args: dict[str, Any]) -> str:
+        start = _at(args["start"])
+        when = self.spoken(start) if start else args["start"]
+        return f"I will book an appointment for {args['caller_name']}, {when}, for {args['purpose']}."
+
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        """The id is made from the time, and Google refuses a second event with the
+        same one: of two callers who say yes to a time at once, one gets it."""
+        start = _at(args["start"]).astimezone(self.zone)
+        end = start + self.length
+        name, purpose = (" ".join(args[k].split()) for k in ("caller_name", "purpose"))
+        phone = ctx.counterpart_phone
+        booked = Emit(
+            "appointment.booked",
+            {
+                "start": start.isoformat(), "end": end.isoformat(),
+                "caller_name": name, "purpose": purpose, "phone_number": phone,
+            },
+            key=start.astimezone(timezone.utc).isoformat(),
+        )
+        # Written again in case the first answer was lost; it is kept once.
+        already = ToolResult(ok=True, content="That appointment is already booked for this caller.", event=booked)
+        taken = ToolResult(
+            ok=False, error="busy", content="That time has just been taken. Offer another one from appointment.find_times."
+        )
+
+        ctx.acting = False  # only looking: a failure here has booked nothing
+        events = await _events(ctx, start, end)
+        if events is None:
+            return taken
+        over = [e for e in events if e.busy and e.start < end and e.end > start]
+        if any(e.call == ctx.call_id and e.start == start for e in over):
+            return already
+        if over:
+            return taken
+
+        event = {
+            "summary": f"{purpose} ({name})",
+            "description": f"Booked on a call by your Voxa agent.\nName: {name}\nPhone: {phone or 'not known'}",
+            "start": {"dateTime": start.isoformat()},
+            "end": {"dateTime": end.isoformat()},
+            "extendedProperties": {"private": {BOOKED_IN: ctx.call_id or ""}},
+        }
+        event_id = _event_id("appointment", start.astimezone(timezone.utc).isoformat())
+        for _ in range(MAX_REBOOKED):
+            ctx.acting = True
+            response = await ctx.http.post(EVENTS, json={"id": event_id, **event}, headers=auth(ctx))
+            if response.status_code != 409:
+                check(response)
+                return ToolResult(
+                    ok=True, content=f"Booked: {self.spoken(start)}. The business can see it.", event=booked
+                )
+            ctx.acting = False
+            there = json_object(check(await ctx.http.get(f"{EVENTS}/{event_id}", headers=auth(ctx))))
+            if there.get("status") != "cancelled" and _at((there.get("start") or {}).get("dateTime") or "") == start:
+                return already if _booked_in(there) == ctx.call_id else taken
+            # That one was cancelled or moved. Google never frees an id; the next
+            # in line is again the same for everybody who wants this time.
+            event_id = _event_id(event_id)
+        return taken
+
+
 class GoogleCalendar(GoogleConnector):
     id = "gcal"
     name = "Google Calendar"
@@ -287,7 +483,7 @@ class GoogleCalendar(GoogleConnector):
     scopes = ("https://www.googleapis.com/auth/calendar.events",)
 
     def tools(self, account=None):  # noqa: ANN001, ANN201
-        return [ListEvents(), FreeBusy(), CreateEvent()]
+        return [ListEvents(), FreeBusy(), CreateEvent(), FindAppointment(), BookAppointment()]
 
     async def test(self, ctx: ConnectorContext) -> ToolResult:
         check(await ctx.http.get(EVENTS, params={"maxResults": "1"}, headers=auth(ctx)))
