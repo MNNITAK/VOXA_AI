@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, time
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class _In(BaseModel):
@@ -76,7 +76,15 @@ class VerifyOut(BaseModel):
 
 
 class PhoneConfirm(_In):
-    code: str = Field(pattern=r"^\d{6}$")
+    code: str = Field(pattern=r"^\d{6}$", repr=False)
+
+
+class PhoneUpdate(_In):
+    """Only the fields given are changed."""
+
+    label: str | None = Field(default=None, max_length=64)
+    #: The one that reminders ring. Only a verified phone, and only ``true``.
+    is_primary: Literal[True] | None = None
 
 
 class PinSet(_In):
@@ -95,6 +103,8 @@ class TelegramLinkOut(BaseModel):
 # -- notes and tasks ----------------------------------------------------------
 
 Source = Literal["call", "dashboard", "telegram"]
+#: ``brief``: the follow-up of a call (``on_complete``).
+StoredSource = Literal["call", "dashboard", "telegram", "brief"]
 
 
 class NoteCreate(_In):
@@ -114,7 +124,7 @@ class NoteOut(_Out):
     title: str | None
     body: str
     tags: list[str]
-    source: Source
+    source: StoredSource
     call_id: str | None
     created_at: datetime
     updated_at: datetime
@@ -131,14 +141,14 @@ TaskStatus = Literal["open", "done", "cancelled"]
 class TaskCreate(_In):
     title: str = Field(min_length=1, max_length=500)
     notes: str | None = Field(default=None, max_length=5_000)
-    due_at: datetime | None = None
+    due_at: AwareDatetime | None = None
     priority: int = Field(default=0, ge=0, le=3)
 
 
 class TaskUpdate(_In):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     notes: str | None = Field(default=None, max_length=5_000)
-    due_at: datetime | None = None
+    due_at: AwareDatetime | None = None
     priority: int | None = Field(default=None, ge=0, le=3)
     status: TaskStatus | None = None
 
@@ -151,7 +161,7 @@ class TaskOut(_Out):
     priority: int
     due_at: datetime | None
     remind_brief_id: str | None
-    source: Source
+    source: StoredSource
     call_id: str | None
     completed_at: datetime | None
     created_at: datetime

@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.compliance import costguard
-from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
+from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan, without_plan
@@ -39,7 +39,7 @@ from core.briefs.contract import (
     RetryPolicy,
     derive_purpose,
 )
-from core.config.enums import CallDirection, CallStatus, FinalSource
+from core.config.enums import CallDirection, CallStatus, FinalSource, Principal
 from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 
@@ -248,8 +248,14 @@ async def start_web_call(
     agent_id: str,
     variables: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    signed_in_user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Provision a room and a join token. The agent is not dispatched yet."""
+    """Provision a room and a join token. The agent is not dispatched yet.
+
+    ``signed_in_user_id`` is who the verified session belongs to, never anything
+    from the request. With their own personal assistant they are its user, so it
+    gets its personal tools; every other browser call is with somebody unknown.
+    """
     agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
         raise ValueError(f"agent '{agent.name}' is disabled")
@@ -290,6 +296,8 @@ async def start_web_call(
         },
         status=CallStatus.QUEUED,
     )
+    if signed_in_user_id and await _is_own_assistant(session, agent, signed_in_user_id):
+        call.principal, call.principal_user_id = Principal.USER, signed_in_user_id
     session.add(call)
     # Before LiveKit is asked: admission holds the lock every other call waits for.
     await session.commit()
@@ -312,6 +320,17 @@ async def start_web_call(
         "token": token,
         "livekit_url": get_settings().livekit_url,
     }
+
+
+async def _is_own_assistant(session: AsyncSession, agent: Agent, user_id: str) -> bool:
+    found = await session.execute(
+        select(UserProfile.user_id).where(
+            UserProfile.workspace_id == agent.workspace_id,
+            UserProfile.user_id == user_id,
+            UserProfile.personal_agent_id == agent.id,
+        )
+    )
+    return found.scalar_one_or_none() is not None
 
 
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:

@@ -33,11 +33,14 @@ plan(
         factory=create_phone,
         routes=(
             *(("POST", f"{P}/phones/{{id}}/{what}") for what in ("verify", "confirm", "release", "block-claim")),
-            ("DELETE", f"{P}/phones/{{id}}"),
+            *((m, f"{P}/phones/{{id}}") for m in ("PATCH", "DELETE")),
         ),
         listings=(f"{P}/phones",),
         path_params=("phone_id",),
-        bodies={("POST", f"{P}/phones/{{id}}/confirm"): {"code": "000000"}},
+        bodies={
+            ("POST", f"{P}/phones/{{id}}/confirm"): {"code": "000000"},
+            ("PATCH", f"{P}/phones/{{id}}"): {"label": "taken over"},
+        },
     ),
 )
 plan(
@@ -55,7 +58,7 @@ plan(
     Resource(
         factory=create_task,
         routes=tuple((m, f"{P}/tasks/{{id}}") for m in ("PATCH", "DELETE")),
-        listings=(f"{P}/tasks",),
+        listings=(f"{P}/tasks", f"{P}/tasks?q=canary"),
         path_params=("task_id",),
         bodies={("PATCH", f"{P}/tasks/{{id}}"): {"title": "taken over"}},
     ),
