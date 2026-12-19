@@ -77,6 +77,8 @@
     "verify": "Verify",
     "calling": "We are calling you. Listen for the six digits.",
     "code": "Code you heard",
+    "codeHint": "The code is good for 10 minutes and five tries. A new call replaces it.",
+    "unasked": "Got a code you did not ask for? Ignore it and tell nobody. To stop all calls from Voxa, press 9 during the call.",
     "confirm": "Confirm",
     "confirmed": "Your code was right.",
     "block": "Keep it",
