@@ -94,6 +94,7 @@ def clerk(monkeypatch, key):
         auth_issuer=ISSUER,
         auth_authorized_parties=ORIGIN,
         auto_provision_workspace=True,
+        signup_open=True,
         admin_api_key="admin-" + "k" * 32,
     )
     monkeypatch.setattr(deps, "get_auth_provider", lambda: provider)
@@ -105,6 +106,19 @@ def clerk(monkeypatch, key):
         return {"Authorization": f"Bearer {signed}"}
 
     return token
+
+
+async def test_a_stranger_is_told_why_sign_up_failed(client, clerk, monkeypatch):
+    settings = deps.get_settings().model_copy(update={"signup_open": None})
+    monkeypatch.setattr(deps, "get_settings", lambda: settings)
+    refused = await client.get(f"{API}/me", headers=clerk(f"user_{uuid.uuid4().hex}"))
+    assert (refused.status_code, refused.json()["code"]) == (403, "signup_closed")
+    assert isinstance(refused.json()["detail"], str)
+
+    settings = settings.model_copy(update={"signup_open": True, "max_new_workspaces_per_day": 0})
+    refused = await client.get(f"{API}/me", headers=clerk(f"user_{uuid.uuid4().hex}"))
+    assert (refused.status_code, refused.json()["code"]) == (429, "signup_limit")
+    assert refused.headers["Retry-After"]
 
 
 # --------------------------------------------------------------------------- #

@@ -20,6 +20,7 @@ from control_plane.api.registry import mount_routers
 from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
 from control_plane.services.telephony import telephony
+from control_plane.services.users import SignupRefused
 from control_plane.tenancy.guard import CrossTenantReference
 from control_plane.tenancy.middleware import ScopeMiddleware
 from control_plane.tenancy.queries import NotFound
@@ -122,6 +123,12 @@ async def foreign_reference(_: Request, exc: CrossTenantReference) -> JSONRespon
     have looked the id up with ``require_scoped``, so it is logged as a bug."""
     logger.error("unchecked reference refused: %s", exc)
     return JSONResponse({"detail": "not found"}, status_code=404)
+
+
+@app.exception_handler(SignupRefused)
+async def signup_refused(_: Request, exc: SignupRefused) -> JSONResponse:
+    headers = {"Retry-After": "3600"} if exc.status == 429 else None
+    return JSONResponse({"detail": str(exc), "code": exc.code}, exc.status, headers)
 
 
 @app.exception_handler(IntegrityError)

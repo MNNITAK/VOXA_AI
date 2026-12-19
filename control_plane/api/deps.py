@@ -115,7 +115,7 @@ async def _scope_from_identity(
         session,
         identity,
         user,
-        auto_provision=get_settings().auto_provision_workspace,
+        settings=get_settings(),
         timezone=valid_timezone(timezone),
     )
     if workspace is None:

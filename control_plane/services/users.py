@@ -8,16 +8,43 @@ being swapped and the admin panel can list customers without a network call.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.auth.base import AuthIdentity
 from control_plane.db.models import User, Workspace
 from control_plane.services.bootstrap import ensure_bootstrap
+from core.config.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+#: ``users.name``, ``workspaces.name`` and ``user_profile.display_name``.
+NAME_LENGTH = 160
+EMAIL_LENGTH = 320
+
+
+class SignupRefused(RuntimeError):
+    """This person has no account and may not make one now. Answered by ``main.py``."""
+
+    def __init__(self, code: str, status: int, detail: str) -> None:
+        super().__init__(detail)
+        #: For the dashboard: ``signup_closed`` or ``signup_limit``.
+        self.code = code
+        self.status = status
+
+
+def _clean(value: str, length: int) -> str:
+    """Text from a token as Postgres can store it."""
+    return value.replace("\x00", "").strip()[:length].strip()
+
+
+def _email(identity: AuthIdentity) -> str:
+    """Blank if too long: a shortened address is somebody else's."""
+    email = identity.email.replace("\x00", "").strip()
+    return email if len(email) <= EMAIL_LENGTH else ""
 
 
 async def resolve_user(session: AsyncSession, identity: AuthIdentity) -> User:
@@ -38,8 +65,8 @@ async def resolve_user(session: AsyncSession, identity: AuthIdentity) -> User:
 
     user = User(
         external_id=identity.external_id,
-        email=identity.email,
-        name=identity.name,
+        email=_email(identity),
+        name=_clean(identity.name, NAME_LENGTH),
     )
     try:
         # A savepoint, so losing the race does not expire what the request has
@@ -66,10 +93,11 @@ def _refresh_profile(user: User, identity: AuthIdentity) -> None:
     ``is_platform_admin`` is deliberately not touched here: it is granted locally
     and must not be settable by anything arriving in a token.
     """
-    if identity.email and identity.email != user.email:
-        user.email = identity.email
-    if identity.name and identity.name != user.name:
-        user.name = identity.name
+    email, name = _email(identity), _clean(identity.name, NAME_LENGTH)
+    if email and email != user.email:
+        user.email = email
+    if name and name != user.name:
+        user.name = name
 
 
 #: ``workspaces.clerk_org_id`` of a user's one workspace: this prefix plus the
@@ -86,11 +114,10 @@ def personal_org_id(external_id: str) -> str:
 
 def _workspace_name(identity: AuthIdentity) -> str:
     """A name the customer will recognise on their first screen."""
-    if identity.name.strip():
-        return f"{identity.name.strip()}'s workspace"
-    local = identity.email.partition("@")[0].strip()
-    if local:
-        return f"{local}'s workspace"
+    suffix = "'s workspace"
+    for name in (identity.name, _email(identity).partition("@")[0]):
+        if name := _clean(name, NAME_LENGTH - len(suffix)):
+            return name + suffix
     return "New workspace"
 
 
@@ -99,21 +126,24 @@ async def workspace_for_identity(
     identity: AuthIdentity,
     user: User,
     *,
-    auto_provision: bool,
+    settings: Settings,
     timezone: str | None = None,
 ) -> Workspace | None:
     """The one workspace of this user, created and filled on first sign-in.
 
     Returns ``None`` when provisioning is off and there is none. The caller
     refuses the request then; it must never fall back to another workspace.
+    Raises :class:`SignupRefused` for a new user while sign-up is closed or full.
 
     Platform admins are ordinary users here. What they may do across workspaces
     comes from ``/admin`` routes, not from which workspace they land in.
     """
     org_id = personal_org_id(identity.external_id)
     workspace = await _by_org(session, org_id)
-    if workspace is None and auto_provision:
-        workspace = await _provision(session, identity, user, org_id, timezone)
+    if workspace is None and settings.auto_provision_workspace:
+        workspace = await _admit(session, identity, user, org_id, settings)
+        if workspace is None:
+            workspace = await _provision(session, identity, user, org_id, timezone)
     # A suspended workspace is refused by the caller; do not write to it.
     if workspace is not None and workspace.is_active:
         if await ensure_bootstrap(session, workspace, user, timezone=timezone):
@@ -121,6 +151,40 @@ async def workspace_for_identity(
             # waiting on these rows, and the request itself may take a while.
             await session.commit()
     return workspace
+
+
+#: Advisory lock held from counting the new accounts to committing one more.
+_SIGNUP_LOCK = 0x766F7861_0001
+
+
+async def _admit(
+    session: AsyncSession, identity: AuthIdentity, user: User, org_id: str, settings: Settings
+) -> Workspace | None:
+    """Refuse a new user whom ``SIGNUP_OPEN`` or the daily limit keeps out.
+
+    Returns the user's workspace if a parallel request made it meanwhile.
+    """
+    if user.is_platform_admin or identity.external_id in settings.signup_allowed_user_list:
+        return None
+    if not settings.signup_allowed:
+        # The id is logged so that the operator can copy it into the setting.
+        logger.warning("sign-up refused, closed (SIGNUP_ALLOWED_USERS): %s", identity.external_id)
+        raise SignupRefused(
+            "signup_closed", 403, "Sign-up is closed for now. Ask the team for an invitation."
+        )
+    await session.execute(select(func.pg_advisory_xact_lock(_SIGNUP_LOCK)))
+    if workspace := await _by_org(session, org_id):
+        return workspace
+    recent = select(func.count(Workspace.id)).where(
+        Workspace.clerk_org_id.startswith(PERSONAL_ORG_PREFIX),
+        Workspace.created_at > datetime.now(UTC) - timedelta(days=1),
+    )
+    if (await session.execute(recent)).scalar_one() >= settings.max_new_workspaces_per_day:
+        logger.warning("sign-up refused, MAX_NEW_WORKSPACES_PER_DAY reached: %s", identity.external_id)
+        raise SignupRefused(
+            "signup_limit", 429, "Too many people signed up today. Please try again tomorrow."
+        )
+    return None
 
 
 async def _provision(

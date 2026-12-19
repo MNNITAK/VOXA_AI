@@ -14,12 +14,16 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       `ssh ubuntu@34.93.115.246` then add `CLERK_SECRET_KEY=...` to `~/voxa_ai/.env`.
       The new version does not start in production without Clerk.
 - [ ] **Keep strangers out until you open the beta.** In the Clerk dashboard, switch on
-      the allowlist (Restrictions) and add the Google addresses you invite. `SIGNUP_OPEN`
-      in `.env` does nothing by itself: the Clerk setting is what decides who can sign up.
+      the allowlist (Restrictions) and add the Google addresses you invite.
+      The API keeps new people out as well, until `SIGNUP_OPEN=true` in `.env`. To let one
+      person in, yourself first, put their Clerk user id in `SIGNUP_ALLOWED_USERS`
+      (comma-separated) and restart: `docker compose up -d control-plane`.
 - [ ] **Claim your existing data, right after that deploy.** Everything made so far is in
       a workspace no sign-in leads to, so your dashboard looks empty at first:
-      1. Sign in to the dashboard once with your own Google account. Create nothing yet.
-      2. Copy your user id from Clerk (Users, your account, `user_...`).
+      1. Sign in to the dashboard once with your own Google account. It says sign-up is
+         closed. Copy your user id from Clerk (Users, your account, `user_...`), set
+         `SIGNUP_ALLOWED_USERS=user_...` in `.env` and restart the control plane.
+      2. Reload the dashboard. Create nothing yet.
       3. On the server, in `~/voxa_ai`:
          `docker compose exec control-plane python -m scripts.claim_default_workspace user_...`
       4. Reload the dashboard: your agents, calls and numbers are there, and so is the

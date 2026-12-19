@@ -587,7 +587,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 
 **Spoofed inbound.** Unverified inbound minutes (before PIN) are charged to the platform pool, capped at 2 minutes per call and 5 calls per day per caller number.
 
-**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
+**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`, counted over 24 hours under an advisory lock. New users only: 403 `signup_closed`, 429 `signup_limit`. Platform admins and `SIGNUP_ALLOWED_USERS` are exempt. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
 
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
@@ -1018,7 +1018,7 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 - **worker:** own healthcheck on `:8081`, `cpu_shares: 2048` (highest), no DB access, volume `worker-spool`.
 - **dashboard:** `cpu_shares: 512`.
 - **caddy.**
-- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only through the allowlist in Clerk. `SIGNUP_OPEN` is not enforced by the control plane.
+- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only through the allowlist in Clerk. `SIGNUP_OPEN` (unset: closed outside local development) keeps new users out, and `SIGNUP_ALLOWED_USERS` lets named Clerk user ids in.
 
 ### 16.2 Environment variables
 New or changed variables are in bold.
@@ -1026,7 +1026,7 @@ New or changed variables are in bold.
 | Group | Variables |
 |---|---|
 | Core | ENVIRONMENT, LOG_*, DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
-| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN** |
+| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN, SIGNUP_ALLOWED_USERS** |
 | Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
 | Domain | **DOMAIN, ACME_EMAIL, PUBLIC_BASE_URL** |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |

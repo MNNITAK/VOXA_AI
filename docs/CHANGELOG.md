@@ -30,6 +30,10 @@ Newest first.
   public addresses, no redirects, 1 MB.
 - An unexpected duplicate answers 409 without the database's message.
 
+- `SIGNUP_OPEN` and `MAX_NEW_WORKSPACES_PER_DAY` now work. Outside local
+  development sign-up is closed unless `SIGNUP_OPEN=true`;
+  `SIGNUP_ALLOWED_USERS` lets named people in (docs/HUMAN_TODO.md).
+
 ### Changed (W0-T tenancy)
 - **Breaking:** `/credentials*`, `/providers/health*`, `/providers/test-chain`,
   `/providers/profiles*`, `POST` and `DELETE /numbers` and
@@ -47,6 +51,7 @@ Newest first.
 ### Fixed (W0-T tenancy)
 - An agent's provider options could send the platform's API key to a server of
   the user's choosing (`base_url`, Azure `region`).
+- A name over 160 characters in a token failed every request of that user.
 
 ### Changed (W0-6 CI and deployment)
 - docker: control-plane, worker and migrate share the image
