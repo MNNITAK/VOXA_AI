@@ -12,6 +12,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, User, Workspace
 from control_plane.security.calltoken import mint_call_token
 from control_plane.tenancy import system_scope
@@ -68,6 +69,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     ).scalar_one_or_none()
     config = await runnable_config(session, workspace, config)
     metadata = without_plan(call.call_metadata)
+    config = await with_connector_tools(session, call, config)
 
     plan = CallPlan(
         call_id=call.id,

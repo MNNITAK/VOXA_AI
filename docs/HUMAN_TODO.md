@@ -100,15 +100,59 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 
 ## Needed for connectors (later waves)
 
-- [ ] **Google Cloud OAuth app** (one app for Calendar, Gmail, Contacts, Tasks): OAuth
-      consent screen + client ID/secret. Gmail/Calendar scopes need Google verification
-      for public use; until then up to 100 test users can be added manually.
-- [ ] **Telegram bot:** create via @BotFather, put the token on the server as
-      `TELEGRAM_BOT_TOKEN`.
-- [ ] **Razorpay or Cashfree** account for UPI payment links (test mode is fine).
-- [ ] **Flight status API key** (AviationStack free tier) and a **rail status** provider
-      key (RapidAPI).
-- [ ] **Spotify developer app** (client ID/secret, redirect URL on the domain).
+Replace `<domain>` with the dashboard's domain and `<api>` with the API's public
+address. Values go in `~/voxa_ai/.env` on the server. Until a value is set, that
+connector shows as "not set up" and nothing else is affected.
+
+- [ ] **Public address.** Set `PUBLIC_BASE_URL=https://<domain>`. Google and Spotify
+      send people back to `https://<domain>/connectors/callback`, so this must be the
+      dashboard's address.
+- [ ] **Google (Sheets now; Calendar, Gmail, Contacts, Tasks later).**
+      1. console.cloud.google.com → new project → enable **Google Sheets API**.
+      2. Google Auth Platform → Branding: app name, support email, privacy policy link.
+         Audience: **External**. Data access: add only
+         `https://www.googleapis.com/auth/drive.file`.
+      3. Clients → Create → **Web application**. Authorised redirect URI, exactly:
+         `https://<domain>/connectors/callback`
+         (for local work also `http://127.0.0.1:3000/connectors/callback`).
+      4. Audience → **Publish app** ("In production"). In "Testing", connections stop
+         working after 7 days.
+      5. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
+- [ ] **Telegram bot.**
+      1. In Telegram, message @BotFather: `/newbot`. Set `TELEGRAM_BOT_TOKEN` and
+         `TELEGRAM_BOT_USERNAME` (without `@`).
+      2. Set `TELEGRAM_WEBHOOK_SECRET` to a new value from
+         `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+      3. After deploying, on the server, with those values loaded in the shell:
+         `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" -d "url=https://<api>/api/v1/hooks/telegram" -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" -d 'allowed_updates=["message"]'`
+- [ ] **Razorpay (test mode).**
+      1. dashboard.razorpay.com → switch to **Test mode** → Account & Settings → API
+         keys → generate. Set `PLATFORM_RAZORPAY_KEY_ID` (must start with `rzp_test_`;
+         live keys are ignored on purpose) and `PLATFORM_RAZORPAY_KEY_SECRET`.
+      2. Set `PLATFORM_RAZORPAY_WEBHOOK_SECRET` to a new random value.
+      3. Webhooks → Add: `https://<api>/api/v1/hooks/razorpay/platform`, that secret,
+         event **payment_link.paid** only.
+      4. Razorpay allows **30 test links per business in total**, not per day. Voxa
+         counts them for all users together and stops there with a clear message.
+         Users who connect their own keys are not affected.
+- [ ] **Flight status.** rapidapi.com → subscribe to **AeroDataBox** → set
+      `PLATFORM_RAPIDAPI_KEY`. Each user gets 20 lookups a day, so check the plan's quota.
+      A **rail status** API comes later and can share this key.
+- [ ] **Decide on Spotify.** Off by default (`CONNECTOR_SPOTIFY=false`): Spotify's
+      developer terms restrict commercial streaming integrations, and Voxa is meant to
+      charge. Read developer.spotify.com/terms, ask Spotify if in doubt, and only then
+      set `CONNECTOR_SPOTIFY=true`.
+      Setup: developer.spotify.com/dashboard → Create app → Web API. Redirect URI:
+      `https://<domain>/connectors/callback` (locally
+      `http://127.0.0.1:3000/connectors/callback`; `localhost` is refused). Set
+      `SPOTIFY_CLIENT_ID`; no secret is needed. A new app is in development mode: only
+      people you add under User management can connect, until Spotify grants extended
+      quota. Listeners need Premium.
+- [ ] **Decide on weather.** On by default for the free beta. It uses Open-Meteo's
+      free service, which is for non-commercial use. Before charging customers, set
+      `CONNECTOR_WEATHER=false`, or buy a plan there and have the code use its address.
+- [ ] **Try each connector once with a real account.** They have only been tested
+      against fakes built from the official documentation.
 - [ ] **Notion integration** and **Slack app** (if those connectors are wanted).
 - [ ] **Swiggy** agentic-ordering sandbox access.
 

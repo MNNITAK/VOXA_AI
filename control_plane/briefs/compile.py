@@ -4,7 +4,7 @@
 :func:`plan_for` loads the rows and calls it, or returns the plan that
 ``services.calls.launch`` compiled when the call was made.
 
-Not here yet: connector tools (F4), transfer targets (F3).
+Not here yet: transfer targets (F3).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -243,7 +244,10 @@ async def plan_for(
     except ValueError as exc:  # pydantic's ValidationError is one
         raise CannotCompile("INVALID_BRIEF", f"the brief cannot be read: {exc}") from exc
     # Checked when it dials: the owner may have stopped being an admin since.
-    plan.agent_config = (await runnable_config(session, workspace, config)).model_dump(mode="json")
+    config = await runnable_config(session, workspace, config)
+    if not stored:  # launch() has added them
+        config = await with_connector_tools(session, call, config)
+    plan.agent_config = config.model_dump(mode="json")
     call.call_metadata = {**without_plan(call.call_metadata), "plan": plan.model_dump(mode="json")}
     return plan
 

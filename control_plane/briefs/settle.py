@@ -50,15 +50,21 @@ ABANDONED_RETRY_S = 15.0
 
 
 async def announce(
-    session: AsyncSession, type: EventType, brief: CallBrief, **payload: Any
+    session: AsyncSession, type: EventType, brief: CallBrief, *, now: datetime, **payload: Any
 ) -> None:
-    """Emit a brief event in this transaction. F5's outbox notifies the owner."""
+    """Tell the owner, in this transaction. Everything the scheduler, the cancel and
+    the retry rules have to say about a brief goes through here, once.
+
+    TEMPORARY(F5): with feat/f5-briefs-events the body becomes
+    ``completion.closed(session, brief, now=now)`` for a brief that has failed or
+    was cancelled, and ``completion.emit_for(...)`` for the other events.
+    """
     facts = {"brief_id": brief.id, "kind": brief.kind, "status": str(brief.status), **payload}
     try:
         await emit(session, type, subject_type="brief", subject_id=brief.id, payload=facts)
     except NotImplementedError:
         # TEMPORARY(F5): the outbox does not exist yet.
-        logger.info("event %s: %s", type, facts)
+        logger.info("event %s at %s: %s", type, now.isoformat(), facts)
 
 
 def _move(brief: CallBrief, event: BriefEvent, target: BriefStatus | None = None) -> None:
@@ -151,6 +157,7 @@ async def fail(
         session,
         EventType.BRIEF_FAILED,
         brief,
+        now=now,
         reason=brief.failure_reason,
         run_at=brief.run_at.isoformat() if brief.run_at else None,
     )
@@ -167,7 +174,7 @@ async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: 
     _move(brief, BriefEvent.RETRY)
     brief.next_attempt_at, brief.deferred_since = at, None
     logger.info("brief %s: next attempt at %s", brief.id, at.isoformat())
-    await announce(session, EventType.BRIEF_SCHEDULED, brief, next_attempt_at=at.isoformat())
+    await announce(session, EventType.BRIEF_SCHEDULED, brief, now=now, next_attempt_at=at.isoformat())
 
 
 def _done(brief: CallBrief, at: datetime | None) -> None:
@@ -226,7 +233,7 @@ async def settle(
         brief.cancelled_at = brief.cancelled_at or call.ended_at
         brief.completed_at = call.ended_at
         brief.next_attempt_at = None
-        await announce(session, EventType.BRIEF_CANCELLED, brief, reason=call.ended_reason)
+        await announce(session, EventType.BRIEF_CANCELLED, brief, now=now, reason=call.ended_reason)
     elif answered and not (call.answered_at is None and not _heard(call)):
         await _after_answer(session, call, brief, now)
     else:

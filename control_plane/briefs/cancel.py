@@ -47,7 +47,7 @@ async def cancel_brief(
     brief.status = next_brief_status(brief.status, BriefEvent.CANCEL)
     brief.cancelled_at = brief.completed_at = now
     brief.next_attempt_at = None
-    await settle.announce(session, EventType.BRIEF_CANCELLED, brief, reason=reason)
+    await settle.announce(session, EventType.BRIEF_CANCELLED, brief, now=now, reason=reason)
 
     rooms: list[str] = []
     for call, attempt, _ in locked:

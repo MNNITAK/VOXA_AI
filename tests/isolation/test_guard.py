@@ -752,14 +752,18 @@ def test_child_tables_carry_their_workspace():
 #: Modules that may leave the tenant filter behind, and why.
 SYSTEM_SCOPE_USERS = {
     "control_plane/api/deps.py": "sign-in, /admin and the worker's credentials",
+    "control_plane/api/hooks.py": "finding the account a signed provider message is about",
     "control_plane/api/internal.py": "finding the call a monitor message is about",
     "control_plane/api/monitor.py": "whether a stream's account is still active",
+    "control_plane/connectors/executor.py": "finding the call a tool request is about",
     "control_plane/jobs/queue.py": "claiming and updating jobs of every workspace",
     "control_plane/jobs/runner.py": "jobs that belong to no workspace",
     "control_plane/scheduler/claim.py": "finding due briefs, and counting live calls",
     "control_plane/scheduler/reconciler.py": "finding calls nobody reports on any more",
     "control_plane/scheduler/recurrence.py": "finding series with an occurrence near",
     "control_plane/metering/llm.py": "reads the type to decide who pays; enters no scope",
+    "control_plane/security/pin.py": "wrong PINs of one user, whichever call they were on",
+    "control_plane/security/ratelimit.py": "counters belong to no workspace",
     "control_plane/services/plans.py": "whether the workspace's owner is an admin",
     "scripts/check_call.py": "operator tool",
     "scripts/claim_default_workspace.py": "operator tool",

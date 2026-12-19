@@ -173,7 +173,7 @@ async def _close(session: AsyncSession, series: CallBrief, now: datetime) -> boo
     if not live:
         series.status = next_brief_status(series.status, BriefEvent.SERIES_COMPLETE)
         series.completed_at = now
-        await settle.announce(session, EventType.BRIEF_COMPLETED, series)
+        await settle.announce(session, EventType.BRIEF_COMPLETED, series, now=now)
     return False
 
 

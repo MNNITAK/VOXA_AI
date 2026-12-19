@@ -34,6 +34,7 @@ from control_plane.briefs import lifecycle, settle
 from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for
 from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
+from control_plane.db.listen import listen
 from control_plane.db.locks import lock_for_dial
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber
 from control_plane.db.session import session_scope
@@ -62,7 +63,7 @@ from core.briefs.contract import (
 )
 from core.briefs.plan import CallPlan
 from core.briefs.schedule import into_window
-from core.config.enums import CallDirection, CallStatus, FinalSource, Principal
+from core.config.enums import CallDirection, CallStatus, FinalSource
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 
@@ -71,6 +72,8 @@ logger = logging.getLogger(__name__)
 #: How long a dialer may hold an attempt before SIP is requested (§5.2).
 LEASE_S = 90.0
 POLL_S = 1.0
+#: ``NOTIFY`` channel of the briefs API for "this one is due now".
+BRIEF_DUE = "brief_due"
 #: How late a brief may still be dialled, e.g. after an outage (§5.3).
 GRACE_PERSONAL_S = 15 * 60.0
 GRACE_S = 6 * 3600.0
@@ -198,6 +201,7 @@ async def _claim(
         brief.status = next_brief_status(brief.status, BriefEvent.CANCEL)
         brief.cancelled_at = brief.completed_at = now
         brief.next_attempt_at, brief.failure_reason = None, stopped
+        await settle.announce(session, EventType.BRIEF_CANCELLED, brief, now=now, reason=stopped)
         return skipped
     if brief.created_by == LAUNCHED and (call is None or not lifecycle.is_wanted(call, brief)):
         return await _fail(session, brief, None, "CALL_GONE", "its call was deleted", now=now)
@@ -268,6 +272,8 @@ async def _claim(
     purpose: Purpose = decision.effective_purpose or brief.requested_purpose or "service"
     if personal and purpose != "personal_self" and not lines.free(personal=False):
         raise _NotPersonal(purpose)
+    if purpose == "personal_self":  # the tools on offer depend on who is called
+        call.principal_user_id = brief.user_id
     plan = await plan_for(session, call, attempt, brief, contact, caller_id, purpose=purpose)
     token, call.call_token_hash = mint_call_token()
     plan.call_token = token
@@ -275,15 +281,13 @@ async def _claim(
     call.started_at = now
     call.room_name = build_room_name(call.id)
     call.principal = plan.principal
-    if plan.principal == Principal.USER:
-        call.principal_user_id = brief.user_id
     attempt.permit_nonce = decision.permit.nonce
     attempt.effective_purpose = purpose
     brief.status = next_brief_status(brief.status, BriefEvent.CLAIM_ALLOW)
     brief.attempts_made += 1
     brief.next_attempt_at = brief.deferred_since = None
     await settle.announce(
-        session, EventType.BRIEF_DIALING, brief, call_id=call.id, attempt=attempt.attempt_no
+        session, EventType.BRIEF_DIALING, brief, now=now, call_id=call.id, attempt=attempt.attempt_no
     )
     return Claim("dialing", brief.id, call.id, permit=decision.permit, plan=plan)
 
@@ -565,12 +569,16 @@ class Dialer:
     def __init__(self, *, owner: str = OWNER, clock: Clock = system_clock) -> None:
         self.owner = owner
         self.clock = clock
+        #: Set to look at once; :func:`listen` does when a brief becomes due.
+        self.wake = asyncio.Event()
         self._dials: set[asyncio.Task[None]] = set()
 
     async def run(
         self, stop: asyncio.Event, *, alive=lambda: None, shutdown_s: float = SHUTDOWN_S
     ) -> None:
+        listening = asyncio.create_task(listen(BRIEF_DUE, self.wake), name="brief-due")
         while not stop.is_set():
+            self.wake.clear()
             progress = False
             try:
                 progress = await self.dial_due(stop)
@@ -579,7 +587,9 @@ class Dialer:
                 logger.exception("could not look for due briefs")
             if not progress:
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(stop.wait(), POLL_S)
+                    await asyncio.wait_for(self.wake.wait(), POLL_S)
+        listening.cancel()
+        await asyncio.gather(listening, return_exceptions=True)
         await finish_dials(self._dials, timeout=shutdown_s)
 
     async def drain(self) -> None:

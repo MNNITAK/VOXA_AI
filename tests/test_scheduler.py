@@ -1011,6 +1011,23 @@ async def test_the_dead_man_switch_goes_quiet_when_a_loop_is_stuck(monkeypatch, 
     assert pulse.stuck() == ["series"] and len(pings) == 1
 
 
+async def test_a_notification_wakes_the_dialer(monkeypatch):
+    monkeypatch.setattr(dialer, "POLL_S", 30.0)
+    stop, dialling = asyncio.Event(), Dialer()
+    with fake_telephony() as fake:
+        running = asyncio.create_task(dialling.run(stop))
+        await asyncio.sleep(1)
+        await make_brief(await make_workspace(), at=datetime.now(timezone.utc))
+        async with asyncio.timeout(5):
+            while not fake.sip_requests:
+                async with system_session() as session:  # as POST /briefs does
+                    await session.execute(select(func.pg_notify("brief_due", "x")))
+                await asyncio.sleep(0.2)
+        stop.set()
+        dialling.wake.set()
+        await running
+
+
 async def test_the_process_dials_and_stops_on_sigterm(monkeypatch, tmp_path):
     from control_plane.scheduler import __main__ as process
 
