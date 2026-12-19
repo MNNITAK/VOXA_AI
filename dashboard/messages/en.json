@@ -65,6 +65,7 @@
   },
   "warnings": {
     "title": "Working, but at risk",
+    "unknown": "Something needs attention, but this page does not know the details. Reload the page.",
     "stt_no_key": "Speech recognition has no working key. Calls cannot run. Check the Credentials page.",
     "stt_backup_needs_key": "Speech recognition has no backup: only {provider} is available. If it fails during a call, the agent apologises and hangs up. Add a working Deepgram key on the Credentials page to switch the backup on.",
     "stt_backup_not_for_language": "Speech recognition has no backup: only {provider} is available, because Deepgram does not cover {language}. If it fails during a call, the agent apologises and hangs up.",

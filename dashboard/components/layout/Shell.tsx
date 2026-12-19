@@ -20,6 +20,7 @@ import { activeItem, isAdminPath, visibleSections, type NavItem, type NavSection
 import { SessionProvider, useSession } from "@/lib/session";
 import { useStored } from "@/lib/storage";
 import { useDialog } from "@/lib/useDialog";
+import { warningTexts } from "@/lib/warnings";
 
 /**
  * Routes drawn without the shell. They must not call the API either: some are
@@ -360,6 +361,7 @@ function HealthSummary() {
   const warn = useTranslations("warnings");
   const { data: health } = useAsync(() => api.meta.health(), []);
   if (!health) return null;
+  const warnings = warningTexts(warn, health.warnings);
 
   return (
     <Link
@@ -367,16 +369,16 @@ function HealthSummary() {
       className="block rounded-lg bg-[var(--surface-2)] p-2.5 transition-colors hover:bg-[var(--surface-3)]"
     >
       <span className="flex items-center gap-2 text-xs font-medium">
-        <Dot tone={health.status === "ok" && health.warnings.length === 0 ? "ok" : "warn"} />
+        <Dot tone={health.status === "ok" && warnings.length === 0 ? "ok" : "warn"} />
         {health.status !== "ok"
           ? t("systemIncomplete")
-          : health.warnings.length > 0
-            ? t("systemWarnings", { count: health.warnings.length })
+          : warnings.length > 0
+            ? t("systemWarnings", { count: warnings.length })
             : t("systemReady")}
       </span>
-      {health.warnings.map((warning) => (
-        <span key={warning.code} className="mt-1 block pl-4 text-[11px] text-[var(--warn)]">
-          {warn(warning.code, { ...warning })}
+      {warnings.map((warning) => (
+        <span key={warning} className="mt-1 block pl-4 text-[11px] text-[var(--warn)]">
+          {warning}
         </span>
       ))}
       {health.problems.length > 0 && (
