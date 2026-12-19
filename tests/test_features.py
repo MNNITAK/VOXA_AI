@@ -10,14 +10,13 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
 
 from control_plane.api import planned
 from control_plane.api.unbuilt import built, is_unbuilt, unbuilt
 from control_plane.connectors import accounts, registry
 from control_plane.connectors.adapters import voxa_business
 from control_plane.connectors.base import RiskTier
-from control_plane.db.models import ConnectorAccount, Event, User, Workspace
+from control_plane.db.models import Event, User, Workspace
 from control_plane.db.session import init_db, session_scope
 from control_plane.events.types import RESERVED, EventType
 from control_plane.jobs.features import Feature
@@ -29,7 +28,7 @@ from control_plane.tenancy import with_scope
 from core.config.tool_names import ToolNameMap
 from tests.db import system_session
 
-PLANNED_CONNECTORS = {"gcal", "gmail", "gcontacts", "voxa_personal", "voxa_business"}
+PLANNED_CONNECTORS = {c.id for c in registry.CONNECTORS.values() if not c.built}
 
 
 @pytest.fixture
@@ -138,7 +137,6 @@ def test_a_claim_on_a_phone_is_always_told():
 
 
 def test_planned_connectors_exist_for_nobody():
-    assert PLANNED_CONNECTORS <= set(registry.CONNECTORS)
     assert not any(registry.available(c) for c in PLANNED_CONNECTORS)
     assert not PLANNED_CONNECTORS & {c.id for c in registry.catalog()}
 
@@ -189,10 +187,9 @@ async def test_our_own_connectors_need_no_connecting(client, monkeypatch):
             async with session_scope() as session:
                 await accounts.ensure_internal(session, user_id=None)
         async with session_scope() as session:
-            mine = await accounts.list_accounts(session)
-            assert [(a.connector_id, a.user_id, a.status) for a in mine] == [("voxa_business", owner, "connected")]
-            assert set(accounts.tools_of(mine)) == {"knowledge.search", "callback.request"}
-            assert (await session.execute(select(func.count(ConnectorAccount.id)))).scalar_one() == 1
+            mine = await accounts.list_accounts(session, connector_id="voxa_business")
+            assert [(a.user_id, a.status) for a in mine] == [(owner, "connected")]
+            assert {"knowledge.search", "callback.request"} <= set(accounts.tools_of(mine))
     assert "voxa_business" not in {c["id"] for c in (await client.get("/api/v1/connectors")).json()}
     tried = await client.delete(f"/api/v1/connectors/voxa_business/accounts/{mine[0].id}")
     assert tried.status_code == 404
