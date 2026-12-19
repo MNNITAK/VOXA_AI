@@ -36,10 +36,10 @@ elif [ -n "$FAKE_SIGNAL" ] && grep -qE -- "${FAKE_SIGNAL#* }" <<< "$*"; then
   # The real daemon finishes a stop that its client no longer waits for. Until
   # then the container counts as running, and `up` leaves it alone.
   case "$*" in *" stop worker")
-    (trap '' INT HUP TERM; sleep 3; rm -f "$FAKE/up/worker") </dev/null >/dev/null 2>&1 & ;;
+    (trap '' INT HUP TERM; sleep "${FAKE_STOP:-3}"; rm -f "$FAKE/up/worker") </dev/null >/dev/null 2>&1 & ;;
   esac
   kill -s "${FAKE_SIGNAL%% *}" -- "-$(cat "$FAKE/group")"
-  case "$*" in *" stop worker") sleep 4 ;; *) sleep 1 ;; esac
+  case "$*" in *" stop worker") sleep "$((${FAKE_STOP:-3} + 1))" ;; *) sleep 1 ;; esac
 fi
 fails() { [ -n "$FAKE_FAIL" ] && grep -qE -- "$FAKE_FAIL" <<< "$1"; }
 if fails "$*"; then echo "$FAKE_ERROR" >&2; exit 1; fi
@@ -626,6 +626,35 @@ def test_an_interrupt_never_stops_the_worker_twice(server, command) -> None:
     # The advice comes when it is safe to follow: the stop is over.
     if command == "rollback.sh":
         assert not (server.fake / "up" / "worker").exists()
+
+
+@pytest.mark.parametrize("command", ["deploy.sh", "rollback.sh"])
+def test_a_stop_that_never_ends_is_not_waited_for_forever(server, command) -> None:
+    for _ in range(2):
+        _ok(server.deploy())
+        server.commit()
+    server.forget_calls()
+    answer = command.removesuffix(".sh") + "\n"
+    stuck = {"FAKE_STOP": "30", "VOXA_STOP_LIMIT": "2"}
+    result = server.run(command, answers=answer, FAKE_SIGNAL="INT stop worker", **stuck)
+    assert result.returncode == 130
+    assert "Ctrl-C is ignored" in result.stderr and "Docker did not finish the stop" in result.stderr
+    advice = "deploy/deploy.sh start" if command == "deploy.sh" else "deploy/rollback.sh"
+    assert advice in result.stderr.splitlines()[-1]
+    assert "started again" not in result.stderr
+    assert not [call for call in server.calls() if "--wait-timeout" in call]
+    # And the lock is free for the command it names.
+    assert "is running" not in server.run("backup.sh").stderr
+
+
+def test_a_stop_is_waited_for_even_if_its_process_was_not_noted_yet() -> None:
+    """The signal may arrive between starting the stop and recording its PID."""
+    shield = re.search(r"^shield\(\) \{.*?^\}", (ROOT / "deploy" / "lib.sh").read_text(), re.M | re.S)[0]
+    script = f'set -euo pipefail\ntell() {{ echo waiting; }}\n{shield}\nSTOPPING=starting\n%sshield\necho "$SECONDS"'
+    for job, waited in (("sleep 2 &\n", True), ("", False)):
+        result = subprocess.run(["bash", "-c", script % job], capture_output=True, text=True, check=True)
+        assert ("waiting" in result.stdout) is waited
+        assert (int(result.stdout.split()[-1]) >= 1) is waited
 
 
 def test_a_rollback_interrupted_in_its_restore_knows_whether_calls_are_down(server) -> None:

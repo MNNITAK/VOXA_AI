@@ -40,10 +40,21 @@ DB_NAME=voiceos
 shield() {
   trap '' HUP INT TERM PIPE
   set +e
-  if [ -n "${STOPPING:-}" ] && kill -0 "$STOPPING" 2>/dev/null; then
-    tell "Interrupted while a service was stopping. Waiting for that to end: the worker lets running calls end first, up to 16 minutes."
-    wait "$STOPPING"
-  fi
+  # The signal came before `unbroken` could note the process: ask the shell. If
+  # it came before the start, this is an older one, which has ended.
+  [ "${STOPPING:-}" != starting ] || { set +u; STOPPING="$!"; set -u; }
+  [ -n "${STOPPING:-}" ] && kill -0 "$STOPPING" 2>/dev/null || return 0
+  tell "Interrupted while a service was stopping. Waiting for that to end: the worker lets running calls end first, up to 16 minutes. Ctrl-C is ignored until then."
+  local limit="${VOXA_STOP_LIMIT:-1020}" start=$SECONDS
+  while kill -0 "$STOPPING" 2>/dev/null; do
+    if [ "$((SECONDS - start))" -ge "$limit" ]; then
+      kill -KILL -- "-$STOPPING"
+      STUCK=1
+      tell "Docker did not finish the stop within $((limit / 60)) minutes, so CALLS MAY BE DOWN. Nothing more was done. Look at 'docker ps'; if that hangs too: sudo systemctl restart docker. Then:"
+      return 0
+    fi
+    sleep 1
+  done
 }
 # Says it on the terminal and, because that may be gone, in a file too.
 REPORT="$BACKUP_DIR/last-failure.log"
@@ -293,7 +304,8 @@ prune_releases() {
 # second stop would make the worker quit at once, in the middle of its calls.
 unbroken() {
   set -m
-  "$@" </dev/null &
+  STOPPING=starting
+  "$@" </dev/null 9>&- & # without the lock, should it outlive this script
   STOPPING=$!
   set +m
   wait "$STOPPING"
