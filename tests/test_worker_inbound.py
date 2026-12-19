@@ -159,7 +159,8 @@ async def test_new_tools_replace_the_old_and_keep_the_handlers():
         return "done"
 
     line.session.tools.register(opt_out.NAME, handler)
-    line.session.take_over(connector_tools.config_of(own()))
+    line.session.take_over(connector_tools.config_of(own()), extra_context="Fee: Rs 45,750")
+    assert "Fee: Rs 45,750" in line.session.context.system_prompt
     result = await line.session.tools.execute(ToolCall(id="1", name=opt_out.NAME, arguments={}))
     assert result.ok and called == ["Asha's helper"]
     assert not (await line.session.tools.execute(ToolCall(id="2", name="end_call", arguments={}))).ok

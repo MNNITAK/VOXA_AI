@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import func, select
 
 from control_plane.db.models import (
-    Agent, Call, ConsentRecord, Contact, PhoneNumber, PlatformDnc, RateLimit, SystemFlag, UsageLedger, UserPhone,
+    Agent, AgentFactSheet, Call, ConsentRecord, Contact, PhoneNumber, PlatformDnc, RateLimit, SystemFlag, UsageLedger, UserPhone,
     UserProfile, Workspace,
 )
 from control_plane.security.pin import hash_pin
@@ -212,8 +212,12 @@ async def test_a_user_whose_assistant_is_gone_is_unknown(client):
 
 async def test_the_pin_opens_the_assistant_at_the_users_expense(client):
     phone = local()
-    person, _ = await user_with(f"+91{phone}")
+    person, agent_id = await user_with(f"+91{phone}")
+    await add(AgentFactSheet(
+        workspace_id=person.workspace_id, agent_id=agent_id, draft=SECRET, approved=f"Fee: {SECRET}", status="approved",
+    ))
     ringing = await ring(client, await did(), f"0{phone}")
+    assert SECRET not in str(ringing)
     wrong = await enter(client, ringing, "111222")
     assert (wrong["ok"], wrong["retry"], wrong["plan"], wrong["context"]) == (False, True, None, None)
     assert (await call_of(ringing)).call_metadata["plan"] == ringing["plan"]
@@ -221,6 +225,7 @@ async def test_the_pin_opens_the_assistant_at_the_users_expense(client):
     right = await enter(client, ringing, PIN)
     assert right["ok"] and "Asha Rao" in right["context"]
     plan = right["plan"]
+    assert f"Fee: {SECRET}" in plan["extra_context"]
     assert plan["guards"] == {} and plan["call_id"] == ringing["call_id"]
     assert plan["agent_config"]["goal"] == SECRET and "opt_out" in tools(plan)
     assert plan["max_duration_s"] == plan["agent_config"]["max_call_duration_s"] == 600

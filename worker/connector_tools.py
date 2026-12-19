@@ -192,7 +192,8 @@ def install(
     async def submit_pin(digits: str) -> dict[str, Any]:
         result = await backend.submit_pin(digits)
         if result.get("ok") and (unlocked := result.get("plan")):
-            session.take_over(config_of(CallPlan.from_wire(unlocked)))
+            own = CallPlan.from_wire(unlocked)
+            session.take_over(config_of(own), extra_context=own.extra_context)
         return result
 
     collector = PinCollector(
