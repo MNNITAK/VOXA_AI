@@ -9,6 +9,8 @@
 
 "use client";
 
+import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { use, useEffect, useState } from "react";
 
 import { CallPanel } from "@/components/voice/CallPanel";
@@ -22,6 +24,7 @@ export default function TryAgentPage({
   params: Promise<{ agentId: string }>;
 }) {
   const { agentId } = use(params);
+  const t = useTranslations("common");
   const [agent, setAgent] = useState<Agent | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -61,6 +64,13 @@ export default function TryAgentPage({
 
   return (
     <main className="flex min-h-dvh flex-col bg-[var(--bg)] px-6 py-10">
+      <title>{`${agent?.name ?? "Agent"} · Voxa AI`}</title>
+      <Link
+        href="/"
+        className="self-start text-sm text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text)] hover:underline"
+      >
+        ← {t("home")}
+      </Link>
       <header className="mx-auto w-full max-w-2xl text-center">
         {agent ? (
           <>

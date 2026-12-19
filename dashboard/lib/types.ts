@@ -453,6 +453,31 @@ export interface Voice {
   preview_url: string | null;
 }
 
+export interface UsageMeter {
+  used: number;
+  /** `null`: not limited. */
+  limit: number | null;
+}
+
+/**
+ * `GET /usage` (§12). The endpoint is not built yet; this is the shape the
+ * usage page needs from the caps in §6.7. The day is the IST calendar day the
+ * ledger counts.
+ */
+export interface Usage {
+  day: string;
+  resets_at: string;
+  trust_level: "sandbox" | "approved" | "suspended";
+  dialing_paused: boolean;
+  classes: Array<{
+    /** Calls to yourself, other sandbox use (browser calls, drafts), third parties. */
+    id: "self" | "sandbox" | "third_party";
+    calls: UsageMeter;
+    minutes: UsageMeter;
+    usd: UsageMeter;
+  }>;
+}
+
 export interface SystemHealth {
   status: "ok" | "degraded";
   environment: string;

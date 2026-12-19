@@ -1,41 +1,26 @@
 /**
  * Step 5 — Phone trial.
  *
- * The call placed here is real: it goes through the same launcher as production
- * traffic and rings an actual handset.
- *
- * The *meter* is not real. There is no credits or quota system yet (Milestone
- * B), so the balance below is presentational and nothing enforces it — a
- * visitor could place unlimited calls. That is fine for a demo and unacceptable
- * for a public URL, so the enforcement point is marked in the code rather than
- * left to be rediscovered:
- *
- *   1. grant minutes on first sign-in, expiring 24h after first use
- *   2. check the balance in `services.calls.launch`, beside `_require_ready` —
- *      the same "refuse before dialling" position, for the same reason
- *   3. debit `Call.duration_s` in `services.calls.finalise`
- *
- * Step 2 is the one that matters. Enforcing in the UI only means anyone who
- * finds the API dials for free.
+ * The call placed here is real: it goes through the same launcher as any other
+ * and rings an actual handset. Limits belong to the API, so none are shown here.
  */
 
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { Suspense, useEffect, useState } from "react";
 import { ArrowRight, PhoneCall } from "lucide-react";
 
+import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
 import { FunnelPage } from "@/components/funnel/Steps";
-import { Button, Field, Input, Spinner } from "@/components/ui";
+import { Button, ButtonLink, Field, Input, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Agent } from "@/lib/types";
 
-/** Presentational only — see the note at the top of this file. */
-const TRIAL_MINUTES = 10;
-
 function TrialInner() {
   const agentId = useSearchParams().get("agent");
+  const beta = useTranslations("beta");
 
   const [agent, setAgent] = useState<Agent | null>(null);
   const [phone, setPhone] = useState("+91");
@@ -64,9 +49,7 @@ function TrialInner() {
   if (!agentId) {
     return (
       <FunnelPage step="trial" title="No agent yet">
-        <Link href="/start/build">
-          <Button>Build one first</Button>
-        </Link>
+        <ButtonLink href="/start/build">Build one first</ButtonLink>
       </FunnelPage>
     );
   }
@@ -75,17 +58,13 @@ function TrialInner() {
     <FunnelPage
       step="trial"
       title="Let it call your phone"
-      lede={`${TRIAL_MINUTES} minutes on us, from a shared number. Your own number comes next.`}
+      lede="A real call to a real phone, from our shared number."
     >
       <div className="space-y-6">
-        <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-1)] px-5 py-4">
-          <span className="text-sm text-[var(--text-muted)]">Trial balance</span>
-          <span className="font-mono text-sm text-[var(--text)]">
-            {TRIAL_MINUTES}:00 remaining
-          </span>
-        </div>
+        <BetaNumberNotice />
 
-        <Field label="Your number" hint="Include the country code.">
+        <Field label="Your number" hint="Include the country code."
+          error={isForeign(phone) ? beta("numberWarning") : undefined}>
           <Input
             value={phone}
             onChange={setPhone}
@@ -110,12 +89,10 @@ function TrialInner() {
         )}
 
         <div className="flex justify-end pt-6">
-          <Link href={`/start/buy?agent=${agentId}`}>
-            <Button variant={placed ? "primary" : "ghost"}>
-              Get a number
-              <ArrowRight className="ml-1.5 h-4 w-4" />
-            </Button>
-          </Link>
+          <ButtonLink href="/" variant={placed ? "primary" : "ghost"}>
+            Open my dashboard
+            <ArrowRight className="ml-1.5 h-4 w-4" />
+          </ButtonLink>
         </div>
       </div>
     </FunnelPage>

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import {
@@ -18,6 +18,7 @@ import {
   Card,
   CardHeader,
   EmptyState,
+  ErrorState,
   Field,
   Input,
   Select,
@@ -35,13 +36,15 @@ const STAGES = ["new", "contacted", "qualified", "booked", "won", "lost", "do_no
 export default function ContactPage() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
-  const { data, loading, reload } = useAsync(() => api.contacts.get(id), [id]);
+  const { data, loading, error, reload } = useAsync(() => api.contacts.get(id), [id]);
 
   const [draft, setDraft] = useState({ name: "", email: "", company: "", stage: "", notes: "" });
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!data) return;
+  // Fill the form whenever a new copy of the contact arrives.
+  const [loaded, setLoaded] = useState(data);
+  if (data && data !== loaded) {
+    setLoaded(data);
     setDraft({
       name: data.name ?? "",
       email: data.email ?? "",
@@ -49,7 +52,7 @@ export default function ContactPage() {
       stage: data.stage,
       notes: data.notes ?? "",
     });
-  }, [data]);
+  }
 
   const save = async () => {
     setSaving(true);
@@ -75,8 +78,14 @@ export default function ContactPage() {
     }
   };
 
-  if (loading) return <Skeleton className="h-96" />;
-  if (!data) return <Card>Contact not found.</Card>;
+  if (loading && !data) return <Skeleton className="h-96" />;
+  if (!data) {
+    return (
+      <Card>
+        <ErrorState message={error ?? "Contact not found."} onRetry={reload} />
+      </Card>
+    );
+  }
 
   // Labels come from the capture schema of whichever agents called this
   // person, so the CRM shows "Reason for visit" rather than reason_for_visit.

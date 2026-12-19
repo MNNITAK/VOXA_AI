@@ -68,6 +68,65 @@ Newest first.
   outcome from the dialer is refused; `gethostbyname` is blocked too.
 - ci: `lint_bans` sees `_dispatch` through relative imports.
 
+### Added (F6 dashboard shell)
+- dashboard: new shell driven by `lib/nav.ts`, with Voxa Personal, Voxa
+  Business, Account and Admin sections, and a drawer menu on small screens.
+  Pages not built yet say so.
+- dashboard: English and Hindi interface (next-intl). Menu, home, usage,
+  sign-in and page headings are translated; the inside of older pages is not.
+- dashboard: home page with first steps ticked from real data, and
+  `/account/usage`, which shows limits once `GET /usage` exists.
+- dashboard: "+91 numbers only in this beta" on the landing page and wherever a
+  number is typed. Times name the browser's time zone.
+
+### Changed (F6 dashboard shell)
+- dashboard: a failed request shows an error with a retry, not an empty list.
+- dashboard: dialogs hold keyboard focus, and form labels name their fields.
+- dashboard: sign-up leads to the home page. The plan and payment steps and the
+  made-up trial balance are removed; samples on the landing page are labelled.
+- dashboard: Manrope is in the repository, so builds do not need Google.
+- ci: dashboard lint failures now fail the build.
+- **Security:** next 16.1.6 to 16.5.3, which closes the published proxy bypass
+  and denial of service advisories. `npm audit` reports nothing.
+- dashboard: admin pages, provider setup and "Test chain" are for platform
+  admins. Others see a notice, and those pages send no request.
+- dashboard: the browser's time zone is sent as `X-Timezone`.
+- dashboard: charts are drawn at the size they are shown, so phones can read them.
+- dashboard: `/legal` says no terms are published yet, instead of a 404. The
+  planned price is off the landing page.
+- dashboard: people the API refuses at sign-up (`signup_closed`, `signup_limit`)
+  are told why. Only admins can add webhook tools.
+- dashboard: the first steps on the home page ignore the personal assistant and
+  count browser calls only. Voices opens on the voice service new agents use.
+- dashboard: the landing page no longer claims customers, call recordings,
+  working hours or daily limits.
+- **Security:** pages with a file extension in the path (`/agents/x.png`) need a
+  session too.
+### Added (F1 public access and deployment)
+- docker: `docker-compose.prod.yml`, the production stack. Caddy with automatic
+  HTTPS is the only service with a published port, `/internal` answers 404, and
+  forged client-address and internal headers are dropped. `ENVIRONMENT` and
+  `AUTH_PROVIDER` are pinned, so a copied `.env.example` cannot open the API.
+  Replaces the server's `docker-compose.override.yml`.
+- docker: CPU and memory limits that favour the worker. Stopping the worker now
+  waits up to 16 minutes for running calls.
+- docker: **the production database uses a new volume**, filled from a dump. The
+  first deployment's volume is kept for rollback.
+- docker: the development file publishes the dashboard (3000) on loopback only.
+- docker: `.dockerignore` files, so `.env` files never reach a build.
+- deploy: scripts for the first upgrade, routine deploys, rollback, nightly
+  backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
+  Routine scripts refuse while the server still runs the first deployment, and
+  rollback returns to the last release that passed the smoke test, also when it
+  passed only on a later `deploy/smoke.sh`. Interrupted scripts say what state
+  things are in; a deploy that changed nothing yet restarts the old release.
+- deploy: containers cannot reach the cloud metadata server
+  (`deploy/block_metadata.sh`); the runbook removes the VM's service account.
+- scripts: `schema_check` compares an unstamped database with the migrations.
+- ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
+  deploy, restore and rollbacks with real containers.
+- ci: failed tests are named in annotations, readable without signing in.
+
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines
   each request to it and fails closed: no scope, no query. Raw SQL on tenant

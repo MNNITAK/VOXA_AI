@@ -3,60 +3,69 @@
 /** Voice catalogue browser — fetches live from whichever TTS provider is selected. */
 
 import { Search, Volume2, Waves } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
-  Button,
+  ButtonLink,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   Select,
   Skeleton,
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import type { Language, ProviderInfo, Voice } from "@/lib/types";
+import { useAsync } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
+import type { Voice } from "@/lib/types";
 
 export default function VoicesPage() {
+  const t = useTranslations("pages.voices");
   const toast = useToast();
+  const { isAdmin } = useSession();
 
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [languages, setLanguages] = useState<Language[]>([]);
-  const [provider, setProvider] = useState("");
+  const catalogue = useAsync(async () => {
+    const [providers, defaults] = await Promise.all([api.providers.list("tts"), api.meta.defaults()]);
+    const listable = providers.filter((p) => p.supports_voice_listing);
+    // The voice new agents get, so one the platform supplies.
+    const usual = defaults.tts.links[0]?.provider;
+    return { listable, first: (listable.find((p) => p.id === usual) ?? listable[0])?.id ?? "" };
+  }, []);
+  const languages = useAsync(() => api.meta.languages(), []).data ?? [];
+  const [chosen, setProvider] = useState("");
+  const providers = catalogue.data?.listable ?? [];
+  const provider = chosen || (catalogue.data?.first ?? "");
   const [language, setLanguage] = useState("");
   const [search, setSearch] = useState("");
 
-  const [voices, setVoices] = useState<Voice[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.providers
-      .list("tts")
-      .then((list) => {
-        const listable = list.filter((p) => p.supports_voice_listing);
-        setProviders(listable);
-        if (listable.length) setProvider(listable[0].id);
-      })
-      .catch(() => {});
-    api.meta.languages().then(setLanguages).catch(() => {});
-  }, []);
+  const [result, setResult] = useState<{
+    key: string;
+    voices: Voice[];
+    error: string | null;
+  } | null>(null);
+  const requested = `${provider}:${language}`;
+  const loading = catalogue.loading || (Boolean(provider) && result?.key !== requested);
+  const voices = result?.voices ?? [];
+  const error = result?.error ?? null;
 
   useEffect(() => {
     if (!provider) return;
-    setLoading(true);
-    setError(null);
+    let cancelled = false;
+    const settle = (voices: Voice[], error: string | null) => {
+      if (!cancelled) setResult({ key: requested, voices, error });
+    };
     api.providers
       .voices(provider, language || undefined)
-      .then(setVoices)
-      .catch((err) => {
-        setVoices([]);
-        setError(err instanceof Error ? err.message : "Could not load voices");
-      })
-      .finally(() => setLoading(false));
-  }, [provider, language]);
+      .then((voices) => settle(voices, null))
+      .catch((err) => settle([], err instanceof Error ? err.message : "Could not load voices"));
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, language, requested]);
 
   const filtered = voices.filter((voice) =>
     !search
@@ -77,14 +86,15 @@ export default function VoicesPage() {
   return (
     <>
       <PageHeader
-        title="Voices"
-        description="Browse the live voice catalogue from each provider. Assign a voice to an agent from its Voice tab."
+        title={t("title")}
+        description={t("description")}
       />
 
       <Card className="mb-4" padded={false}>
         <div className="flex flex-wrap items-center gap-2 p-3">
           <div className="w-52">
             <Select
+              label="Provider"
               value={provider}
               onChange={setProvider}
               options={providers.map((p) => ({ value: p.id, label: p.name }))}
@@ -93,6 +103,7 @@ export default function VoicesPage() {
           </div>
           <div className="w-56">
             <Select
+              label="Language"
               value={language}
               onChange={setLanguage}
               options={[
@@ -115,17 +126,21 @@ export default function VoicesPage() {
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
+      ) : catalogue.error ? (
+        <Card>
+          <ErrorState message={catalogue.error} onRetry={catalogue.reload} />
+        </Card>
       ) : error ? (
         <Card>
           <EmptyState
             icon={<Waves className="h-8 w-8" />}
             title="Could not load voices"
-            description={`${error} — most providers need a credential before their catalogue is readable.`}
-            action={
-              <Button onClick={() => (window.location.href = "/credentials")}>
-                Add a credential
-              </Button>
+            description={
+              isAdmin
+                ? `${error} — most providers need a credential before their catalogue is readable.`
+                : "This voice service is not available right now. Choose another one above, or try again later."
             }
+            action={isAdmin && <ButtonLink href="/credentials">Add a credential</ButtonLink>}
           />
         </Card>
       ) : !filtered.length ? (
@@ -149,6 +164,7 @@ export default function VoicesPage() {
                   <button
                     onClick={() => play(voice)}
                     title="Play preview"
+                    aria-label={`Play ${voice.name}`}
                     className="rounded-md p-1.5 text-[var(--text-dim)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--accent)]"
                   >
                     <Volume2 className="h-4 w-4" />

@@ -11,9 +11,11 @@
  */
 
 import { Activity, Cable, RefreshCw, Zap } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { BarList } from "@/components/charts";
+import { ProviderTabs } from "@/components/layout/ProviderTabs";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -22,6 +24,7 @@ import {
   CardHeader,
   Dot,
   EmptyState,
+  ErrorState,
   Select,
   Skeleton,
   Tabs,
@@ -39,6 +42,7 @@ const MODALITY_LABEL: Record<string, string> = {
 };
 
 export default function ProvidersPage() {
+  const t = useTranslations("pages.providers");
   const toast = useToast();
   const [tab, setTab] = useState("health");
   const [modality, setModality] = useState("");
@@ -62,14 +66,16 @@ export default function ProvidersPage() {
   return (
     <>
       <PageHeader
-        title="Providers"
-        description="Every registered STT, TTS and LLM provider, their live circuit-breaker state, and how much traffic each has served."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Button onClick={() => resetBreakers()}>
             <RefreshCw className="h-3.5 w-3.5" /> Reset all breakers
           </Button>
         }
       />
+
+      <ProviderTabs />
 
       <Tabs
         active={tab}
@@ -93,6 +99,10 @@ export default function ProvidersPage() {
           <>
             {health.loading && !health.data ? (
               <Skeleton className="h-64" />
+            ) : health.error && !health.data ? (
+              <Card>
+                <ErrorState message={health.error} onRetry={health.reload} />
+              </Card>
             ) : !breakers.length ? (
               <Card>
                 <EmptyState
@@ -192,6 +202,7 @@ export default function ProvidersPage() {
           <>
             <div className="mb-4 w-56">
               <Select
+                label="Modality"
                 value={modality}
                 onChange={setModality}
                 options={[
@@ -205,6 +216,10 @@ export default function ProvidersPage() {
 
             {providers.loading ? (
               <Skeleton className="h-64" />
+            ) : providers.error && !providers.data ? (
+              <Card>
+                <ErrorState message={providers.error} onRetry={providers.reload} />
+              </Card>
             ) : (
               <div className="space-y-6">
                 {(["stt", "tts", "llm"] as const)
