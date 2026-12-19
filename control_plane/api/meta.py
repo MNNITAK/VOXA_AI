@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 
+from control_plane.api.deps import Scope
 from core.config import languages
 from core.config.enums import (
     AgentRole,
@@ -116,11 +117,11 @@ async def builtin_tools() -> list[dict[str, Any]]:
 
 
 @router.get("/health")
-async def system_health() -> dict[str, Any]:
+async def system_health(scope: Scope) -> dict[str, Any]:
     """Configuration problems that would break a live call.
 
     Surfaced in the dashboard's Settings page so misconfiguration is visible
-    before a demo rather than during one.
+    before a demo rather than during one. What they are is for admins.
     """
     settings = get_settings()
     problems = settings.validate_for_runtime()
@@ -128,7 +129,7 @@ async def system_health() -> dict[str, Any]:
     return {
         "status": "degraded" if problems else "ok",
         "environment": settings.environment,
-        "problems": problems,
+        "problems": problems if scope.is_platform_admin else [],
         "livekit_configured": settings.livekit_configured,
         "sip_configured": bool(settings.sip_trunk_id),
         "master_key_set": bool(settings.master_key),

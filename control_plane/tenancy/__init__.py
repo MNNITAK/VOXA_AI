@@ -1,7 +1,7 @@
 """Tenancy: scope, guard, scoped queries, platform reads (ARCHITECTURE §2.2, A1).
 
-Skeleton frozen in W0-1; W0-T installs the guard and moves every router onto
-:class:`~control_plane.tenancy.scope.Scope`. ``platform_read`` is not
+Nothing touches a tenant table without a scope: ``control_plane.db.session``
+installs the guard on the only session factory there is. ``platform_read`` is not
 re-exported here on purpose: only allow-listed modules may import it.
 """
 

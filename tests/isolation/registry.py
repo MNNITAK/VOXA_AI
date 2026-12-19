@@ -1,20 +1,23 @@
-"""The growing isolation registry (ARCHITECTURE §2.2, finding 10). Skeleton from W0-1.
+"""The growing isolation registry (ARCHITECTURE §2.2, finding 10).
 
 ``RESOURCE_FACTORIES`` maps a resource name to how the matrix creates one as
-a given user and which routes take its id. The generated matrix (W0-T) then
-checks, for every registered route, that user B holding user A's id gets a
-404 and that A's rows never appear in B's lists, exports or streams.
+a given user and which routes take its id. ``test_matrix.py`` then checks, for
+every registered route, that user B holding user A's id gets the same 404 as for
+an id that does not exist and changes nothing, and that nothing A creates alters
+what B's listings answer.
 
-**Every PR that adds a tenant resource registers it here.** W0-T registers the
-existing ones (agent, number, call, contact, campaign, vad trace) and adds the
-test that fails when a router path parameter has no factory.
+**Every PR that adds a tenant resource registers it here.** ``test_matrix.py``
+fails while a mounted route is missing. Put :data:`CANARY` in the text a factory
+stores, so a leak is recognisable wherever it surfaces.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from itertools import count
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -23,16 +26,34 @@ if TYPE_CHECKING:
 Factory = Callable[["AsyncClient"], Awaitable[str]]
 
 
+#: Written into everything user A owns.
+CANARY = "canary-of-a"
+
+_numbers = count(9_100_000_000)
+
+
+def phone() -> str:
+    """A fresh, valid Indian mobile number. Nothing dials it: telephony is fake."""
+    return f"+91{next(_numbers)}"
+
+
 @dataclass(frozen=True)
 class Resource:
     factory: Factory
     #: Routes taking this resource's id, e.g. ``("GET", "/api/v1/agents/{id}")``.
-    #: The placeholder is always ``{id}``.
+    #: The placeholder is always ``{id}``. May carry a query string.
     routes: tuple[tuple[str, str], ...]
     #: List/export/stream endpoints that must never show another workspace's rows.
     listings: tuple[str, ...] = field(default=())
     #: Path-parameter names (as in the router) this resource satisfies, e.g. ``agent_id``.
     path_params: tuple[str, ...] = field(default=())
+    #: JSON bodies for the ``routes`` that need a valid one to get past validation.
+    bodies: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    #: Other placeholders in ``routes`` that name something public, and what to put there.
+    public_names: dict[str, str] = field(default_factory=dict)
+
+    def url(self, path: str, id: str) -> str:
+        return path.format(id=id, **self.public_names)
 
 
 RESOURCE_FACTORIES: dict[str, Resource] = {}
@@ -45,25 +66,220 @@ def register(name: str, resource: Resource) -> None:
 
 
 # --------------------------------------------------------------------------- #
+#  Resources
+# --------------------------------------------------------------------------- #
+
+API = "/api/v1"
+
+
+async def _insert(client: AsyncClient, row: object) -> str:
+    """Store a row in the client's workspace, for resources no route creates."""
+    from tests.db import system_session
+
+    row.workspace_id = (await client.get(f"{API}/me")).json()["workspace"]["id"]
+    async with system_session() as session:
+        session.add(row)
+        await session.flush()
+        return row.id
+
+
+async def create_agent(client: AsyncClient) -> str:
+    from core.config.schemas import AgentConfig
+
+    config = AgentConfig(name=CANARY, goal=CANARY).model_dump(mode="json")
+    made = await client.post(f"{API}/agents", json={"name": CANARY, "config": config})
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+async def create_contact(client: AsyncClient) -> str:
+    from control_plane.db.models import Contact
+
+    return await _insert(
+        client, Contact(phone_number=phone(), name=CANARY, next_action=CANARY, notes=CANARY)
+    )
+
+
+async def create_number(client: AsyncClient) -> str:
+    from control_plane.db.models import PhoneNumber
+
+    return await _insert(client, PhoneNumber(e164=phone(), label=CANARY))
+
+
+async def create_call(client: AsyncClient) -> str:
+    """A failed call in every way a listing or an aggregate can notice."""
+    from control_plane.api.monitor import hub
+    from control_plane.db.models import Call
+
+    now = datetime.now(UTC)
+    call = Call(
+        agent_id=await create_agent(client), contact_id=await create_contact(client),
+        phone_number=phone(), direction="outbound", status="failed", outcome="interested",
+        sentiment="positive", language="hi-IN", summary=CANARY, error=CANARY, room_name="r",
+        turns=3, duration_s=60.0, cost_total=1.0, started_at=now, ended_at=now,
+        transcript=[{"role": "user", "text": CANARY}],
+        metrics={"turn_detail": [{"response_ms": 900.0, "llm_ttft_ms": 300.0}]},
+    )
+    call_id = await _insert(client, call)
+    await hub.publish_snapshot(call_id, {"agent": CANARY}, workspace_id=call.workspace_id)
+    return call_id
+
+
+async def create_campaign(client: AsyncClient) -> str:
+    made = await client.post(
+        f"{API}/campaigns",
+        json={
+            "name": CANARY, "agent_id": await create_agent(client),
+            "contacts": [{"phone_number": phone(), "name": CANARY}],
+        },
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+async def create_vad_trace(client: AsyncClient) -> str:
+    """The id is the call's: a trace has none of its own."""
+    from control_plane.db.models import VadSession
+    from control_plane.services.vad import ingest_chunks
+    from tests.db import system_session
+    from tests.test_vad_api import _trace
+
+    call_id = await create_call(client)
+    recorder, _ = _trace(frames=200)
+    async with system_session() as session:
+        row = await ingest_chunks(
+            session, call_id, header=recorder.header(),
+            chunks=[chunk.to_wire() for chunk in recorder.drain_chunks()],
+            workspace_id=(await client.get(f"{API}/me")).json()["workspace"]["id"],
+        )
+        assert isinstance(row, VadSession) and row.frame_count
+    return call_id
+
+
+register(
+    "agent",
+    Resource(
+        factory=create_agent,
+        routes=(
+            ("GET", f"{API}/agents/{{id}}"),
+            ("PATCH", f"{API}/agents/{{id}}"),
+            ("DELETE", f"{API}/agents/{{id}}"),
+            ("POST", f"{API}/agents/{{id}}/duplicate"),
+        ),
+        listings=(f"{API}/agents",),
+        path_params=("agent_id",),
+        bodies={("PATCH", f"{API}/agents/{{id}}"): {"name": "taken over"}},
+    ),
+)
+register(
+    "number",
+    Resource(
+        factory=create_number,
+        routes=(("PATCH", f"{API}/numbers/{{id}}"),),
+        listings=(f"{API}/numbers",),
+        path_params=("number_id",),
+        bodies={("PATCH", f"{API}/numbers/{{id}}"): {"label": "taken over"}},
+    ),
+)
+register(
+    "contact",
+    Resource(
+        factory=create_contact,
+        routes=(
+            ("GET", f"{API}/contacts/{{id}}"),
+            ("PATCH", f"{API}/contacts/{{id}}"),
+            ("DELETE", f"{API}/contacts/{{id}}"),
+        ),
+        listings=(
+            f"{API}/contacts",
+            f"{API}/contacts?search={CANARY}",
+            f"{API}/contacts?needs_follow_up=true",
+            f"{API}/contacts/pipeline",
+        ),
+        path_params=("contact_id",),
+        bodies={("PATCH", f"{API}/contacts/{{id}}"): {"notes": "taken over"}},
+    ),
+)
+register(
+    "call",
+    Resource(
+        factory=create_call,
+        routes=(
+            ("GET", f"{API}/calls/{{id}}"),
+            ("POST", f"{API}/calls/{{id}}/retry"),
+            ("POST", f"{API}/calls/{{id}}/hangup"),
+            ("POST", f"{API}/calls/web/{{id}}/connect"),
+            ("GET", f"{API}/monitor/active/{{id}}"),
+        ),
+        listings=(
+            f"{API}/calls",
+            f"{API}/calls?status=failed",
+            f"{API}/calls?search=%2B91",
+            f"{API}/monitor/active",
+            f"{API}/analytics/overview",
+            f"{API}/analytics/timeseries",
+            f"{API}/analytics/breakdown",
+            f"{API}/analytics/latency",
+            f"{API}/analytics/failures",
+        ),
+        path_params=("call_id",),
+    ),
+)
+register(
+    "campaign",
+    Resource(
+        factory=create_campaign,
+        routes=(
+            ("GET", f"{API}/campaigns/{{id}}"),
+            ("GET", f"{API}/campaigns/{{id}}/contacts"),
+            ("POST", f"{API}/campaigns/{{id}}/start"),
+            ("POST", f"{API}/campaigns/{{id}}/pause"),
+            ("POST", f"{API}/campaigns/{{id}}/resume"),
+            ("DELETE", f"{API}/campaigns/{{id}}"),
+        ),
+        listings=(f"{API}/campaigns",),
+        path_params=("campaign_id",),
+    ),
+)
+register(
+    "vad_trace",
+    Resource(
+        factory=create_vad_trace,
+        routes=(
+            ("GET", f"{API}/calls/{{id}}/vad"),
+            ("GET", f"{API}/calls/{{id}}/vad/series"),
+            ("GET", f"{API}/calls/{{id}}/vad/frames?from_ms=0&to_ms=500"),
+            ("GET", f"{API}/calls/{{id}}/vad/segments"),
+            ("DELETE", f"{API}/calls/{{id}}/vad"),
+        ),
+        path_params=("call_id",),
+    ),
+)
+
+
+# --------------------------------------------------------------------------- #
 #  Connectors (F4)
 # --------------------------------------------------------------------------- #
 
 
-async def _connector_account(client: AsyncClient) -> str:
+async def create_connector_account(client: AsyncClient) -> str:
     """Weather needs neither credentials nor network, so any install can connect it."""
-    response = await client.post("/api/v1/connectors/weather/connect", json={})
-    response.raise_for_status()
-    return response.json()["account"]["id"]
+    made = await client.post(f"{API}/connectors/weather/connect", json={})
+    assert made.status_code == 201, made.text
+    policies = [{"connector_id": "weather", "tool_name": "*", "mode": "never"}]
+    changed = await client.put(f"{API}/tool-policies", json={"policies": policies})
+    assert changed.status_code == 200, changed.text
+    return made.json()["account"]["id"]
 
 
 register(
     "connector_account",
     Resource(
-        factory=_connector_account,
-        routes=(("DELETE", "/api/v1/connectors/weather/accounts/{id}"),),
-        listings=("/api/v1/connectors", "/api/v1/tool-audit", "/api/v1/tool-policies"),
-        # connector_id names a catalog entry, not a tenant's row; hook_id is an
-        # account id on a route that only a signature opens (test_connector_adapters).
-        path_params=("account_id", "connector_id", "hook_id"),
+        factory=create_connector_account,
+        routes=(("DELETE", f"{API}/connectors/{{connector_id}}/accounts/{{id}}"),),
+        listings=(f"{API}/connectors", f"{API}/tool-audit", f"{API}/tool-policies"),
+        # connector_id names a catalogue entry, not a tenant's row.
+        path_params=("account_id", "connector_id"),
+        public_names={"connector_id": "weather"},
     ),
 )

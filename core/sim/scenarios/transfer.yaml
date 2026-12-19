@@ -1,0 +1,16 @@
+name: transfer
+description: The transfer tool reaches call control, which only records it.
+agent:
+  config: {transfer_number: "+919800000099"}
+  tools: [transfer_call]
+  rules:
+    - when: human
+      tools: [{name: transfer_call}]
+      then: Connecting you now.
+caller:
+  - say: Let me talk to a human.
+  - hangup
+expect:
+  tools: [transfer_call]
+  transfers: ["+919800000099"]
+  agent_says: [Connecting you now]

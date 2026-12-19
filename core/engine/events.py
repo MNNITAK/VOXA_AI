@@ -79,7 +79,7 @@ class EventType(StrEnum):
 class Event:
     type: EventType
     #: Wall-clock epoch seconds - used for ordering in the dashboard timeline.
-    timestamp: float = field(default_factory=time.time)
+    timestamp: float = field(default_factory=lambda: time.time())
     data: dict[str, Any] = field(default_factory=dict)
     session_id: str = ""
 

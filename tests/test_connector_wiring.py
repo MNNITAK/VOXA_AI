@@ -11,7 +11,7 @@ import pytest
 
 from control_plane.connectors import compile as compiler
 from control_plane.db.models import Call
-from control_plane.db.session import session_scope
+from tests.db import system_session
 from control_plane.security.pin import hash_pin
 from core.briefs.plan import CallPlan
 from core.config.schemas import AgentConfig
@@ -30,7 +30,7 @@ from worker.bridge import ControlPlaneClient, ControlPlaneError
 
 async def _compiled(person, config=None, **call) -> list[dict]:
     call_id, _ = await new_call(person, **call)
-    async with session_scope() as session:
+    async with system_session() as session:
         return await compiler.tool_configs(session, await session.get(Call, call_id), config or AgentConfig(name="A"))
 
 
@@ -75,7 +75,7 @@ async def test_a_compile_error_costs_the_tools_not_the_call(monkeypatch):
     monkeypatch.setattr(compiler, "tool_configs", broken)
     monkeypatch.setattr(compiler, "ENGINE_READY", True)
     config = AgentConfig(name="A")
-    async with session_scope() as session:
+    async with system_session() as session:
         assert await compiler.with_connector_tools(session, await session.get(Call, call_id), config) is config
 
 
@@ -86,7 +86,7 @@ async def test_the_stored_plan_carries_connector_tools():
     person = await new_person()
     await add_account(person, "telegram", auth_kind="link_code", credentials={"chat_id": 1})
     call_id, _ = await new_call(person)
-    async with session_scope() as session:
+    async with system_session() as session:
         call = await session.get(Call, call_id)
         await attach_plan(session, call, AgentConfig(name="A"))
         config = AgentConfig.model_validate(call.call_metadata["plan"]["agent_config"])

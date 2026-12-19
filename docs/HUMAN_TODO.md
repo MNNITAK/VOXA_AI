@@ -13,9 +13,26 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       secret) and put the *secret key* (`sk_...`) on the server yourself:
       `ssh ubuntu@34.93.115.246` then add `CLERK_SECRET_KEY=...` to `~/voxa_ai/.env`.
       The new version does not start in production without Clerk.
-- [ ] **Do not deploy W0-2 without W0-T.** W0-2 checks that someone is signed in, not
-      which workspace they belong to: until W0-T is in the same deploy, any signed-in
-      Google user can see and change every workspace.
+- [ ] **Keep strangers out until you open the beta.** In the Clerk dashboard, switch on
+      the allowlist (Restrictions) and add the Google addresses you invite.
+      The API keeps new people out as well, until `SIGNUP_OPEN=true` in `.env`. To let one
+      person in, yourself first, put their Clerk user id in `SIGNUP_ALLOWED_USERS`
+      (comma-separated) and restart: `docker compose up -d control-plane`.
+- [ ] **Claim your existing data, right after that deploy.** Everything made so far is in
+      a workspace no sign-in leads to, so your dashboard looks empty at first:
+      1. Sign in to the dashboard once with your own Google account. It says sign-up is
+         closed. Copy your user id from Clerk (Users, your account, `user_...`), set
+         `SIGNUP_ALLOWED_USERS=user_...` in `.env` and restart the control plane.
+      2. Reload the dashboard. Create nothing yet.
+      3. On the server, in `~/voxa_ai`:
+         `docker compose exec control-plane python -m scripts.claim_default_workspace user_...`
+         It shows whose account that is. If it is yours, type `yes`.
+      4. Reload the dashboard: your agents, calls and numbers are there, and so is the
+         Admin menu. If the command says "refused", nothing was changed; it says why.
+      The number in `SHARED_DID` will refuse incoming calls after this deploy, until
+      caller-ID routing (F8) is built: it belongs to the platform, not to one agent.
+      To make someone else an admin: `python -m scripts.make_admin user_...` (same way;
+      `--revoke` undoes it).
 - [ ] **Access settings on the server** (`~/voxa_ai/.env`), before that deploy:
       - `ENVIRONMENT=production`. Anything that reads as development leaves the API open.
       - `SERVICE_TOKEN` and `PROXY_SECRET`: two different new values, each from
@@ -36,10 +53,15 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       Tell anyone you sent one to.
 - [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
-      code), or open a Vobiz support ticket quoting origination URI
-      `2oymtjihuj9.india.sip.livekit.cloud`.
+      code), or open a Vobiz support ticket quoting our
+      origination URI (shown in the Vobiz trunk settings).
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
+- [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
+      require: *Python tests (Postgres)*, *Image builds and boots*, *Ruff, lint bans,
+      import contracts*, *Dashboard lint + build*, *Secret scan (gitleaks)*, *Engine latency benchmark
+      (offline)*, *Isolation matrix*. If you already required *Detect optional suites*,
+      remove it: that job is gone, and a check that never runs blocks every merge.
 
 ## Needed for connectors (later waves)
 
@@ -75,17 +97,25 @@ connector shows as "not set up" and nothing else is affected.
       2. Set `PLATFORM_RAZORPAY_WEBHOOK_SECRET` to a new random value.
       3. Webhooks → Add: `https://<api>/api/v1/hooks/razorpay/platform`, that secret,
          event **payment_link.paid** only.
+      4. Razorpay allows **30 test links per business in total**, not per day. Voxa
+         counts them for all users together and stops there with a clear message.
+         Users who connect their own keys are not affected.
 - [ ] **Flight status.** rapidapi.com → subscribe to **AeroDataBox** → set
       `PLATFORM_RAPIDAPI_KEY`. Each user gets 20 lookups a day, so check the plan's quota.
       A **rail status** API comes later and can share this key.
-- [ ] **Spotify.** developer.spotify.com/dashboard → Create app → Web API. Redirect URI:
+- [ ] **Decide on Spotify.** Off by default (`CONNECTOR_SPOTIFY=false`): Spotify's
+      developer terms restrict commercial streaming integrations, and Voxa is meant to
+      charge. Read developer.spotify.com/terms, ask Spotify if in doubt, and only then
+      set `CONNECTOR_SPOTIFY=true`.
+      Setup: developer.spotify.com/dashboard → Create app → Web API. Redirect URI:
       `https://<domain>/connectors/callback` (locally
       `http://127.0.0.1:3000/connectors/callback`; `localhost` is refused). Set
       `SPOTIFY_CLIENT_ID`; no secret is needed. A new app is in development mode: only
       people you add under User management can connect, until Spotify grants extended
       quota. Listeners need Premium.
-- [ ] **Weather** uses Open-Meteo's free service, which is for non-commercial use.
-      Before charging customers, buy a plan there or ask Claude to switch provider.
+- [ ] **Decide on weather.** On by default for the free beta. It uses Open-Meteo's
+      free service, which is for non-commercial use. Before charging customers, set
+      `CONNECTOR_WEATHER=false`, or buy a plan there and have the code use its address.
 - [ ] **Try each connector once with a real account.** They have only been tested
       against fakes built from the official documentation.
 - [ ] **Notion integration** and **Slack app** (if those connectors are wanted).

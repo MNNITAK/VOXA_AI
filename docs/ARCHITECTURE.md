@@ -75,9 +75,11 @@ bench/ engine_latency.py live_latency.py knowledge_latency.py baseline.json
 - `worker` may import only `core`, plus HTTP calls to `/internal`.
 - Allowed chain: `api` → domain packages → `db.models`. Nothing imports `api`.
 - Leaf modules: `tenancy`, `jobs`, `metering`, `events.outbox`, `compliance.audit`, `security`.
-- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`.
+- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`, plus leaf modules, `events` and `db` (`scripts/lint_bans.py`).
 - `services.telephony` → `compliance.permit` only (for the `AttemptJournal` protocol).
-- `tenancy.platform.platform_read()` may be imported only by `compliance/*` and `compliance/costguard.py` (AST test).
+- `auth` and `crypto` are leaf modules too. `db.models` is the bottom layer; the rest of `db` may import leaf modules (the tenancy guard) but no domain package.
+- The contracts live in `pyproject.toml` (`lint-imports`). **A new package under `control_plane/` must be placed in a layer there**; planned packages are already listed as optional.
+- `tenancy.platform.platform_read()` may be imported only by `compliance/*` and `compliance/costguard.py` (`scripts/lint_bans.py`).
 
 ### 1.4 Latency-critical engine code
 Files: `session.py`, `turn.py`, `vad.py`, `audio.py`, providers.
@@ -116,9 +118,9 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | E3 | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced with the same `coerce_variables()` before merging. Today a single bad source poisons the whole merge. |
 | E4 | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
 | E5 | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
-| E6 | **Postgres CI job.** A service container (`pgvector/pgvector:pg16`) runs `alembic upgrade head`, `alembic check` and `pytest -m pg`. SQLite-hardcoded test modules (`test_api.py`, `test_vad_api.py`) read `TEST_DATABASE_URL`. The SQLite job stays until W0-6 finishes porting, then is removed. |
+| E6 | **Postgres CI job.** **Done** (W0-1, W0-6): the suite runs on Postgres only; see §14. |
 | S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2), and an allowlist of other headers. All routers except the public allowlist require `Scope`, attached per row in `api/registry.py`. The old global `API_KEY` is accepted nowhere; `ADMIN_API_KEY` (CLI only, `X-API-Key`) replaces it, and an install that still sets it without Clerk refuses to start. Any `ENVIRONMENT` other than development, dev, local or test is production (the image's default) and refuses to start without `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and `PROXY_SECRET`. **Done (W0-2).** |
-| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; filtering the stream by the ticket's workspace is W0-T. |
+| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; the stream carries only the ticket's workspace (W0-T). |
 | S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2)**, except the Caddy rule (F1). |
 | S4 | **LiveKit payload hygiene.** Job metadata is `{call_id, call_token}` only. The worker fetches `GET /internal/v1/calls/{id}/plan`. Credentials come from `GET /internal/v1/credentials` (60 s cache). Room name is `call-<call_id[:12]>` for phone and web calls (no phone digits). Inbound rooms are named by LiveKit's dispatch rule, which puts the caller's number in the name; avoiding that needs `hide_phone_number`, which also hides the caller ID we route on. **Done (W0-2).** |
 | S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise, including a token with no `azp`. **Done (W0-2).** |
@@ -132,9 +134,10 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 ### 2.2 W0-T — Tenancy
 
 **Identity → scope**
-- `security/identity.py` verifies the JWT (iss, exp, azp), resolves the user, then calls `workspace_for_identity(auto_provision=True)`.
+- `api/deps.py` verifies the JWT (iss, exp, azp), resolves the user, then calls `workspace_for_identity`. The workspace is keyed to the verified subject (`user:<sub>`); an organisation in the token is ignored.
+- `ADMIN_API_KEY` has no workspace: it opens `/admin/*` and answers 403 elsewhere.
 - The admin special case in `deps.py` (admins mapped to `default`, provisioning skipped) is **deleted**. Admins provision like everyone else. Cross-workspace power exists only on `/admin/*`.
-- First-login bootstrap is minimal and idempotent: workspace (sandbox), `user_profile` (tz from browser, `+91` notice), default `tool_policies`, and an empty personal-assistant agent from a template.
+- First-login bootstrap is minimal and idempotent: workspace (sandbox), `user_profile` (tz from browser, `+91` notice), default `tool_policies` (one per risk tier, connector `*`), and an empty personal-assistant agent. It commits with a marker in `workspaces.settings` under a row lock (`services/bootstrap.py`), so parallel first requests create it once.
 - Seeding demo content (starter business agent, sample brochure, sample presets) is **not** done here. It is an idempotent `bootstrap:{ws}` job, extended by P1 and B1 (finding 10).
 
 **Scope plumbing (single source of truth)**
@@ -143,7 +146,21 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - `system_scope(reason)` is for scheduler, internal routes and migrations. `with_scope(ws)` re-enters a tenant scope.
 - `platform_read()` is a nested marker that is valid only inside `system_scope` or a tenant scope, and only from allow-listed modules (AST test). It lifts the tenant filter for **reads of platform-wide tables and cross-workspace aggregates** (see §6.2).
 
-**Guard (`tenancy/guard.py`)**
+- A request starts and ends with no scope (`tenancy/middleware.py`, plain ASGI). The auth dependency of the route's class in `api/registry.py` enters it: `U` → the caller's `Scope`; `A` and `S` → `SystemScope`; `WorkerCall` → the call's workspace; `H`, `public` and `ws` → none until the handler enters one.
+- A system scope is **unfiltered**. Use it to find a row (`locate()`), then `with_scope(row.workspace_id)`. The modules that may enter it are listed in `tests/isolation/test_guard.py`.
+- `tenancy.queries.require_scoped(session, Model, id)` resolves every id a client sends; it raises `NotFound`, answered as 404.
+- A spawned task keeps the scope it was started in.
+
+**Guard (`tenancy/guard.py`)**, two layers: the ORM hooks below make statements correct, and `before_cursor_execute` on the engine reads the final SQL and refuses any statement naming a tenant table without its workspace filter. Core tables, raw SQL and bulk helpers therefore fail in a tenant scope.
+- `workspaces` and `users` are confined too: a tenant sees its own one row of each.
+- Links are checked: a flushed or updated column that holds a tenant row's id (foreign key, or listed in `SOFT_REFERENCES`) must name a row of the same workspace, else `CrossTenantReference` (404). A test fails on an `*_id` column nobody classified.
+- The SQL layer reads each query block (SELECT, UPDATE, DELETE) by itself: every tenant table in it needs its own filter as a whole `AND` condition of that block's `WHERE` or `JOIN ... ON`. A filter in an `OR`, a `NOT` or another block does not count.
+- Refused in a tenant scope because they could cancel a filter that is there: raw fragments (`text()`, `literal_column()`), word operators such as `.op("OR")`, `FULL JOIN`, a write inside a SELECT or CTE, and a subquery as an attribute value in a flush. Run the query first, or write it with column expressions; `func.timezone()` replaces `AT TIME ZONE`.
+- A tenant scope cannot set the columns that decide what it may do (`users.is_platform_admin`, `workspaces.trust_level`, …: `_PLATFORM_OWNED`).
+- `jobs.idempotency_key` is unique across workspaces: in a tenant scope it must come from `tenancy.queries.tenant_key()`.
+- Never `yield` from an async generator inside `system_scope`: the consumer's code runs in it too.
+- Refused even though harmless, to stay simple: `UPDATE … FROM` / `DELETE … USING` a second tenant table (use an `IN` subquery), `INSERT … SELECT`, `select(exists())` at top level.
+- Known ways around, all explicit: `system_scope`, `platform_read`, a second engine or `make_transient*` (both banned by test), the database driver itself.
 - `do_orm_execute`:
   - SELECT/UPDATE/DELETE get `with_loader_criteria(WorkspaceMixin, ws filter, include_aliases=True)`.
   - **INSERT statements** (Core `insert(Model)`, `on_conflict_do_*`) are inspected. A row whose `workspace_id` is missing or ≠ scope raises.
@@ -154,7 +171,8 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - `OptionalWorkspaceMixin` marks system tables whose rows may belong to a workspace (`events`, `jobs`; `workspace_id` NULL = platform row). The guard applies the same criteria, INSERT inspection and stamping to it. The filter is plain equality, so a tenant scope never sees NULL rows; only a system scope reads or writes them.
 - Every table carries exactly one marker (test), except `workspaces` and `users`.
 - `PlatformMixin` marks platform tables: `credentials`, `provider_profiles`, `platform_dnc`, `dnd_registry`, `system_flags`, `rate_limits`, `usage_ledger_global` view, `webhook_receipts`.
-- Platform tables are writable only in `system_scope` or by an admin on `/admin/*`.
+- Platform tables are writable only in `system_scope`, which `/admin/*` routes run in. A tenant request that has to write one (rate limits, platform DNC) enters `system_scope` around just that write.
+- A tenant scope may read platform tables, except `platform_dnc`, which tells one tenant about another: `platform_read()` only (`_CROSS_TENANT`).
 - Raw `text()` SQL on tenant tables is banned except in `scheduler/claim.py` and migrations (AST test). `compliance/` uses the ORM plus `platform_read()`.
 - Child tables gain `workspace_id`: `campaign_contacts`, `vad_chunks`, `vad_sessions` (exists), `brief_attempts`, `webhook_deliveries`, `lead_score_history`, `knowledge_chunks`, `deferred_task_runs`, `sim_results`.
 
@@ -569,12 +587,12 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 
 **Spoofed inbound.** Unverified inbound minutes (before PIN) are charged to the platform pool, capped at 2 minutes per call and 5 calls per day per caller number.
 
-**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
+**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`, counted over 24 hours under an advisory lock. New users only: 403 `signup_closed`, 429 `signup_limit`. Platform admins and `SIGNUP_ALLOWED_USERS` are exempt. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
 
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
 ### 6.8 No-bypass tests
-- AST scan: SIP APIs appear only in `telephony.py` / `transport.py`. `place_call` callers are only `dialer.py` and `sim/`.
+- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. LiveKit's own dial helpers are banned too, and `launch()`, `launch_batch()` and `retry_failed()` get no new callers. Temporary exceptions: `services/calls.py` and today's callers of those three (W0-3, then F2).
 - Permits: forged, expired, replayed (second consume returns 0 rows) and phone-mismatch cases are all refused.
 - Property test: every dial-capable API produces an audit row.
 - Race test: `fire_now` and `dial_loop` run concurrently on two briefs of one workspace at cap−1 → exactly one dial.
@@ -595,7 +613,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 - `ConnectorContext` carries `workspace_id`, `user_id`, `principal`, `call_id` / `run_id`, the account, http and clock;
 - `Connector.tools(account=None)` returns the tools of one connected account, or the fixed catalog without one. A tool's name, tier and parameters are per instance, so they may come from the account's settings;
 - `exchange_code(ctx, …)` and `refresh(ctx, credentials)` take an `OAuthContext` (http, clock).
-- Added by F4a, all with defaults: `ConnectorTool.personal`, `.returns_content`, `.daily_quota`; `Connector.description`, `.connect_schema`, `.hidden_settings`, `.max_accounts`, `.configured()`, `.connect()`, `.on_connected()`, `.on_removed()`; `ConnectorContext.counterpart_phone`; `Connection`; `ProviderUnauthorized`.
+- Added by F4a, all with defaults: `ConnectorTool.personal`, `.returns_content`, `.daily_quota`; `Connector.description`, `.connect_schema`, `.hidden_settings`, `.max_accounts`, `.configured()`, `.connect()`, `.on_connected()`, `.on_removed()`; `.third_party_opt_in`, `.shared_limit`; `ConnectorContext.counterpart_phone`, `.action_id` (the confirmation's id, for providers that take a reference); `ToolResult.uncertain`; `Connection`; `ProviderUnauthorized`.
 
 An account row is what enables a connector, also for those that need no credentials. Its status is `connected`, `pending` (Telegram before Start is pressed) or `error`.
 
@@ -612,6 +630,8 @@ Adding a connector takes one file and one registry line.
 - The page POSTs `/api/v1/connectors/oauth/complete {state, code}` with the user's JWT and the cookie. The backend requires `state.user_id == scope.user_id`, `hash(cookie) == cookie_nonce_hash`, an unconsumed state and TTL ≤ 10 min. Any mismatch → 400 and an audit entry.
 - No unauthenticated OAuth callback exists.
 
+**Refresh.** A refresh that has started is finished even if the tool call that needed it times out: the provider may already have replaced the refresh token.
+
 **Refresh failures (finding 20).** `invalid_grant` → account `error`, `connector.error` event, Telegram/email notice, and a "Reconnect" call-to-action in the dashboard. In calls, the tool says "Your Google connection needs reconnecting in the dashboard."
 
 ### 7.2 In-call exposure
@@ -619,20 +639,27 @@ Adding a connector takes one file and one registry line.
 - The worker calls `POST /internal/v1/tools/execute` with `X-Call-Token` (finding 23).
 - The executor requires `call.status ∈ {dialing, in_progress}`, a token-hash match, and enters `with_scope(call.workspace_id)`. It loads only that workspace's accounts.
 - The decision, and a spent confirmation, are committed before the provider is contacted: a crash can lose an action, never repeat one.
+- **Uncertain outcomes.** A timeout, a read error after sending, a 5xx or an unreadable success on a `write` or above answers `unknown`: the caller is told it may have gone through, and nothing retries it. Only a 4xx or a connection that was never made counts as "not done".
+- The worker's bridge remembers what it did. The same action asked for again within 5 minutes of the same call returns the earlier result, unless the caller said "again" since. An action interrupted by the caller runs to its end and is reported.
+- Connector tools are added after `runnable_config`, so a plan's webhook tools are settled first.
 
 ### 7.3 Policy, confirmation, PIN (finding 8)
 1. **Principal.** Personal tools require `principal == 'user'` and `principal_user_id == account.user_id`. For inbound user calls, **every tier including read** needs `pin_verified_at` when `require_pin_inbound` is set (default on).
 2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn. Defaults: read and draft `auto`, the rest `confirm`.
+   - The most specific `tool_policies` row wins: the tool, then the connector's `*`, then `connector_id='*'`, `tool_name='tier:<tier>'` (created at sign-up). `money` can never be `auto`.
+   - `sheets.append_row` is refused in calls with third parties unless the agent's `third_party_tools` names it.
    - The control plane writes the sentence; the engine speaks it word for word. The model sees neither the sentence nor the token.
-   - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. It counts only if the read-back was the agent's last turn and was not cut off. A token is for one call, tool and set of arguments, once, within 3 minutes.
-   - Once a tool that returns other people's text has answered in a call, `auto` becomes `confirm` for `write` and above, so injected text cannot act.
-   - Known limit: a "yes" said while the read-back is still playing counts.
+   - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. The lexicon is an allow-list: one word it does not know, a digit or a name makes the reply unclear, and unclear means ask again (3 read-backs at most).
+   - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and the agent said nothing since. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
+   - The question holds no "yes" or "no": on a phone line the engine drops words it has just spoken as its own echo.
+   - A token is for one call, tool and set of arguments, once, within 3 minutes.
+   - Once a tool that returns other people's text has answered in a call, or if the agent has webhook tools of its own (the worker runs those, so their answers are not seen here), `auto` becomes `confirm` for `write` and above, so injected text cannot act.
 3. **PIN is DTMF only.**
    - The engine enters `pin_capture` (STT text is dropped from transcript, LLM and monitor).
    - The worker collects `sip_dtmf_received` digits until `#` or 8 digits, then posts them to `/internal/v1/calls/{id}/pin`. The control plane verifies with argon2id.
    - The digits never appear in tool arguments, transcripts, events, webhooks or analysis.
    - A spoken PIN is rejected: "Please use the keypad."
-4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. A hard stop after 20 failures per user in 24 h requires a dashboard PIN reset. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN, so a spoofer cannot lock the real owner out of their assistant. With 6+ digits and 20 tries per day, brute force is infeasible.
+4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. No more than 20 failures per user in 24 h. Failures are forgotten after 24 h, or by a reset in the dashboard. Every new lock emits `pin.locked`, so the owner hears of it. A caller ID can be forged, so calls we placed and browser calls are counted apart from inbound ones: a spoofer can use up the inbound tries only, never lock the owner out of those. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN. With 6+ digits and 20 tries per day, brute force is infeasible.
 5. **Pre-PIN.** The neutral greeting is "Namaste, yeh Voxa assistant hai. Apna PIN keypad par daaliye." There is no name and no personal facts. The briefing hydrator does not run. After success, the control plane returns the personal context and the engine calls `add_system_note()`.
 6. **Money** always needs confirmation, plus PIN if one is set.
 7. Every decision is written to `tool_audit`. Tool results are treated as untrusted data.
@@ -642,13 +669,13 @@ Per-user accounts unless noted.
 
 | # | Adapter | Auth | Tools (tier) | Setup |
 |---|---|---|---|---|
-| W1-1 | `razorpay_links` | Platform **test** keys by default (per-user rate limit 10 links/day; webhook dedupe via `webhook_receipts`); user's own keys optional | `payment_link.create` (external_send) | Platform Razorpay test account |
+| W1-1 | `razorpay_links` | Platform **test** keys by default (10 links/day per user, and 30 in all for the platform, which is Razorpay's limit on test links; webhook dedupe via `webhook_receipts`, by event and by link; links are called test links); user's own keys optional | `payment_link.create` (external_send) | Platform Razorpay test account |
 | W1-2 | `telegram` | Platform bot; per-user chat via start code | `telegram.send_message` (external_send; own linked chat, no recipient argument) | BotFather |
-| W1-3 | `weather` | none (Open-Meteo) | `weather.forecast` (read) | none |
+| W1-3 | `weather` | none (Open-Meteo; flag `CONNECTOR_WEATHER=true`, non-commercial terms) | `weather.forecast` (read) | none |
 | W1-4 | `flight` | Platform RapidAPI (AeroDataBox); per-user 20/day | `flight.status` (read) | RapidAPI |
 | W1-5 | `webhook` | Per-endpoint secret | tier per config; HMAC; pinned-IP SSRF guard | none |
 | W1-6 | `sheets` | Google OAuth `drive.file` | `sheets.append_row` (write), `sheets.read_range` (read); one spreadsheet, made on connecting | Shared Google app |
-| W1-7 | `spotify` | OAuth | play/queue/pause (write) | Spotify app + extended quota |
+| W1-7 | `spotify` | OAuth; flag `CONNECTOR_SPOTIFY=false` | play/queue/pause (write) | Spotify app + extended quota |
 | W2-8..11 | `gcal`, `gmail` (draft/send; `email.summaries` behind `GMAIL_READ=false`), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
 | W2-12 | `rail` | Platform RapidAPI | read, graceful failure | RapidAPI |
 | W2-13 | `notion` | User token | read/write | none |
@@ -874,7 +901,7 @@ All routes are under `/api/v1` except `/internal`.
 
 | Router | Endpoints |
 |---|---|
-| me / account | `GET /me` U; `POST /me/request-approval` U; `GET /account/export` U; `DELETE /account` U (typed confirmation) |
+| me / account | `GET /me` U **(built)**; `POST /me/request-approval` U; `GET /account/export` U; `DELETE /account` U (typed confirmation) |
 | briefs | `POST /briefs` U; `GET /briefs` U; `GET/PATCH /briefs/{id}` U; `POST /briefs/{id}/schedule\|pause\|resume\|cancel\|run-now\|rerun` U; `GET /briefs/{id}/attempts` U; `POST /briefs/bulk` U; `GET /briefs/presets` U |
 | calls | `POST /calls`, `/calls/batch` U (→ briefs); retry endpoints U (idempotent); `/calls/web*` U; `GET /calls*` U |
 | campaigns | scoped; `start` flips status |
@@ -895,29 +922,30 @@ All routes are under `/api/v1` except `/internal`.
 
 ## 13. F9 simulated-call harness and latency benchmark
 
-**Harness components**
-- `SimSTT` / `SimTTS` providers. `TextCaller` sends 20 ms frames.
+**Harness components** (usage: `docs/SIM_HARNESS.md`)
+- `SimSTT` / `SimTTS` / `SimLLM` providers. `ScriptedCaller` speaks text as 20 ms frames of recorded speech plus trailing transcripts.
 - **DTMF injection** for PIN tests.
 - Personas:
   - scripted and LLM (metered);
   - red-team: cross-user data requests, spoofed caller ID with PIN guessing, push past the price floor, injection through knowledge documents, false opt-out phrases.
-- Virtual clock (`looptime`).
-- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points cover each journal step.
+- Virtual clock: our own event loop (`core/sim/vtime.py`). `looptime` does not cover `time.monotonic()` / `perf_counter()`, which the engine reads directly.
+- `FakeTelephony` implements the **frozen** `place_call(permit, plan, journal)` and drives the journal states. Scripted crash points (before and after each journal step) come from `CrashingJournal`, which wraps any `AttemptJournal`, including the database one.
 - Headless finalise under the call's scope.
-- Cost counters through `MeteredLLM`.
+- Cost counters: call cost from the engine metrics; real-LLM mode through `MeteredLLM`, off unless `SIM_LIVE_LLM=1`.
 - Scenarios in YAML.
-- Multi-user scenarios:
+- Multi-user scenarios (added with the workstream that implements each behaviour):
   - shared contact numbers across users;
   - confirmed vs unconfirmed opt-out propagation;
   - takeover attempt with cooling-off;
   - two verified users on the shared DID.
 
 **Benchmarks**
-- `bench/engine_latency.py` (offline): the CI gate is +10% at p50/p95 against `bench/baseline.json`.
-  - The baseline was captured from 79ef884.
-  - The integration engine fixes were measured against it, and the baseline is **re-recorded on integration with the delta noted** if within ±10%.
-- `bench/live_latency.py`: real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
-- `bench/knowledge_latency.py`: p95 < 300 ms with 20 workspaces.
+- `bench/engine_latency.py` (offline): the CI gate is +20 ms on modelled p50/p95 against `bench/baseline.json`.
+  - Modelled latencies (virtual time) are identical on every machine and always gated. CPU time per frame and per turn is advisory, or gated at +25% against the base commit measured in the same job on the same runner.
+  - CI runs `python -m bench.engine_latency --check` and gates modelled latency only: the committed baseline comes from another platform, so CPU time is advisory there.
+  - The baseline was recorded on integration with W0-5, after the W0-1 merge. Re-record it with the delta noted in the commit.
+- `bench/live_latency.py` (F7): real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
+- `bench/knowledge_latency.py` (B1): p95 < 300 ms with 20 workspaces.
 
 ---
 
@@ -934,13 +962,11 @@ All routes are under `/api/v1` except `/internal`.
 8. Migrations: from empty, `alembic check`, and from the prod schema dump fixture (stamp-verify path).
 
 **CI**
-- *Done:* pytest (SQLite), ruff, dashboard build, gitleaks.
-- **Remaining (W0-6):**
-  - Postgres job: `pgvector/pgvector:pg16` service, `alembic upgrade head`, `alembic check`, `pytest -m "pg or not sqlite_only"`;
-  - `isolation` required check;
-  - import-linter and lint bans (`session.get(` in api, raw SQL on tenant tables, SQL `now()` in scheduler, provider chains outside `metering`);
-  - benchmark job;
-  - image build on main.
+- pytest on a `pgvector/pgvector:pg16` service. The suite itself runs `alembic upgrade head`, `alembic check` and the role split.
+- Image build, migrate and boot (`scripts/smoke_image.sh`), dashboard build, gitleaks, ruff.
+- `lint-imports`: the §1.3 contracts.
+- `python -m scripts.lint_bans`: the §6.8 scan, `platform_read`, `session.get(` in api, raw SQL on tenant tables, SQL `now()` in `scheduler/` and `jobs/`, provider chains outside `metering`. Violations older than the rules are listed in its `EXCEPTIONS` with the workstream that removes each. An entry that no longer matches fails the check, so it is deleted in the PR that fixes the code.
+- **Isolation matrix** (`tests/isolation/`) and **offline benchmark** (§13) always run: GitHub counts a skipped required check as passed, so neither job may have `needs` or `if`.
 - Nightly: real-LLM red-team and the bargain 50-run, **budget $2/night** (`SIM_NIGHTLY_USD=2`).
 
 ---
@@ -1001,14 +1027,16 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 
 ### 16.1 Services
 - **postgres** (pgvector; `voxa_owner` / `voxa_app` roles).
-- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`).
+- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`, and is the only service that receives `MIGRATE_DATABASE_URL`).
+- control-plane, worker and migrate share one image (`voxa-ai-app:local`), so building any of them also refreshes `migrate`.
+- Needs Docker Compose 2.20.2+. The dependency on postgres is `required: false`, so an override may put postgres behind a profile.
 - **control-plane:** 1 uvicorn worker, `cpus: 1.0`, `cpu_shares: 1024`.
 - **scheduler:** `cpus: 0.75`, `cpu_shares: 512`.
 - **embedder:** `cpus: 1.0`, `cpu_shares: 256`.
 - **worker:** own healthcheck on `:8081`, `cpu_shares: 2048` (highest), no DB access, volume `worker-spool`.
 - **dashboard:** `cpu_shares: 512`.
 - **caddy.**
-- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only via `SIGNUP_OPEN=false`, a Clerk allowlist.
+- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only through the allowlist in Clerk. `SIGNUP_OPEN` (unset: closed outside local development) keeps new users out, and `SIGNUP_ALLOWED_USERS` lets named Clerk user ids in.
 
 ### 16.2 Environment variables
 New or changed variables are in bold.
@@ -1016,7 +1044,7 @@ New or changed variables are in bold.
 | Group | Variables |
 |---|---|
 | Core | ENVIRONMENT, LOG_*, DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
-| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN** |
+| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN, SIGNUP_ALLOWED_USERS** |
 | Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
 | Domain | **DOMAIN, ACME_EMAIL, PUBLIC_BASE_URL** |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |
@@ -1032,7 +1060,7 @@ New or changed variables are in bold.
 
 ### 16.3 Migration runbook (finding 18)
 1. `pg_dump -Fc` the database and `pg_dump -s` the schema. Back up `MASTER_KEY`.
-2. Switch to the pgvector image. Build the new application image but do not start it.
+2. Switch to the pgvector image. Build the new application image but do not start it. Check the override: `docker compose --profile migrate config` must succeed, and every `published` port in its output must have `host_ip: 127.0.0.1` and appear once. `config -q` is not enough: Compose appends `ports` lists unless the override says `!override`, so a second, public entry is still valid configuration.
 3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it automatically. On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
    - Only differences that 0006 knows how to reconcile are allowed.
    - If `alembic_version` is missing in prod, run `docker compose run --rm migrate alembic stamp d8b1c05e7742`, only after the diff passes.
@@ -1044,7 +1072,7 @@ New or changed variables are in bold.
 5. **Migrate.** Set `SHARED_DID` in `.env` first: 0007 moves that number to `platform`, and aborts if it matches no stored number. Then `docker compose run --rm migrate` and `docker compose run --rm migrate alembic check`.
 6. Start the services.
 7. **Admin claim.** The admin signs in once (this auto-provisions an empty `user:<admin>` workspace). Then run `scripts/claim_default_workspace.py <clerk_user_id>`, which in one transaction:
-   - asserts the auto-provisioned workspace has no tenant rows;
+   - asserts the auto-provisioned workspace holds only what sign-in put there (profile, default policies, untouched assistant);
    - deletes it;
    - sets `default.clerk_org_id='user:<admin>'`, `owner_user_id`, `trust_level='approved'`;
    - sets `users.is_platform_admin=true`.

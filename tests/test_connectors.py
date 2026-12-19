@@ -24,7 +24,7 @@ from control_plane.db.models import (
     ToolPolicy,
     UserProfile,
 )
-from control_plane.db.session import session_scope
+from tests.db import system_session
 from control_plane.security.pin import hash_pin
 from tests.connector_kit import (
     API,
@@ -158,7 +158,7 @@ async def test_oauth_round_trip_stores_encrypted_tokens(oauth_connector, provide
 
     sent = parse_qs(provider.requests[0].content.decode())
     assert sent["grant_type"] == ["authorization_code"] and len(sent["code_verifier"][0]) >= 43
-    async with session_scope() as session:
+    async with system_session() as session:
         account = (
             await session.execute(
                 select(ConnectorAccount).where(ConnectorAccount.workspace_id == person.workspace_id)
@@ -198,7 +198,7 @@ async def test_oauth_csrf_every_mismatch_is_400_and_audited(oauth_connector, pro
     assert provider.requests == []  # no code was ever exchanged
     assert await audit_of(victim) == [("oauth.complete", "denied", "unknown_state")] * 2
     assert [a[2] for a in await audit_of(attacker)] == ["cookie_mismatch", "already_used"]
-    async with session_scope() as session:
+    async with system_session() as session:
         rows = await session.execute(
             select(ConnectorAccount).where(
                 ConnectorAccount.workspace_id.in_([attacker.workspace_id, victim.workspace_id])
@@ -212,7 +212,7 @@ async def test_oauth_state_must_belong_to_the_same_user_of_the_workspace(oauth_c
     with signed_in(person):
         async with http_client() as client:
             state = await _start(client)
-            async with session_scope() as session:
+            async with system_session() as session:
                 await session.execute(
                     update(OAuthState).where(OAuthState.state == state).values(user_id="somebody-else")
                 )
@@ -228,7 +228,7 @@ async def test_oauth_state_expires_and_works_once(oauth_connector, provider):  #
     with signed_in(person):
         async with http_client() as client:
             state = await _start(client)
-            async with session_scope() as session:
+            async with system_session() as session:
                 await session.execute(
                     update(OAuthState)
                     .where(OAuthState.state == state)
@@ -384,7 +384,7 @@ async def test_a_refresh_that_has_started_is_finished(oauth_connector, provider,
 async def test_credentials_from_another_master_key_need_a_reconnect(fake):
     person = await new_person()
     account_id = await add_account(person, "fake", credentials={"key": SECRET})
-    async with session_scope() as session:
+    async with system_session() as session:
         await session.execute(
             update(ConnectorAccount).where(ConnectorAccount.id == account_id).values(ciphertext="garbage")
         )
@@ -522,7 +522,7 @@ async def test_money_needs_confirmation_and_the_pin_when_one_is_set(fake):
     call = await new_call(person)
     async with http_client() as client:
         assert (await run(client, call, "fake.pay", {"text": "x"}))["status"] == "pin_required"
-        async with session_scope() as session:
+        async with system_session() as session:
             await session.execute(
                 update(Call).where(Call.id == call[0]).values(pin_verified_at=datetime.now(timezone.utc))
             )
@@ -621,7 +621,7 @@ async def test_no_and_expiry_and_a_newer_readback_close_a_confirmation(fake):
         second = (await run(client, call, "fake.send", {"text": "a"}))["confirmation_token"]
         third = (await run(client, call, "fake.send", {"text": "b"}))["confirmation_token"]
         assert await gone(second)  # a yes can only mean the last sentence read out
-        async with session_scope() as session:
+        async with system_session() as session:
             await session.execute(
                 update(PendingConfirmation)
                 .where(PendingConfirmation.call_id == call[0])
@@ -800,7 +800,7 @@ async def test_every_decision_is_audited_without_secrets(fake):
     ]
     assert page[0]["id"] == rows[1]["id"]
     assert "4821" not in str(rows) and "4111" not in str(rows)
-    async with session_scope() as session:
+    async with system_session() as session:
         kept = (
             await session.execute(select(ToolAudit).where(ToolAudit.workspace_id == person.workspace_id))
         ).scalars()
@@ -855,7 +855,7 @@ def test_schema_validation():
 async def test_a_profile_of_another_workspace_is_never_consulted(fake):
     person, other = await new_person(), await new_person(require_pin_inbound=False)
     await add_account(person, "fake")
-    async with session_scope() as session:
+    async with system_session() as session:
         assert (await session.get(UserProfile, other.user_id)).require_pin_inbound is False
     call = await new_call(person, direction="inbound")
     async with http_client() as client:

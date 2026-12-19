@@ -34,10 +34,11 @@ from control_plane.db.models import (  # noqa: E402
     UserProfile,
     Workspace,
 )
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import init_db  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from control_plane.security.calltoken import mint_call_token  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
+from tests.db import system_session  # noqa: E402
 
 API = "/api/v1"
 INTERNAL = "/internal/v1"
@@ -68,11 +69,12 @@ async def new_person(*, pin_hash: str | None = None, profile: bool = True, **fie
     """A signed-up user with their own workspace."""
     await ready()
     tag = uuid.uuid4().hex
-    async with session_scope() as session:
+    async with system_session() as session:
         user = User(external_id=f"user_{tag}", email=f"{tag}@example.com")
         workspace = Workspace(name=tag, clerk_org_id=f"user:{tag}")
         session.add_all([user, workspace])
         await session.flush()
+        workspace.owner_user_id = user.id
         if profile:
             session.add(
                 UserProfile(user_id=user.id, workspace_id=workspace.id, pin_hash=pin_hash, **fields)
@@ -83,11 +85,11 @@ async def new_person(*, pin_hash: str | None = None, profile: bool = True, **fie
 @contextmanager
 def signed_in(person: Person):
     """Requests through the app are ``person``'s."""
-    app.dependency_overrides[deps.resolve_scope] = lambda: person.scope
+    app.dependency_overrides[deps.identify] = lambda: person.scope
     try:
         yield
     finally:
-        app.dependency_overrides.pop(deps.resolve_scope, None)
+        app.dependency_overrides.pop(deps.identify, None)
 
 
 def http_client(**kwargs) -> AsyncClient:
@@ -102,7 +104,7 @@ async def new_call(
     fields.setdefault("phone_number", None if direction == "web" else PHONE)
     if principal == "user":
         fields.setdefault("principal_user_id", person.user_id)
-    async with session_scope() as session:
+    async with system_session() as session:
         call = Call(
             id=str(uuid.uuid4()), workspace_id=person.workspace_id, principal=principal,
             direction=direction, status=status, call_token_hash=token_hash, **fields,
@@ -112,7 +114,7 @@ async def new_call(
 
 
 async def add_account(person: Person, connector_id: str, *, credentials=None, auth_kind="none", **fields) -> str:
-    async with session_scope() as session:
+    async with system_session() as session:
         account = ConnectorAccount(
             workspace_id=person.workspace_id, user_id=person.user_id, connector_id=connector_id,
             auth_kind=auth_kind, ciphertext=accounts.seal(credentials or {}), **fields,
@@ -123,7 +125,7 @@ async def add_account(person: Person, connector_id: str, *, credentials=None, au
 
 
 async def get_account(account_id: str) -> ConnectorAccount:
-    async with session_scope() as session:
+    async with system_session() as session:
         return (
             await session.execute(select(ConnectorAccount).where(ConnectorAccount.id == account_id))
         ).scalar_one()
@@ -131,7 +133,7 @@ async def get_account(account_id: str) -> ConnectorAccount:
 
 async def audit_of(person: Person) -> list[tuple[str, str, str | None]]:
     """(tool, decision, reason), oldest first."""
-    async with session_scope() as session:
+    async with system_session() as session:
         rows = await session.execute(
             select(ToolAudit).where(ToolAudit.workspace_id == person.workspace_id).order_by(ToolAudit.id)
         )

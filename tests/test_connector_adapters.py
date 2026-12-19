@@ -22,7 +22,7 @@ from control_plane.connectors import registry
 from control_plane.connectors.adapters import razorpay
 from control_plane.connectors.base import ConnectorTool, RiskTier
 from control_plane.db.models import ConnectorAccount, PendingConfirmation, UserProfile
-from control_plane.db.session import session_scope
+from tests.db import system_session
 from core.utils import outbound
 from core.config.settings import get_settings
 from tests.connector_kit import (
@@ -217,7 +217,7 @@ async def test_flight_status(provider):  # noqa: F811
     assert [o["status"] for o in others] == ["failed"] * 3 and len(provider.requests) == 4
     assert "rapid-key" not in str(others)
     # Our key was refused: the user has nothing to reconnect.
-    async with session_scope() as session:
+    async with system_session() as session:
         account = (
             await session.execute(
                 select(ConnectorAccount).where(ConnectorAccount.workspace_id == person.workspace_id)
@@ -240,7 +240,7 @@ async def _telegram_update(client, text, *, update_id, chat=CHAT, secret="telegr
 
 
 async def _profile_chat(person):
-    async with session_scope() as session:
+    async with system_session() as session:
         return (
             await session.execute(select(UserProfile.telegram_chat_id).where(UserProfile.user_id == person.user_id))
         ).scalar_one()
@@ -415,7 +415,7 @@ async def test_one_confirmation_is_one_razorpay_reference(provider):  # noqa: F8
         call = await new_call(person, direction="outbound")
         for _ in range(2):
             await run_confirmed(client, call, "payment_link.create", {"amount_rupees": 5, "description": "x"})
-    async with session_scope() as session:
+    async with system_session() as session:
         ids = set(
             (
                 await session.execute(
@@ -848,21 +848,3 @@ async def test_spotify_is_off_and_weather_on_until_the_owner_decides(monkeypatch
     monkeypatch.setattr(get_settings(), "connector_spotify", False)
     monkeypatch.setattr(get_settings(), "connector_weather", False)
     assert not {"spotify", "weather"} & {c.id for c in registry.catalog()}
-
-
-async def test_the_registered_isolation_resource_holds():
-    """Until the generated matrix exists (W0-T), run this resource's rows of it here."""
-    from tests.isolation.registry import RESOURCE_FACTORIES
-
-    resource = RESOURCE_FACTORIES["connector_account"]
-    alice, bob = await new_person(), await new_person()
-    async with http_client() as client:
-        with signed_in(alice):
-            owned = await resource.factory(client)
-        with signed_in(bob):
-            for method, path in resource.routes:
-                assert (await client.request(method, path.format(id=owned))).status_code == 404
-            for path in resource.listings:
-                assert owned not in (await client.get(path)).text
-        with signed_in(alice):
-            assert owned in (await client.get(resource.listings[0])).text

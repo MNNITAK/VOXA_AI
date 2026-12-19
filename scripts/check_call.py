@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from control_plane.db.models import Call
 from control_plane.db.session import dispose_db, session_scope
+from control_plane.tenancy import system_scope
 from core.engine.turn import BargeInGate
 
 #: A turn that repeats this fraction of the previous turn's words is the
@@ -182,14 +183,15 @@ def report(row: dict[str, Any]) -> bool:
 
 
 async def fetch(call_id: str | None, last: int) -> list[dict[str, Any]]:
-    """Newest first: calls whose id starts with ``call_id``, else the ``last`` finished ones."""
+    """Newest first, whichever workspace: calls whose id starts with ``call_id``, else the ``last`` finished ones."""
     query = select(Call.__table__).order_by(Call.started_at.desc().nulls_last())
     if call_id:
         query = query.where(Call.id.startswith(call_id, autoescape=True))
     else:
         query = query.where(Call.started_at.is_not(None), Call.ended_at.is_not(None)).limit(last)
-    async with session_scope() as session:
-        return [dict(row) for row in (await session.execute(query)).mappings()]
+    with system_scope("scripts.check_call"):  # any workspace's call
+        async with session_scope() as session:
+            return [dict(row) for row in (await session.execute(query)).mappings()]
 
 
 async def _fetch_once(call_id: str | None, last: int) -> list[dict[str, Any]]:

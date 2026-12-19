@@ -16,6 +16,7 @@ import type {
   EnumOption,
   Language,
   LiveCall,
+  Me,
   Paginated,
   PhoneNumber,
   Pipeline,
@@ -51,6 +52,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.body && !(init.body instanceof FormData)
         ? { "Content-Type": "application/json" }
         : {}),
+      // A new workspace takes its timezone from here.
+      "X-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone ?? "",
       ...init?.headers,
     },
   });
@@ -106,6 +109,8 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 }
 
 export const api = {
+  /** Who is signed in. `/admin` routes answer 403 unless `is_platform_admin`. */
+  me: () => get<Me>("/me"),
   connectors: {
     /** `code` is null when the user declined at the provider. */
     completeOAuth: (state: string, code: string | null) =>
@@ -145,23 +150,23 @@ export const api = {
   },
 
   credentials: {
-    list: () => get<CredentialStatus[]>("/credentials"),
+    list: () => get<CredentialStatus[]>("/admin/credentials"),
     save: (provider: string, secret: string, label = "", settings: Record<string, unknown> = {}) =>
-      put<CredentialStatus>("/credentials", { provider, secret, label, settings }),
+      put<CredentialStatus>("/admin/credentials", { provider, secret, label, settings }),
     verify: (provider: string) =>
-      post<{ provider: string; ok: boolean; error: string | null }>(`/credentials/${provider}/verify`),
-    remove: (provider: string) => del(`/credentials/${provider}`),
+      post<{ provider: string; ok: boolean; error: string | null }>(`/admin/credentials/${provider}/verify`),
+    remove: (provider: string) => del(`/admin/credentials/${provider}`),
   },
 
   providers: {
     list: (modality?: string) => get<ProviderInfo[]>(`/providers${query({ modality })}`),
     health: () =>
-      get<{ breakers: BreakerSnapshot[]; unhealthy: string[]; degraded: string[] }>("/providers/health"),
-    resetBreakers: (key?: string) => post(`/providers/health/reset${query({ key })}`),
+      get<{ breakers: BreakerSnapshot[]; unhealthy: string[]; degraded: string[] }>("/admin/providers/health"),
+    resetBreakers: (key?: string) => post(`/admin/providers/health/reset${query({ key })}`),
     voices: (provider: string, language?: string) =>
       get<Voice[]>(`/providers/voices${query({ provider, language })}`),
     testChain: (modality: string, chain: ProviderChain, sample?: string, language?: string) =>
-      post<ChainTestResult>("/providers/test-chain", { modality, chain, sample, language }),
+      post<ChainTestResult>("/admin/providers/test-chain", { modality, chain, sample, language }),
     recommended: (language: string) =>
       get<{
         language: string;
@@ -243,12 +248,12 @@ export const api = {
   numbers: {
     list: () => get<PhoneNumber[]>("/numbers"),
     add: (body: { e164: string; label?: string; agent_id?: string | null }) =>
-      post<PhoneNumber>("/numbers", body),
+      post<PhoneNumber>("/admin/numbers", body),
     update: (id: string, body: Partial<PhoneNumber>) => patch<PhoneNumber>(`/numbers/${id}`, body),
-    remove: (id: string) => del(`/numbers/${id}`),
+    remove: (id: string) => del(`/admin/numbers/${id}`),
     inboundStatus: () =>
       get<{ configured: boolean; trunks: Array<{ id: string; name: string; numbers: string[] }>; rules: Array<{ id: string; name: string }>; problem?: string }>(
-        "/numbers/telephony/inbound-status",
+        "/admin/numbers/telephony/inbound-status",
       ),
   },
 

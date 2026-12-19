@@ -22,7 +22,7 @@ from core.providers.base import (
     STTStream,
     Transcript,
 )
-from core.providers.http import HTTPClient
+from core.providers.http import HTTPClient, path_segment
 from core.providers.registry import register
 from core.providers.stt.buffered import BufferedSTTStream
 from core.providers.stt.openai import pcm_to_wav
@@ -81,7 +81,7 @@ class AzureSTT(STTProvider):
     ) -> Transcript:
         key = self.require_credential()
         lang = languages.get(language).code_for(self.id)
-        mode = self.model or "conversation"
+        mode = path_segment(self.model or "conversation", what="model", provider=self.id)
 
         path = (
             f"/speech/recognition/{mode}/cognitiveservices/v1"

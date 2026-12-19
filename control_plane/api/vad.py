@@ -20,17 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.db.models import Call
 from control_plane.db.session import get_session
 from control_plane.services import vad as service
+from control_plane.tenancy.queries import require_scoped
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/calls", tags=["vad"])
-
-
-async def _require_call(session: AsyncSession, call_id: str) -> Call:
-    call = await session.get(Call, call_id)
-    if call is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} not found")
-    return call
 
 
 @router.get("/{call_id}/vad")
@@ -38,7 +32,7 @@ async def overview(
     call_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Header for the debugger: configuration, rollup and issue list."""
-    await _require_call(session, call_id)
+    await require_scoped(session, Call, call_id)
     row = await service.get_session_row(session, call_id)
     if row is None:
         return {"call_id": call_id, "available": False}
@@ -76,7 +70,7 @@ async def series(
     budget, at which point this returns raw 20 ms frames and ``bucketed`` goes
     false — the same endpoint serves both ends of the zoom range.
     """
-    await _require_call(session, call_id)
+    await require_scoped(session, Call, call_id)
     row = await service.get_session_row(session, call_id)
     config = dict(row.config) if row else {}
 
@@ -106,7 +100,7 @@ async def frames(
     Window-bounded and capped on purpose: this is what the inspector calls
     when someone clicks a point, not a bulk export.
     """
-    await _require_call(session, call_id)
+    await require_scoped(session, Call, call_id)
     if to_ms < from_ms:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "to_ms must be >= from_ms")
 
@@ -135,7 +129,7 @@ async def segments(
     call_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Speech runs, for the state band and for jumping between utterances."""
-    await _require_call(session, call_id)
+    await require_scoped(session, Call, call_id)
     row = await service.get_session_row(session, call_id)
     config = dict(row.config) if row else {}
     all_frames = await service.load_frames(session, call_id, config=config)
@@ -150,4 +144,5 @@ async def segments(
 @router.delete("/{call_id}/vad", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def purge(call_id: str, session: AsyncSession = Depends(get_session)) -> None:
     """Drop a call's trace. The manual half of a retention policy."""
+    await require_scoped(session, Call, call_id)
     await service.purge(session, call_id)

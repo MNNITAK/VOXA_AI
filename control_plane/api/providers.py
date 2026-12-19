@@ -1,4 +1,8 @@
-"""Provider catalogue, health and failover-chain testing."""
+"""Provider catalogue, and for admins health, failover-chain testing and profiles.
+
+Provider keys are the platform's and shared. Users see what exists and what
+suits a language; anything that shows or exercises the keys is under ``/admin``.
+"""
 
 from __future__ import annotations
 
@@ -11,10 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import Scope
 from control_plane.api.schemas import ChainTestRequest, ProviderProfileIn
 from control_plane.db.models import ProviderProfile
 from control_plane.db.session import get_session
 from control_plane.services import credentials as credential_service
+from control_plane.tenancy.queries import locate
 from core.config import languages
 from core.config.enums import Modality
 from core.providers import registry
@@ -24,6 +30,9 @@ from core.providers.chain import BREAKERS
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/providers", tags=["providers"])
+
+#: Mounted under ``/admin``, in system scope.
+admin_router = APIRouter(prefix="/providers", tags=["admin"])
 
 
 @router.get("")
@@ -61,7 +70,7 @@ async def list_providers(modality: str | None = Query(default=None)) -> list[dic
     ]
 
 
-@router.get("/health")
+@admin_router.get("/health")
 async def provider_health() -> dict[str, Any]:
     """Live circuit-breaker state.
 
@@ -79,7 +88,7 @@ async def provider_health() -> dict[str, Any]:
     }
 
 
-@router.post("/health/reset")
+@admin_router.post("/health/reset")
 async def reset_breakers(key: str | None = None) -> dict[str, str]:
     """Manually close a circuit breaker after fixing the underlying problem."""
     BREAKERS.reset(key)
@@ -89,6 +98,7 @@ async def reset_breakers(key: str | None = None) -> dict[str, str]:
 @router.get("/voices")
 async def list_voices(
     provider: str,
+    scope: Scope,
     language: str | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> list[dict[str, Any]]:
@@ -101,7 +111,9 @@ async def list_voices(
     if not secret:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"no credential stored for '{provider}' - add one on the Credentials page",
+            f"no credential stored for '{provider}' - add one on the Credentials page"
+            if scope.is_platform_admin
+            else f"voices from '{provider}' are not available",
         )
 
     instance = registry.get_class(Modality.TTS, provider)(
@@ -110,7 +122,9 @@ async def list_voices(
     try:
         voices = await instance.list_voices(language)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"provider error: {exc}") from exc
+        logger.warning("listing %s voices failed: %s", provider, exc)
+        detail = f"provider error: {exc}" if scope.is_platform_admin else "the provider did not answer"
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail) from exc
     finally:
         await instance.aclose()
 
@@ -129,7 +143,7 @@ async def list_voices(
     ]
 
 
-@router.post("/test-chain")
+@admin_router.post("/test-chain")
 async def test_chain(
     payload: ChainTestRequest, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
@@ -170,7 +184,7 @@ async def test_chain(
         instance = registry.get_class(modality, link.provider)(
             credential=secret,
             model=link.model,
-            **{**resolver.options_for(link.provider), **link.options},
+            **{**resolver.options_for(link.provider), **registry.link_options(link)},
         )
         started = time.perf_counter()
 
@@ -258,7 +272,7 @@ async def _probe(modality: Modality, instance: Any, payload: ChainTestRequest) -
 # --------------------------------------------------------------------------- #
 
 
-@router.get("/profiles")
+@admin_router.get("/profiles")
 async def list_profiles(
     modality: str | None = None, session: AsyncSession = Depends(get_session)
 ) -> list[dict[str, Any]]:
@@ -279,7 +293,7 @@ async def list_profiles(
     ]
 
 
-@router.post("/profiles", status_code=status.HTTP_201_CREATED)
+@admin_router.post("/profiles", status_code=status.HTTP_201_CREATED)
 async def create_profile(
     payload: ProviderProfileIn, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
@@ -295,11 +309,11 @@ async def create_profile(
     return {"id": profile.id, "name": profile.name}
 
 
-@router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+@admin_router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_profile(
     profile_id: str, session: AsyncSession = Depends(get_session)
 ) -> None:
-    profile = await session.get(ProviderProfile, profile_id)
+    profile = await locate(session, ProviderProfile, profile_id)
     if profile is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "profile not found")
     await session.delete(profile)

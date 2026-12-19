@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 
 from control_plane.db.models import Call, PinAttempt, ToolAudit
 from control_plane.db.session import session_scope
+from tests.db import system_session
 from control_plane.security import pin as pin_module
 from control_plane.security.pin import InvalidPin, check_pin, clear_lockout, hash_pin
 from core.engine.tools.bridge import PIN_PROMPT, PIN_TIMED_OUT, PinCollector
@@ -26,7 +27,7 @@ async def _press(client, call, digits):
 
 
 async def _verified_at(call_id):
-    async with session_scope() as session:
+    async with system_session() as session:
         return (await session.execute(select(Call.pin_verified_at).where(Call.id == call_id))).scalar_one()
 
 
@@ -77,7 +78,7 @@ async def test_digits_appear_nowhere(caplog):
             ]
     assert [b.status_code for b in bodies] == [200, 200, 422, 422, 422]
     seen = caplog.text + "".join(b.text for b in bodies)
-    async with session_scope() as session:
+    async with system_session() as session:
         row = (await session.execute(select(Call).where(Call.id == call[0]))).scalar_one()
         seen += str(row.call_metadata) + str(row.events) + str(row.transcript)
         seen += str([vars(a) for a in (await session.execute(select(PinAttempt))).scalars()])
@@ -200,7 +201,7 @@ async def test_parallel_guesses_do_not_beat_the_limit(monkeypatch):
     monkeypatch.setattr(pin_module, "_matches", lambda pin_hash, digits: False)
     person = await new_person(pin_hash=PIN_HASH)
     await asyncio.gather(*(_try(person, WRONG, START) for _ in range(10)))
-    async with session_scope() as session:
+    async with system_session() as session:
         recorded = await session.execute(
             select(func.count()).select_from(PinAttempt).where(PinAttempt.user_id == person.user_id)
         )

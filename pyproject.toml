@@ -14,3 +14,115 @@ select = ["E9", "F"]
 # Follow-up: 15 unused imports remain (some are deliberate re-exports or
 # availability probes). Fix or mark with `# noqa: F401`, then drop this.
 ignore = ["F401"]
+
+# ---------------------------------------------------------------------------
+#  Dependency directions (docs/ARCHITECTURE.md §1.3). Run: lint-imports
+#
+#  Layers in (parentheses) are packages later workstreams add; they are checked
+#  from the moment they exist. An `ignore_imports` entry is a temporary
+#  exception: name the workstream that removes it. lint-imports fails on entries
+#  that no longer match, so they cannot outlive the violation.
+# ---------------------------------------------------------------------------
+[tool.importlinter]
+root_packages = ["core", "control_plane", "worker", "scripts"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "core-is-the-base"
+name = "core imports neither the control plane nor the worker"
+type = "forbidden"
+source_modules = ["core"]
+# bench, embedder and tests are not root packages; they are matched as externals.
+forbidden_modules = ["control_plane", "worker", "scripts", "bench", "embedder", "tests"]
+
+[[tool.importlinter.contracts]]
+id = "worker-uses-core-only"
+name = "worker imports only core"
+type = "forbidden"
+source_modules = ["worker"]
+forbidden_modules = ["control_plane", "scripts", "bench", "embedder", "tests"]
+
+[[tool.importlinter.contracts]]
+id = "control-plane-is-not-a-tool"
+name = "the control plane imports no worker, script, benchmark or test code"
+type = "forbidden"
+source_modules = ["control_plane"]
+forbidden_modules = ["worker", "scripts", "bench", "embedder", "tests"]
+
+[[tool.importlinter.contracts]]
+id = "nothing-imports-api"
+name = "nothing but the app entry point imports control_plane.api"
+type = "protected"
+protected_modules = ["control_plane.api"]
+allowed_importers = ["control_plane.main"]
+
+[[tool.importlinter.contracts]]
+id = "control-plane-layers"
+name = "api -> domain packages -> leaf modules -> db.models"
+type = "layers"
+containers = ["control_plane"]
+layers = [
+  "main",
+  "api",
+  "services : connectors : compliance.gate : briefs : (compliance.costguard) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "tenancy : metering : auth : crypto : events.outbox : events.types : compliance.audit : compliance.permit : (jobs) : (security)",
+  "db.models",
+]
+# A new package must be placed in a layer above, or this contract fails.
+# compliance, events and db span layers, so their submodules are listed instead.
+exhaustive = true
+exhaustive_ignores = ["compliance", "events", "db"]
+
+# db.models is the bottom layer above. The rest of db may use leaf modules (the
+# tenancy guard is installed on the session) but no domain package.
+[[tool.importlinter.contracts]]
+id = "db-knows-no-domain"
+name = "db imports no domain package"
+type = "layers"
+containers = ["control_plane"]
+layers = [
+  "main : api : services : connectors : briefs : compliance.gate : (compliance.costguard) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "db",
+]
+
+# What the scheduler itself may import is in scripts/lint_bans.py.
+[[tool.importlinter.contracts]]
+id = "scheduler-direction"
+name = "scheduler -> briefs, compliance, jobs, services.telephony, never back"
+type = "layers"
+containers = ["control_plane"]
+layers = ["(scheduler)", "briefs : compliance : (jobs) : services.telephony"]
+
+[[tool.importlinter.contracts]]
+id = "telephony-knows-permits-only"
+name = "services.telephony imports only compliance.permit from the control plane"
+type = "layers"
+containers = ["control_plane"]
+layers = [
+  "main : api : auth : briefs : connectors : db : events : metering : tenancy : compliance.audit : compliance.gate : (compliance.costguard) : services.analytics : services.bootstrap : services.calls : services.contacts : services.credentials : services.inbound : services.monitor : services.users : services.vad : (scheduler) : (sim) : (jobs) : (security) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "services.telephony",
+  "compliance.permit",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-direct-provider-adapters"
+name = "the control plane never imports a provider adapter or SDK directly"
+type = "forbidden"
+source_modules = ["control_plane"]
+forbidden_modules = [
+  "core.providers.llm",
+  "core.providers.stt",
+  "core.providers.tts",
+  "anthropic",
+  "assemblyai",
+  "cartesia",
+  "cohere",
+  "deepgram",
+  "elevenlabs",
+  "groq",
+  "litellm",
+  "mistralai",
+  "openai",
+  "sarvamai",
+]
+allow_indirect_imports = true

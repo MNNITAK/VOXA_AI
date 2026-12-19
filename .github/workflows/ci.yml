@@ -28,8 +28,7 @@ jobs:
     timeout-minutes: 20
     # No secrets needed. tests/conftest.py disables the .env file, creates a
     # private database per pytest process on this server (TEST_DATABASE_URL),
-    # builds it with `alembic upgrade head` and drops it afterwards. The
-    # remaining CI work (isolation check, lint bans, import-linter) is W0-6's.
+    # builds it with `alembic upgrade head` and drops it afterwards.
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -59,8 +58,70 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          # For tests/test_import_contracts.py; same version as the lint job.
+          pip install import-linter==2.18
       - name: pytest
         run: pytest -q
+
+  isolation:
+    name: Isolation matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: voxa
+          POSTGRES_PASSWORD: voxa
+          POSTGRES_DB: voxa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U voxa -d voxa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://voxa:voxa@127.0.0.1:5432/voxa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Isolation matrix
+        # pytest exits 5, and so fails, when it collects no tests.
+        run: pytest -q tests/isolation
+
+  benchmark:
+    name: Engine latency benchmark (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Gate modelled latency (CPU time is advisory)
+        # Modelled latency runs in virtual time, so it is the same on every
+        # machine and is gated. The committed baseline was recorded on another
+        # platform, so the CPU numbers are printed and never fail this job.
+        # To gate CPU as well, record the base commit on this runner first
+        # (fetch-depth: 0 above), then compare with it in this job:
+        #   git worktree add ../base "$BASE_SHA"
+        #   (cd ../base && python -m bench.engine_latency --out "$RUNNER_TEMP/base.json")
+        #   python -m bench.engine_latency --check --cpu-baseline "$RUNNER_TEMP/base.json"
+        run: |
+          test -f bench/baseline.json
+          echo "::notice::gated: modelled latency. Advisory only: CPU time (baseline is from another machine)"
+          python -m bench.engine_latency --check
 
   image:
     name: Image builds and boots
@@ -72,7 +133,7 @@ jobs:
         run: bash scripts/smoke_image.sh
 
   lint:
-    name: Ruff
+    name: Ruff, lint bans, import contracts
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -80,10 +141,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install ruff
-        run: pip install ruff==0.17.8
+      # All three read the source without importing it: no app dependencies.
+      - name: Install linters
+        run: pip install ruff==0.17.8 import-linter==2.18
       - name: ruff check
         run: ruff check --output-format=github .
+      - name: Lint bans (scripts/lint_bans.py)
+        if: ${{ !cancelled() }}
+        run: python -m scripts.lint_bans
+      - name: Import contracts (pyproject.toml)
+        if: ${{ !cancelled() }}
+        run: lint-imports
 
   dashboard:
     name: Dashboard lint + build
