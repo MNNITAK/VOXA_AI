@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, Workspace
 from control_plane.security.calltoken import mint_call_token
 from core.briefs.plan import CallPlan
@@ -30,6 +31,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     """
     workspace = await session.get(Workspace, call.workspace_id)
     metadata = without_plan(call.call_metadata)
+    config = await with_connector_tools(session, call, config)
 
     plan = CallPlan(
         call_id=call.id,

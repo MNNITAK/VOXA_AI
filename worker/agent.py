@@ -41,6 +41,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
+from worker import connector_tools
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.reporter import MonitorReporter
 from worker.transport import LiveKitTransport
@@ -235,6 +236,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     # The transport satisfies the CallControl protocol, so the transfer and
     # hangup tools work without the engine knowing about LiveKit.
     session.tools.context.call_control = transport
+    connector_tools.install(
+        session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
+    )
 
     await reporter.attach(session)
 

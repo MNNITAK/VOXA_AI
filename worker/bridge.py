@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 TIMEOUT_S = 5.0
 #: Waits before the second and third attempts.
 RETRY_DELAYS_S = (0.25, 0.75)
+#: For connector tools. Above the control plane's own limit for one (12 s).
+TOOL_TIMEOUT_S = 14.0
 #: How long fetched provider keys are reused. Short, so a rotated key is picked
 #: up; only helps when one worker process runs several jobs.
 CREDENTIALS_TTL_S = 60.0
@@ -87,6 +89,24 @@ class ControlPlaneClient:
         await self._request(
             "POST", f"/calls/{call_id}/ended", call_token=call_token, json=result, retry=False
         )
+
+    async def post_private(self, path: str, call_token: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A request whose content must not reach a log line: tool arguments, PIN digits.
+
+        Errors carry only the status. Not retried: it may have been done.
+        """
+        async with httpx.AsyncClient(timeout=TOOL_TIMEOUT_S, transport=self._transport) as client:
+            try:
+                response = await client.post(
+                    f"{self.base_url}/internal/v1{path}",
+                    headers={**self._headers, "X-Call-Token": call_token},
+                    json=body,
+                )
+            except httpx.HTTPError as exc:
+                raise ControlPlaneError(f"unreachable: {type(exc).__name__}") from None
+        if response.status_code >= 400:
+            raise ControlPlaneError(f"HTTP {response.status_code}", status=response.status_code)
+        return response.json()
 
     async def _request(
         self,
