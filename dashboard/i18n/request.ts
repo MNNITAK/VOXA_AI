@@ -9,13 +9,9 @@
 import { cookies } from "next/headers";
 import { getRequestConfig } from "next-intl/server";
 
-import en from "@/messages/en.json";
-import hi from "@/messages/hi.json";
+import { MESSAGES } from "@/messages";
 
-import { DEFAULT_LOCALE, LOCALE_COOKIE, isLocale, type Locale } from "./locales";
-
-// Typed against English, so a missing Hindi message fails the type check.
-const MESSAGES: Record<Locale, typeof en> = { en, hi };
+import { DEFAULT_LOCALE, LOCALE_COOKIE, isLocale } from "./locales";
 
 export default getRequestConfig(async () => {
   const chosen = (await cookies()).get(LOCALE_COOKIE)?.value;
