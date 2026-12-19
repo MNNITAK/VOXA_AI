@@ -45,12 +45,20 @@ class JobRunner:
         self._served: dict[str, int] = {}
         self._turn = itertools.count(1)
 
-    async def run(self, stop: asyncio.Event) -> None:
-        """Claim and run until ``stop`` is set, then let running jobs finish."""
+    async def run(self, stop: asyncio.Event, *, alive: Callable[[], None] = lambda: None) -> None:
+        """Claim and run until ``stop`` is set, then let running jobs finish.
+
+        ``alive`` is called after every pass, unless all slots hold the same jobs
+        as before.
+        """
+        before: set[asyncio.Task[None]] = set()
         while not stop.is_set():
             claimed = 0
             try:
                 claimed = await self._start_due()
+                if len(self._running) < self.slots or self._running != before:
+                    alive()
+                before = set(self._running)
             except Exception:  # noqa: BLE001 - the database may be away for a while
                 logger.exception("could not claim jobs")
             if claimed and len(self._running) < self.slots:

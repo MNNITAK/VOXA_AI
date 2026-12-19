@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, or_, select, tuple_
@@ -100,10 +101,11 @@ async def _jobs(before: datetime) -> int:
     return len(ids)
 
 
-async def run(stop: asyncio.Event) -> None:
+async def run(stop: asyncio.Event, *, alive: Callable[[], None] = lambda: None) -> None:
     while not stop.is_set():
         try:
             await purge_once()
+            alive()
         except Exception:  # noqa: BLE001 - the next pass deletes it
             logger.exception("could not delete old events")
         with contextlib.suppress(asyncio.TimeoutError):
