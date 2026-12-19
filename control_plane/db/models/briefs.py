@@ -155,6 +155,9 @@ class BriefAttempt(Base, TimestampMixin, WorkspaceMixin):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     call_status: Mapped[str | None] = mapped_column(String(24))
     sip_status_code: Mapped[int | None] = mapped_column(Integer)
+    #: The carrier had no channel: its answer came at once and nothing rang. Such
+    #: an attempt counts towards no limit.
+    refused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     audit_id: Mapped[int | None] = mapped_column(BigInteger)
     error: Mapped[str | None] = mapped_column(Text)
 

@@ -239,6 +239,8 @@ async def finalise(
             await settle.settle(
                 session, call, attempt, brief, answered=call.answered_at is not None, now=now
             )
+            if attempt.refused_at is not None:  # the report has counted it
+                await _record_usage(session, call, attempt, answered=False, now=now)
         return call
 
     # The worker can only report an answer it saw; a SIP code of 300 and up on
@@ -456,10 +458,11 @@ async def _record_usage(
     if not happened:
         return
     seconds = call.duration_s if answered or call.direction != CallDirection.OUTBOUND else 0.0
+    refused = attempt is not None and attempt.refused_at is not None and not answered
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (
-        (UsageCategory.CALLS, 1),
+        (UsageCategory.CALLS, 0 if refused else 1),
         (UsageCategory.SECONDS, round(seconds, 3)),
         (UsageCategory.USD, round(call.cost_total, 6)),
     ):

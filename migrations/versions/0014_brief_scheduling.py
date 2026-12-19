@@ -1,4 +1,4 @@
-"""0014: brief priority, and since when it is put off or failing
+"""0014: brief priority, since when it is put off or failing, refused attempts
 
 ARCHITECTURE §5.2, §5.3.
 
@@ -22,9 +22,11 @@ def upgrade() -> None:
     op.add_column("call_briefs", sa.Column("deferred_since", sa.DateTime(timezone=True), nullable=True))
     op.add_column("call_briefs", sa.Column("failing_since", sa.DateTime(timezone=True), nullable=True))
     op.add_column("call_briefs", sa.Column("priority", sa.Integer(), server_default="100", nullable=False))
+    op.add_column("brief_attempts", sa.Column("refused_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column("brief_attempts", "refused_at")
     op.drop_column("call_briefs", "priority")
     op.drop_column("call_briefs", "failing_since")
     op.drop_column("call_briefs", "deferred_since")

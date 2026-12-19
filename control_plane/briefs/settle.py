@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import random
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -60,6 +61,8 @@ PERSONAL_GRACE_S = 15 * 60.0
 #: have rung, whatever the code says, and then it is not rung again.
 REFUSED_WITHIN_S = 5.0
 CONGESTED_RETRY_S, CONGESTED_RETRY_MAX_S = 15.0, 120.0
+#: Wake-ups refused together must not all come back together.
+JITTER = 0.4
 
 
 async def announce(
@@ -294,7 +297,9 @@ async def _after_no_answer(
     ):
         return None  # the dialer that waits for the code is alive
 
-    if brief.kind in PERSONAL_KINDS and brief.status == BriefStatus.DIALING and _refused(attempt):
+    if brief.kind in PERSONAL_KINDS and attempt.refused_at is not None:
+        if brief.status != BriefStatus.DIALING:
+            return None  # the worker's report, after the next try was planned
         if await _when_lines_free(session, brief, now):
             return None
         reason = "LINES_BUSY"
@@ -316,13 +321,19 @@ async def _after_no_answer(
     await fail(session, brief, reason, now=now, event=_lost(brief))
 
 
-def _refused(attempt: BriefAttempt) -> bool:
-    """Whether the carrier had no channel for it, before any phone rang."""
+def was_refused(call: Call, attempt: BriefAttempt, sip_status_code: int | None, *, at: datetime) -> bool:
+    """Whether a SIP response that came ``at`` means that the carrier had no channel
+    and no phone rang. Anything that speaks for ringing decides against it; the
+    worker's word on when the call ended does not count."""
     return (
-        attempt.sip_status_code in CONGESTION_CODES
+        sip_status_code in CONGESTION_CODES
         and attempt.sip_requested_at is not None
-        and attempt.ended_at is not None
-        and attempt.ended_at - attempt.sip_requested_at <= timedelta(seconds=REFUSED_WITHIN_S)
+        and at - attempt.sip_requested_at <= timedelta(seconds=REFUSED_WITHIN_S)
+        and attempt.answered_at is None
+        and call.answered_at is None
+        and not call.transcript
+        # The worker may have reported first. Only "failed" says nothing about the phone.
+        and call.status in (CallStatus.DIALING, CallStatus.FAILED, CallStatus.CANCELED)
     )
 
 
@@ -331,12 +342,11 @@ async def _when_lines_free(session: AsyncSession, brief: CallBrief, now: datetim
     attempts = await session.execute(
         select(BriefAttempt).where(BriefAttempt.brief_id == brief.id).order_by(BriefAttempt.attempt_no.desc())
     )
-    refused = list(itertools.takewhile(_refused, attempts.scalars()))
+    refused = list(itertools.takewhile(lambda attempt: attempt.refused_at is not None, attempts.scalars()))
     since = refused[-1].sip_requested_at
     assert since is not None
-    again = now + timedelta(
-        seconds=min(CONGESTED_RETRY_S * 2 ** (len(refused) - 1), CONGESTED_RETRY_MAX_S)
-    )
+    wait = min(CONGESTED_RETRY_S * 2 ** (len(refused) - 1), CONGESTED_RETRY_MAX_S)
+    again = now + timedelta(seconds=wait * random.uniform(1 - JITTER, 1 + JITTER))
     if again - since > timedelta(seconds=PERSONAL_GRACE_S):
         return False
     brief.attempts_made = max(brief.attempts_made - 1, 0)  # nothing rang
@@ -363,4 +373,5 @@ __all__ = [
     "retry_policy",
     "schedule_of",
     "settle",
+    "was_refused",
 ]
