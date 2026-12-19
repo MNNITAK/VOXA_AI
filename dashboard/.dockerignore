@@ -1,0 +1,4 @@
+# Next copies .env files into the standalone output, and so into the image.
+.env*
+node_modules
+.next

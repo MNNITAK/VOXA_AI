@@ -1,0 +1,12 @@
+# The whole directory is sent to the builder; none of this belongs there.
+.git
+.env*
+**/.env*
+*.dump
+data
+dashboard
+docs
+tests
+**/__pycache__
+**/.venv
+.claude
