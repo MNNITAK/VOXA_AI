@@ -414,7 +414,8 @@ It writes the result. `on_complete` jobs are keyed `oc:{brief}:{i}`, so they run
 ## 5. Scheduler / job engine (F2)
 
 ### 5.1 Process
-- Compose service `scheduler` (`python -m control_plane.scheduler`). Loops: dialer (1 s, and at once on `NOTIFY brief_due`), jobs, series and reconciler (30 s); F5 adds the outbox. Without it (local development) the control plane runs them: `BACKGROUND_LOOPS`.
+- Compose service `scheduler` (`python -m control_plane.scheduler`). Loops: dialer (1 s, and at once on `NOTIFY brief_due`), jobs, notifications, event dispatcher, webhooks and retention (F5), series and reconciler (30 s). Without it (local development) the control plane runs them: `BACKGROUND_LOOPS`.
+- `settle.announce()` is the one place that tells about a brief, and `settle.settle()` the one that finishes it: `brief.completed` is sent once, with the result of its last call.
 - Runs in `system_scope`. Each item is handled in `with_scope(row.workspace_id)`.
 - Dead-man ping to `HEALTHCHECK_PING_URL` every minute, while no loop is stuck.
 - Replaces the campaign start loop and `due_scheduled_calls`.
