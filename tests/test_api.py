@@ -22,6 +22,7 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from control_plane.db.session import init_db  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
+from tests.calls import run_dials  # noqa: E402
 
 API = "/api/v1"
 
@@ -253,12 +254,13 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     the suite would place a genuine outbound call to the number below. A test
     must never be able to dial a real phone.
     """
-    from control_plane.services.telephony import TelephonyError, telephony
+    from control_plane.scheduler import dialer
+    from control_plane.services.telephony import TelephonyError
 
     async def refuse(*args, **kwargs):
         raise TelephonyError("carrier rejected the call (simulated)")
 
-    monkeypatch.setattr(telephony, "place_call", refuse)
+    monkeypatch.setattr(dialer, "place_call", refuse)
 
     agents = (await client.get(f"{API}/agents")).json()
     if not agents:
@@ -281,7 +283,8 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     )
 
     assert response.status_code == 201
-    body = response.json()
+    await run_dials(response.json()["id"])
+    body = (await client.get(f"{API}/calls/{response.json()['id']}")).json()
     assert body["status"] == "failed"
     assert "simulated" in (body["error"] or "")
 
@@ -457,14 +460,7 @@ async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     assert labels["reason_for_visit"] == "Reason For Visit"
 
 
-async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
-    from control_plane.services.telephony import telephony
-
-    async def never_called(*args, **kwargs):
-        raise AssertionError("a suppressed contact must never be dialled")
-
-    monkeypatch.setattr(telephony, "place_call", never_called)
-
+async def test_do_not_call_blocks_an_outbound_dial(client):
     agent_id = await _dental_agent(client)
     await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
 
@@ -491,25 +487,13 @@ async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
     assert resolved["call_id"]
 
 
-async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
-    client, monkeypatch
-):
+async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(client):
     """Captured fields are JSON-typed (int/bool/float); prompt variables are str.
 
     Feeding a contact's numeric/boolean captured fields back as variables used
     to fail `dict[str, str]` validation inside `launch()`, so every follow-up
     call to that contact crashed before dialling.
     """
-    from control_plane.services.telephony import DispatchResult, telephony
-
-    dispatched: dict = {}
-
-    async def capture(**kwargs):
-        dispatched.update(kwargs)
-        return DispatchResult(room_name="typed-room", call_id=kwargs["call_id"])
-
-    monkeypatch.setattr(telephony, "place_call", capture)
-
     agent_id = await _dental_agent(client)
     await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
     await client.post(f"{API}/admin/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
@@ -538,14 +522,11 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
 
     assert response.status_code == 201, response.text
     assert response.json()["status"] != "failed", response.json()
-    # LiveKit is told nothing but how to ask for the plan.
-    assert set(dispatched) == {"phone_number", "call_id", "call_token"}
-    plan = (
-        await client.get(
-            f"/internal/v1/calls/{dispatched['call_id']}/plan",
-            headers={**SERVICE, "X-Call-Token": dispatched["call_token"]},
-        )
-    ).json()
+    from control_plane.db.models import Call
+    from tests.db import system_session
+
+    async with system_session() as session:
+        plan = (await session.get(Call, response.json()["id"])).call_metadata["plan"]
     variables = plan["variables"]
     assert variables["age"] == "42"
     assert variables["is_new_patient"] == "true"

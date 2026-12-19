@@ -15,6 +15,8 @@ dashboard still works - on a machine where it is not installed.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -23,7 +25,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from control_plane.compliance.permit import AttemptJournal, DialPermit, verify_permit
+from core.briefs.outcome import REQUEST_TERMINATED, RINGING_TIMEOUT_S, call_status_for
 from core.briefs.plan import CallPlan
+from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
@@ -38,6 +42,18 @@ _E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 
 class TelephonyError(Exception):
     """Dispatch failed."""
+
+
+class DialAborted(TelephonyError):
+    """The permit was already used, the call cancelled, or the lease lost. Nothing was dialled."""
+
+
+class DialUnresolved(TelephonyError):
+    """The SIP request was sent and its answer lost. The phone may be ringing or answered.
+
+    The attempt stays ``sip_requested``: the worker's report or the reconciler
+    settles it, and it is never dialled again.
+    """
 
 
 @dataclass
@@ -116,70 +132,36 @@ class TelephonyClient:
             )
         return self._api
 
-    async def place_call(
-        self,
-        *,
-        phone_number: str,
-        call_id: str,
-        call_token: str,
-    ) -> DispatchResult:
-        """Dispatch a worker and bridge the callee into its room.
+    def dial_client(self) -> Any:
+        """A LiveKit client for one dial; close it afterwards.
 
-        Legacy dial path, kept for ``launch()`` until the journalled dialer
-        (W0-3/F2) replaces it; new code calls the module-level
-        :func:`place_call`.
+        ``failover=False`` matters. The SDK otherwise replays a request up to
+        three times on LiveKit Cloud after a 5xx or a timeout, and replaying
+        ``create_sip_participant`` rings the person again.
         """
         from livekit import api
 
-        if self.settings.fake_telephony:
-            # Never a real call from tests or a fake-backend environment (§1.1 rule 7).
-            raise TelephonyError("telephony backend is fake: refusing to place a real call")
-        if not self.settings.sip_trunk_id:
-            raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
+        if not self.settings.livekit_configured:
+            raise TelephonyError("LiveKit is not configured.")
+        return api.LiveKitAPI(
+            url=self.settings.livekit_url,
+            api_key=self.settings.livekit_api_key,
+            api_secret=self.settings.livekit_api_secret,
+            failover=False,
+        )
 
-        number = normalise_number(phone_number)
-        room_name = build_room_name(call_id)
-        client = self._client()
-        dispatch_id: str | None = None
+    async def room_exists(self, room_name: str) -> bool | None:
+        """Whether LiveKit still has the room; ``None`` when it could not be asked."""
+        if self.settings.fake_telephony or not self.settings.livekit_configured:
+            return None
+        from livekit import api
 
         try:
-            # 1. Worker first, so it is in the room before the callee answers.
-            dispatch = await client.agent_dispatch.create_dispatch(
-                api.CreateAgentDispatchRequest(
-                    agent_name=AGENT_NAME,
-                    room=room_name,
-                    metadata=job_metadata(call_id, call_token),
-                )
-            )
-            dispatch_id = getattr(dispatch, "id", None)
-            logger.info("call %s: dispatched agent to room %s", call_id, room_name)
-
-            # 2. Now dial. `wait_until_answered=False` returns immediately so
-            #    the API is not blocked for the length of the ring.
-            sip = await client.sip.create_sip_participant(
-                api.CreateSIPParticipantRequest(
-                    sip_trunk_id=self.settings.sip_trunk_id,
-                    sip_call_to=number,
-                    room_name=room_name,
-                    participant_identity=f"caller-{call_id[:8]}",
-                    participant_name="Caller",
-                    wait_until_answered=False,
-                )
-            )
-            logger.info("call %s: dialing %s", call_id, number)
-
-        except TelephonyError:
-            raise
+            found = await self._client().room.list_rooms(api.ListRoomsRequest(names=[room_name]))
         except Exception as exc:  # noqa: BLE001
-            logger.exception("call %s: dispatch failed", call_id)
-            raise TelephonyError(f"could not place call: {exc}") from exc
-
-        return DispatchResult(
-            room_name=room_name,
-            call_id=call_id,
-            sip_call_id=getattr(sip, "sip_call_id", None),
-            dispatch_id=dispatch_id,
-        )
+            logger.warning("could not look up room %s: %s", room_name, exc)
+            return None
+        return bool(found.rooms)
 
     # -- inbound -----------------------------------------------------------
     #
@@ -306,7 +288,7 @@ class TelephonyClient:
     ) -> DispatchResult:
         """Put a worker into an existing room, with no telephony leg.
 
-        This is step 1 of :meth:`place_call` on its own. A browser call has no
+        This is the first half of a phone dial on its own. A browser call has no
         SIP participant to bridge - the person is already in the room over
         WebRTC - so the dispatch is the entire job.
 
@@ -382,20 +364,151 @@ class DialBackend(Protocol):
     ) -> DispatchResult: ...
 
 
-class LiveKitDialBackend:
-    """Real dials. The step implementation belongs to W0-3/F2 (``telephony.py`` internals).
+#: How often a ringing phone checks that the call is still wanted (§5.4).
+CANCEL_POLL_S = 1.0
+#: How long a cancelled SIP request may take to come back once its room is gone.
+CANCEL_GRACE_S = 5.0
 
-    Steps, each journalled before/after (never retry step 5):
-    consume permit → ``create_dispatch`` → ``still_wanted`` → mark
-    ``sip_requested`` → ``create_sip_participant(wait_until_answered=True,
-    ringing_timeout=30s)`` → record outcome (486/600 busy; 408/480/487/timeout
-    no_answer; else failed) and delete the room on non-answer.
+
+class LiveKitDialBackend:
+    """Real dials: the five steps of §5.2, each journalled.
+
+    A failure before step 4 means nothing was dialled, so it cleans up and
+    abandons the attempt. From step 4 on the phone may have rung, so nothing is
+    retried and a lost response is left unresolved rather than guessed at.
     """
 
     async def place_call(
         self, permit: DialPermit, plan: CallPlan, journal: AttemptJournal
     ) -> DispatchResult:
-        raise NotImplementedError("the journalled LiveKit dial lands in W0-3 / F2")
+        settings = telephony.settings
+        if settings.fake_telephony:
+            # Never a real call from tests or a fake-backend environment (§1.1 rule 7).
+            raise TelephonyError("telephony backend is fake: refusing to place a real call")
+        trunk_id = plan.outbound_trunk_id or settings.sip_trunk_id
+        if not trunk_id:
+            raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
+        if not plan.call_token:
+            raise TelephonyError("the plan has no call token, so no worker could fetch it")
+        client = telephony.dial_client()
+        try:
+            return await self._dial(client, trunk_id, permit, plan, journal)
+        finally:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+
+    async def _dial(
+        self, client: Any, trunk_id: str, permit: DialPermit, plan: CallPlan, journal: AttemptJournal
+    ) -> DispatchResult:
+        from livekit import api
+
+        room = build_room_name(plan.call_id)
+        if not await journal.consume_permit(permit):  # 1
+            raise DialAborted(f"call {plan.call_id}: permit not consumable (replay, cancel or lost lease)")
+
+        # Worker first, so it is in the room before the callee answers.
+        try:
+            dispatch = await client.agent_dispatch.create_dispatch(  # 2
+                api.CreateAgentDispatchRequest(
+                    agent_name=AGENT_NAME, room=room, metadata=job_metadata(plan.call_id, plan.call_token)
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            # It may have been created all the same.
+            await telephony.hangup(room)
+            await journal.mark_abandoned("dispatch_failed")
+            raise TelephonyError(f"could not dispatch the agent: {exc}") from exc
+
+        result = DispatchResult(
+            room_name=room, call_id=plan.call_id, dispatch_id=getattr(dispatch, "id", None)
+        )
+        try:
+            await journal.record_dispatch(result.dispatch_id, room)
+            wanted = await journal.still_wanted()  # 3
+            if wanted:
+                await journal.mark_sip_requested()  # 4
+        except Exception:
+            # A worker is waiting in a room nobody will be called into.
+            await telephony.hangup(room)
+            raise
+        if not wanted:
+            await telephony.hangup(room)
+            await journal.mark_abandoned("cancelled")
+            return result
+
+        status, code, result.sip_call_id = await self._ring(client, trunk_id, plan, room, journal)  # 5
+        answered = status == "answered"
+        if not answered:
+            await telephony.hangup(room)
+        await journal.record_sip_outcome(
+            answered=answered, sip_call_id=result.sip_call_id, call_status=status, sip_status_code=code
+        )
+        logger.info("call %s: dialled, %s (SIP %s)", plan.call_id, status, code)
+        return result
+
+    async def _ring(
+        self, client: Any, trunk_id: str, plan: CallPlan, room: str, journal: AttemptJournal
+    ) -> tuple[str, int | None, str | None]:
+        """Send the one SIP request and wait for its result: ``(status, code, sip_call_id)``.
+
+        Hangs up when the call stops being wanted while it rings. The code is
+        then None, unless the callee's own answer was already on its way.
+        """
+        from google.protobuf.duration_pb2 import Duration
+        from livekit import api
+
+        request = api.CreateSIPParticipantRequest(
+            sip_trunk_id=trunk_id,
+            sip_call_to=plan.phone,
+            room_name=room,
+            participant_identity=f"caller-{plan.call_id[:8]}",
+            participant_name="Caller",
+            wait_until_answered=True,
+            ringing_timeout=Duration(seconds=int(RINGING_TIMEOUT_S)),
+            # A backstop for a worker that died without hanging up.
+            max_call_duration=Duration(seconds=plan.max_duration_s + 60),
+        )
+        dial = asyncio.ensure_future(
+            # The SDK's own margin over the ringing time is 2 s.
+            client.sip.create_sip_participant(request, timeout=RINGING_TIMEOUT_S + 15)
+        )
+        cancelled = False
+        try:
+            while not (await asyncio.wait({dial}, timeout=CANCEL_POLL_S))[0]:
+                try:
+                    wanted = await journal.still_wanted()
+                except Exception:  # noqa: BLE001 - a database blip must not drop the call
+                    logger.warning("call %s: could not check for a cancel", plan.call_id, exc_info=True)
+                    continue
+                if not wanted:
+                    logger.info("call %s: cancelled while ringing", plan.call_id)
+                    cancelled = True
+                    await telephony.hangup(room)
+                    if not (await asyncio.wait({dial}, timeout=CANCEL_GRACE_S))[0]:
+                        return CallStatus.NO_ANSWER, None, None
+                    break
+            return call_status_for(200), 200, dial.result().sip_call_id
+        except api.TwirpError as exc:
+            code = getattr(exc, "sip_status_code", None)
+            if cancelled and code in (None, REQUEST_TERMINATED):
+                return CallStatus.NO_ANSWER, None, None
+            if code is not None:
+                return call_status_for(code), code, None
+            if exc.code == api.TwirpErrorCode.DEADLINE_EXCEEDED:
+                return call_status_for(408), 408, None  # rang out
+            if 400 <= exc.status < 500:
+                logger.error("call %s: LiveKit refused the dial: %s", plan.call_id, exc)
+                return CallStatus.FAILED, None, None
+            raise DialUnresolved(f"call {plan.call_id}: LiveKit failed during the dial: {exc}") from exc
+        except Exception as exc:
+            if cancelled:
+                return CallStatus.NO_ANSWER, None, None
+            raise DialUnresolved(f"call {plan.call_id}: no answer from LiveKit: {exc!r}") from exc
+        finally:
+            if not dial.done():
+                dial.cancel()
+            # Nobody else will look at it.
+            dial.add_done_callback(lambda task: task.cancelled() or task.exception())
 
 
 _backends: dict[str, DialBackend] = {"livekit": LiveKitDialBackend()}

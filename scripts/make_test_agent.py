@@ -311,7 +311,7 @@ async def run(*, name: str, call: str | None) -> None:
         record = await call_service.launch(
             session, agent_id=agent_id, phone_number=call
         )
-    print(f"\ndialling {call} … call_id={record.id}")
+    print(f"\nqueued {call} for the running control plane to dial: call_id={record.id}")
 
 
 def main() -> None:

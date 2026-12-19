@@ -38,6 +38,7 @@ from control_plane.security.tickets import MAX_PER_WORKSPACE, TICKET_TTL_S, Tick
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.config.settings import Settings  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
+from tests.calls import run_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from worker.bridge import ControlPlaneClient, ControlPlaneError  # noqa: E402
 
@@ -367,7 +368,7 @@ async def test_a_call_token_opens_only_its_own_call(client):
         json={"status": "completed", "summary": "done"},
         headers={**SERVICE, "X-Call-Token": token_a},
     )
-    assert ended.status_code == 202
+    assert (ended.status_code, ended.json()) == (200, {"status": "recorded"})
     async with system_session() as session:
         assert (await session.get(Call, call_a)).summary == "done"
         assert (await session.get(Call, call_b)).status == "in_progress"
@@ -398,9 +399,11 @@ class FakeLiveKit:
         self.room = SimpleNamespace(create_room=self._record(self.rooms))
         self.sip = SimpleNamespace(create_sip_participant=self._record(self.dials))
 
+    async def aclose(self) -> None: ...
+
     @staticmethod
     def _record(into):
-        async def call(request):
+        async def call(request, **_options):
             into.append(request)
             return SimpleNamespace(id="AD_1", sip_call_id="SC_1")
         return call
@@ -408,10 +411,13 @@ class FakeLiveKit:
 
 @pytest.fixture
 def livekit(monkeypatch):
+    from control_plane.services import telephony as module
     from control_plane.services.telephony import telephony
 
     fake = FakeLiveKit()
+    monkeypatch.setitem(module._backends, "fake", module.LiveKitDialBackend())
     monkeypatch.setattr(telephony, "_client", lambda: fake)
+    monkeypatch.setattr(telephony, "dial_client", lambda: fake)
     monkeypatch.setattr(
         telephony,
         "settings",
@@ -444,6 +450,18 @@ def _assert_clean(fake: FakeLiveKit, call_id: str) -> str:
     return metadata["call_token"]
 
 
+async def test_dials_left_by_other_tests_stay_out_of_the_way(client, livekit):
+    agent_id = await _agent(client)
+    left, mine = [
+        (
+            await client.post(f"{API}/calls", json={"agent_id": agent_id, "phone_number": phone})
+        ).json()["id"]
+        for phone in ("+919800000004", "+919800000005")
+    ]
+    await run_dials(mine)
+    assert [json.loads(d.metadata)["call_id"] for d in livekit.dispatches] == [mine] != [left]
+
+
 async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     agent_id = await _agent(client)
     created = await client.post(
@@ -451,7 +469,10 @@ async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
         json={"agent_id": agent_id, "phone_number": "+919800000001", "variables": {"visits": 3}},
     )
     body = created.json()
-    assert (created.status_code, body["status"]) == (201, "dialing"), body
+    assert (created.status_code, body["status"]) == (201, "queued"), body
+    await run_dials(body["id"])
+    body = (await client.get(f"{API}/calls/{body['id']}")).json()
+    assert body["status"] == "in_progress", body  # the fake answers at once
 
     token = _assert_clean(livekit, body["id"])
     (dial,) = livekit.dials
@@ -477,7 +498,7 @@ async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
 
 
 async def test_the_plan_is_readable_before_the_phone_rings(client, livekit):
-    """The worker asks from another connection while the request is still open."""
+    """The worker asks from another connection while the dial is in progress."""
     agent_id = await _agent(client)
     seen = []
 
@@ -491,9 +512,10 @@ async def test_the_plan_is_readable_before_the_phone_rings(client, livekit):
         return SimpleNamespace(id="AD_1")
 
     livekit.agent_dispatch.create_dispatch = dispatch
-    await client.post(
+    created = await client.post(
         f"{API}/calls", json={"agent_id": agent_id, "phone_number": "+919800000002"}
     )
+    await run_dials(created.json()["id"])
     assert seen == [200]
 
 
@@ -531,7 +553,16 @@ async def test_a_retry_gets_its_own_plan_and_token(client, livekit):
             },
         )
     ).json()
+    assert (await client.post(f"{API}/calls/{first['id']}/retry")).status_code == 400  # not over
+    await run_dials(first["id"])
+    token = json.loads(livekit.dispatches[0].metadata)["call_token"]
+    ended = {"status": "failed"}
+    headers = {**SERVICE, "X-Call-Token": token}
+    await client.post(f"{INTERNAL}/calls/{first['id']}/ended", json=ended, headers=headers)
     second = (await client.post(f"{API}/calls/{first['id']}/retry")).json()
+    again = (await client.post(f"{API}/calls/{first['id']}/retry")).json()
+    assert again["id"] == second["id"]  # a second click does not ring twice
+    await run_dials(second["id"])
 
     jobs = [json.loads(d.metadata) for d in livekit.dispatches]
     assert [j["call_id"] for j in jobs] == [first["id"], second["id"]]
@@ -549,6 +580,13 @@ async def test_the_plan_is_gone_once_the_call_has_ended(client):
     await client.post(f"{INTERNAL}/calls/{call_id}/ended", json={}, headers=headers)
     plan = await client.get(f"{INTERNAL}/calls/{call_id}/plan", headers=headers)
     assert plan.status_code == 409
+
+
+async def test_a_call_without_a_plan_is_not_mistaken_for_one_that_ended(client):
+    call_id, token = await _call()
+    headers = {**SERVICE, "X-Call-Token": token}
+    plan = await client.get(f"{INTERNAL}/calls/{call_id}/plan", headers=headers)
+    assert (plan.status_code, plan.json()["detail"]) == (404, "this call has no plan")
 
 
 # --------------------------------------------------------------------------- #

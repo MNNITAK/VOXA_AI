@@ -19,13 +19,14 @@ from control_plane.api.schemas import (
     Paginated,
     WebCallCreate,
 )
+from control_plane.briefs.lifecycle import retryable_calls
 from control_plane.db.models import Call
 from control_plane.db.session import get_session
 from control_plane.services import calls as service
 from control_plane.services.monitor import hub
-from control_plane.services.telephony import TelephonyError, telephony
+from control_plane.services.telephony import TelephonyError
 from control_plane.tenancy.queries import NotFound, require_scoped
-from core.config.enums import CallStatus
+from core.config.enums import CallDirection
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +91,12 @@ async def connect_web_call(
 async def create_batch(
     payload: BatchCallCreate, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
-    """Place many calls at bounded concurrency."""
+    """Queue many calls. ``concurrency`` is accepted but the dialer sets the pace."""
     try:
         results = await service.launch_batch(
             session,
             agent_id=payload.agent_id,
             contacts=payload.contacts,
-            concurrency=payload.concurrency,
             metadata=payload.metadata,
             overrides=payload.overrides,
         )
@@ -227,12 +227,10 @@ async def hangup_call(
     call_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
     """End a live call from the monitoring view."""
-    call = await require_scoped(session, Call, call_id)
-    if not call.room_name:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "call has no active room")
-
-    await telephony.hangup(call.room_name)
-    call.status = CallStatus.CANCELED
+    try:
+        call = await service.hang_up(session, call_id)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     await hub.end_call(call_id, {"reason": "operator_hangup"}, workspace_id=call.workspace_id)
     return {"call_id": call_id, "status": "hangup_requested"}
 
@@ -243,8 +241,13 @@ async def retry_all_failed(
     limit: int = Query(default=25, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    """Bulk-retry recent failures - the 'Retry Failed Calls' launcher action."""
-    query = select(Call).where(Call.status.in_(tuple(service.RETRYABLE_STATUSES)))
+    """Bulk-retry recent failures - the 'Retry Failed Calls' launcher action.
+
+    Leaves out calls that were answered, refused by the gate, or may have rung
+    without anybody knowing, and calls that were retried before: running this
+    twice calls nobody twice.
+    """
+    query = select(Call).where(*retryable_calls(), Call.direction == CallDirection.OUTBOUND)
     if agent_id:
         query = query.where(Call.agent_id == agent_id)
 
@@ -255,11 +258,17 @@ async def retry_all_failed(
     results: list[dict[str, Any]] = []
     for original in rows:
         try:
-            retry = await service.retry_failed(session, original.id)
+            if (await service.latest_retry(session, original.id))[0]:
+                results.append({"original_call_id": original.id, "error": "already retried"})
+                continue
+            retry = await service.retry_failed(
+                session, original.id, priority=service.PRIORITY_BULK
+            )
             results.append(
                 {"original_call_id": original.id, "new_call_id": retry.id, "status": retry.status}
             )
         except (NotFound, ValueError, TelephonyError) as exc:
             results.append({"original_call_id": original.id, "error": str(exc)})
 
-    return {"eligible": len(rows), "retried": len(results), "results": results}
+    retried = sum("new_call_id" in r for r in results)
+    return {"eligible": len(rows), "retried": retried, "results": results}

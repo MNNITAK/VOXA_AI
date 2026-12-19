@@ -27,3 +27,10 @@ regexes = [
 [[allowlists]]
 description = "This file quotes the fake fixture values above"
 paths = ['''^\.gitleaks\.toml$''']
+
+[[allowlists]]
+description = "Code, not a credential: the argument after call_token in Line(...)"
+condition = "AND"
+paths = ['''^worker/agent\.py$''']
+regexTarget = "secret"
+regexes = ['''^dialled=plan\.direction$''']

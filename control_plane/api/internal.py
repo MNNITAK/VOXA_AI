@@ -14,25 +14,31 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-from typing import Any
+import math
+from datetime import datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebSocketDisconnect, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import WorkerCall, require_service_token
 from control_plane.api.schemas import InboundResolveRequest
+from control_plane.briefs import lifecycle
 from control_plane.db.models import Call
 from control_plane.db.session import get_session, session_scope
 from control_plane.security.calltoken import call_token_matches
-from control_plane.services import calls as call_service
 from control_plane.services import credentials as credential_service
 from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
 from control_plane.tenancy import require_tenant_scope, system_scope, with_scope
 from control_plane.tenancy.queries import locate
+from core.briefs.outcome import call_status_for_disconnect
 from core.briefs.plan import CallPlan
+from core.config.enums import CallStatus, FinalSource
+from core.utils.jsonsafe import json_safe
 
 logger = logging.getLogger(__name__)
 
@@ -64,20 +70,87 @@ async def worker_credentials(
 
 @router.get("/calls/{call_id}/plan", response_model=CallPlan)
 async def call_plan(call: WorkerCall) -> dict[str, Any]:
-    """Everything the worker needs to run this call."""
-    if call.ended_at is not None:
+    """Everything the worker needs to run this call.
+
+    **409** means the call is over: leave the room and report nothing. **404**
+    means it has no plan: it cannot run, and its record should say so.
+    """
+    if call.ended_at is not None or call.status == CallStatus.CANCELED:
         raise HTTPException(status.HTTP_409_CONFLICT, "this call has already ended")
     plan = (call.call_metadata or {}).get("plan")
     if not plan:
-        raise HTTPException(status.HTTP_409_CONFLICT, "this call has no plan")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this call has no plan")
     return plan
 
 
-@router.post("/calls/{call_id}/ended", status_code=status.HTTP_202_ACCEPTED)
+class CallStarted(BaseModel):
+    """The callee picked up."""
+
+    #: Epoch seconds. Now, when absent.
+    answered_at: float | None = None
+
+
+class CallNotAnswered(BaseModel):
+    """The line closed, or 45 s passed, without an answer."""
+
+    #: LiveKit's disconnect reason (``USER_REJECTED``, ``USER_UNAVAILABLE``, ...)
+    #: or ``timeout``.
+    reason: str = Field(default="", max_length=64)
+    error: str | None = Field(default=None, max_length=2000)
+    ended_at: float | None = None
+
+
+class Acknowledged(BaseModel):
+    """The report is stored. ``duplicate``: it had been before, nothing changed."""
+
+    status: Literal["recorded", "duplicate"]
+
+
+@router.post("/calls/{call_id}/started", response_model=Acknowledged)
+async def call_started(call: WorkerCall, report: CallStarted) -> dict[str, str]:
+    """The dialer usually knows already. This covers a dialer that died while it rang."""
+    at = _when(report.answered_at) or datetime.now(timezone.utc)
+    async with session_scope() as session:
+        await lifecycle.mark_answered(session, call.id, at=at)
+        await session.execute(
+            update(Call).where(Call.id == call.id).values(last_heartbeat_at=datetime.now(timezone.utc))
+        )
+    return {"status": "recorded"}
+
+
+@router.post("/calls/{call_id}/heartbeat", response_model=Acknowledged)
+async def call_heartbeat(call: WorkerCall) -> dict[str, str]:
+    """Sent every 30 s. Without one for 90 s, and no room, the call is ``worker_lost``."""
+    async with session_scope() as session:
+        await session.execute(
+            update(Call).where(Call.id == call.id).values(last_heartbeat_at=datetime.now(timezone.utc))
+        )
+    return {"status": "recorded"}
+
+
+@router.post("/calls/{call_id}/not-answered", response_model=Acknowledged)
+async def call_not_answered(call: WorkerCall, report: CallNotAnswered) -> dict[str, str]:
+    """Nobody picked up. The dialer's SIP code, if it has one, decides why."""
+    outcome = call_status_for_disconnect(report.reason)
+    return await _record_end(
+        call.id,
+        {
+            "status": outcome,
+            "ended_reason": outcome,
+            "error": report.error,
+            "ended_at": report.ended_at,
+        },
+    )
+
+
+@router.post("/calls/{call_id}/ended", response_model=Acknowledged)
 async def call_ended(call: WorkerCall, result: dict[str, Any]) -> dict[str, str]:
-    """Final result, for a worker whose monitor socket is down."""
-    await _record_end(call.id, result)
-    return {"status": "accepted"}
+    """The final record of a call.
+
+    Answers 200 only once it is committed. On anything else the worker keeps the
+    report and sends it again, which is harmless.
+    """
+    return await _record_end(call.id, result)
 
 
 @router.post("/calls/{call_id}/vad/chunks", status_code=status.HTTP_202_ACCEPTED)
@@ -182,8 +255,13 @@ async def _handle_ingest(message: dict[str, Any]) -> None:
         if not call_token_matches(message.get("call_token"), token_hash):
             logger.warning("call_ended for %s refused: bad call token", call_id)
             return
+        # Workers now post this to /calls/{id}/ended, which is acknowledged; an
+        # older one still sends it here and cannot be told that it failed.
         with with_scope(call.workspace_id):
-            await _record_end(call_id, message.get("result") or {})
+            try:
+                await _record_end(call_id, message.get("result") or {})
+            except Exception:  # noqa: BLE001 - keep the socket for the live events
+                logger.exception("failed to persist call %s", call_id)
         return
 
     # Whose call this is comes from its row, never from the message: it decides
@@ -212,31 +290,61 @@ async def _find_call(call_id: str) -> Call | None:
             return await locate(session, Call, call_id)
 
 
-async def _record_end(call_id: str, result: dict[str, Any]) -> None:
-    """Persist the durable record, then drop the live entry. Needs the call's scope.
+#: What a worker may put in its report, and the type it has to have.
+_REPORT_FIELDS: dict[str, type] = {
+    "transcript": list,
+    "events": list,
+    "metrics": dict,
+    "summary": str,
+    "outcome": str,
+    "sentiment": str,
+    "extracted": dict,
+    "error": str,
+    "recording_path": str,
+    "language": str,
+    "ended_reason": str,
+}
 
-    A DB failure here must not leave a ghost call pinned in the monitor.
+
+def _when(epoch: Any) -> datetime | None:
+    """Epoch seconds from a worker, or None if it is not a time that has passed."""
+    if isinstance(epoch, bool) or not isinstance(epoch, int | float) or not math.isfinite(epoch):
+        return None
+    now = datetime.now(timezone.utc)
+    if not 0 < epoch:
+        return None
+    return now if epoch >= now.timestamp() else datetime.fromtimestamp(epoch, timezone.utc)
+
+
+async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
+    """Commit the durable record, then drop the live entry. Needs the call's scope.
+
+    Raises when it could not be stored, so that the worker sends it again; the
+    monitor must not keep showing a ghost call either way.
     """
+    result = json_safe(result)
+    fields = {}
+    for name, kind in _REPORT_FIELDS.items():
+        value = result.get(name)
+        if isinstance(value, kind):
+            fields[name] = value
+        elif value is not None:
+            # Losing one field beats a report that can never be stored.
+            logger.error("call %s: dropped %s of type %s", call_id, name, type(value).__name__)
     try:
         async with session_scope() as session:
-            await call_service.finalise(
+            call, _, __ = await lifecycle.lock_call(session, call_id)
+            duplicate = call is not None and call.final_source == FinalSource.REPORTED
+            await lifecycle.finalise(
                 session,
                 call_id,
-                status=result.get("status", "completed"),
-                transcript=result.get("transcript"),
-                events=result.get("events"),
-                metrics=result.get("metrics"),
-                summary=result.get("summary"),
-                outcome=result.get("outcome"),
-                sentiment=result.get("sentiment"),
-                extracted=result.get("extracted"),
-                error=result.get("error"),
-                recording_path=result.get("recording_path"),
-                language=result.get("language"),
+                status=str(result.get("status") or CallStatus.COMPLETED),
+                answered_at=_when(result.get("answered_at")),
+                ended_at=_when(result.get("ended_at")),
+                **fields,
             )
-    except Exception:  # noqa: BLE001
-        logger.exception("failed to persist call %s", call_id)
     finally:
         await hub.end_call(
-            call_id, result.get("metrics"), workspace_id=require_tenant_scope().workspace_id
+            call_id, fields.get("metrics"), workspace_id=require_tenant_scope().workspace_id
         )
+    return {"status": "duplicate" if duplicate else "recorded"}

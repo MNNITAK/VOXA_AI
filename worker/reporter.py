@@ -1,7 +1,7 @@
 """Streams live call state from the worker to the control plane.
 
-Reporting is strictly best-effort. If the control plane is down, restarting or
-unreachable, calls must keep working - a monitoring outage is not a call outage.
+Except for the final record, reporting is strictly best-effort. If the control
+plane is down, restarting or unreachable, calls must keep working - a monitoring outage is not a call outage.
 So every failure path here degrades to buffering and eventually to dropping,
 never to raising into the engine.
 """
@@ -18,6 +18,7 @@ import aiohttp
 
 from core.engine.events import Event
 from core.engine.session import VoiceSession
+from worker.delivery import Delivery
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +52,16 @@ class MonitorReporter:
     """WebSocket client for the control plane's monitor ingest endpoint."""
 
     def __init__(
-        self, base_url: str, *, service_token: str | None = None, call_token: str = ""
+        self,
+        base_url: str,
+        *,
+        service_token: str | None = None,
+        call_token: str = "",
+        delivery: Delivery | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._call_token = call_token
+        self._delivery = delivery
         self._headers = {"X-Call-Token": call_token}
         if service_token:
             self._headers["X-Service-Token"] = service_token
@@ -221,43 +228,17 @@ class MonitorReporter:
         await self._upload_vad(session, final=True)
 
     async def report_call_ended(self, call_id: str, result: dict[str, Any]) -> None:
-        """Send the final record and wait briefly for it to be acknowledged.
+        """Deliver the final record and wait until the control plane has stored it.
 
-        This one message actually matters - it is what writes the durable call
-        record - so unlike events it gets a synchronous HTTP retry if the socket
-        is unavailable.
+        Unlike events this must arrive, so it is posted, acknowledged and
+        spooled (:mod:`worker.delivery`). Queued events go first: one arriving
+        after the call has ended would put it back on the live monitor.
         """
-        message = {
-            "type": "call_ended",
-            "call_id": call_id,
-            "call_token": self._call_token,
-            "result": result,
-        }
-
-        if self._ws and not self._ws.closed:
-            with contextlib.suppress(Exception):
-                await self._ws.send_str(json.dumps(message))
-                await self._drain(timeout=3.0)
-                return
-
-        await self._post_fallback(call_id, result)
-
-    async def _post_fallback(self, call_id: str, result: dict[str, Any]) -> None:
-        if self._session is None or self._session.closed:
-            logger.error("cannot report call end: no HTTP session")
+        await self._drain(timeout=3.0)
+        if self._delivery is None:
+            logger.error("cannot report the end of call %s: no delivery", call_id)
             return
-
-        try:
-            async with self._session.post(
-                f"{self.base_url}/internal/v1/calls/{call_id}/ended",
-                json=result,
-                headers=self._headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 400:
-                    logger.error("call-end report rejected: HTTP %s", resp.status)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("call-end report failed: %s", exc)
+        await self._delivery.send(call_id, self._call_token, "ended", result)
 
     async def _drain(self, *, timeout: float = 2.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from core.config.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_SERVICES = ("control-plane", "worker", "migrate")
@@ -81,6 +84,21 @@ def test_only_migrate_receives_the_owner_credentials(project: Path) -> None:
     for name, service in services.items():
         if name != "migrate":
             assert "voxa_owner" not in json.dumps(service), name
+
+
+def test_undelivered_reports_outlive_the_worker_container(project: Path) -> None:
+    worker = _services(project)["worker"]
+    mounts = {m["target"]: m["source"] for m in worker["volumes"] if m["type"] == "volume"}
+    # /app is the repository in the image.
+    default = Path("/app") / Settings.model_fields["worker_spool_dir"].default.relative_to(ROOT)
+    assert "WORKER_SPOOL_DIR" not in worker["environment"]
+    assert mounts[str(default)].endswith("worker-spool")
+
+
+def test_a_redeploy_waits_for_the_longest_call(project: Path) -> None:
+    """Docker kills after 10 s by default, with the caller on the line."""
+    grace = re.fullmatch(r"(\d+)m0s", _services(project)["worker"]["stop_grace_period"])
+    assert int(grace[1]) * 60 > Settings.model_fields["max_call_seconds"].default
 
 
 def test_an_override_may_put_postgres_behind_a_profile(project: Path) -> None:

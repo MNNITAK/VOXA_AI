@@ -1,0 +1,545 @@
+"""How a call ends, whoever notices first (ARCHITECTURE §5.2, §5.3, §5.7).
+
+Three parties learn how a call went: the dialer (the SIP response), the worker
+(its reports) and the reconciler (silence). They race, repeat themselves and
+die. Everything they write goes through this module, which holds these rules:
+
+* Every writer locks the same rows in the same order: call, attempt, brief, then
+  campaign contact, campaign and contact. Whoever comes second sees what the
+  first one wrote.
+* ``final_source`` only rises: none, reconciled, reported. A replayed report
+  changes nothing.
+* The SIP response decides between busy, declined and no answer. It may correct
+  the status of a call the worker reported as unanswered, because the worker
+  only sees that the line closed.
+* Contact and campaign counters move once per call, however often it is written.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from control_plane.db.models import (
+    Agent,
+    BriefAttempt,
+    Call,
+    CallBrief,
+    Campaign,
+    CampaignContact,
+    Workspace,
+)
+from control_plane.jobs import enqueue
+from control_plane.metering.ledger import upsert_usage
+from control_plane.services import contacts as contact_service
+from control_plane.tenancy.queries import get_scoped
+from core.briefs.contract import TERMINAL_BRIEF_STATUSES, AttemptState, BriefStatus, can_advance_attempt
+from core.briefs.outcome import ANSWERED, REQUEST_TERMINATED, UNANSWERED_STATUSES
+from core.config.enums import (
+    AnalysisStatus,
+    CallDirection,
+    CallStatus,
+    CampaignStatus,
+    FinalSource,
+    TrustLevel,
+    UsageCategory,
+    UsagePool,
+    UsageSourceKind,
+)
+
+logger = logging.getLogger(__name__)
+
+ANALYSIS_JOB = "call.analyze"
+
+#: ``calls.ended_reason``: the phone may have rung and nobody knows what happened.
+UNKNOWN_OUTCOME = "unknown_outcome"
+#: The compliance gate refused the dial.
+BLOCKED = "blocked"
+#: The worker died with the caller on the line.
+WORKER_LOST = "worker_lost"
+
+#: Statuses worth another attempt. ``declined`` is not one: the person said no.
+RETRYABLE_STATUSES = frozenset({CallStatus.NO_ANSWER, CallStatus.BUSY, CallStatus.FAILED})
+#: ...unless the call ended for one of these reasons. Dialling again after an
+#: unknown outcome could ring a person twice; after a refusal it is pointless.
+_FINAL_REASONS = frozenset({UNKNOWN_OUTCOME, BLOCKED})
+
+
+def is_retryable(call: Call) -> bool:
+    """Whether the campaign may call this person again. An answered call never is."""
+    return (
+        call.status in RETRYABLE_STATUSES
+        and call.answered_at is None
+        and call.ended_reason not in _FINAL_REASONS
+    )
+
+
+def retryable_calls() -> tuple[ColumnElement[bool], ...]:
+    """:func:`is_retryable` as SQL conditions on ``calls``."""
+    return (
+        Call.status.in_(tuple(RETRYABLE_STATUSES)),
+        Call.answered_at.is_(None),
+        or_(Call.ended_reason.is_(None), Call.ended_reason.not_in(tuple(_FINAL_REASONS))),
+    )
+
+
+async def lock_call(
+    session: AsyncSession, call_id: str
+) -> tuple[Call | None, BriefAttempt | None, CallBrief | None]:
+    """The call, its attempt and its brief, locked in that order."""
+    call = await get_scoped(session, Call, call_id, for_update=True)
+    if call is None:
+        return None, None, None
+    attempt = (
+        await get_scoped(session, BriefAttempt, call.attempt_id, for_update=True)
+        if call.attempt_id
+        else None
+    )
+    brief = await get_scoped(session, CallBrief, call.brief_id, for_update=True) if call.brief_id else None
+    return call, attempt, brief
+
+
+def is_wanted(call: Call, brief: CallBrief | None) -> bool:
+    """False once the call was hung up, failed or cancelled."""
+    if call.ended_at is not None or call.final_source != FinalSource.NONE:
+        return False
+    if CallStatus(call.status).is_terminal:
+        return False
+    return brief is None or (
+        brief.cancelled_at is None and BriefStatus(brief.status) not in TERMINAL_BRIEF_STATUSES
+    )
+
+
+async def mark_answered(
+    session: AsyncSession,
+    call_id: str,
+    *,
+    at: datetime,
+    sip_call_id: str | None = None,
+    sip_status_code: int | None = None,
+) -> None:
+    """Somebody picked up. Reported by both the dialer and the worker; repeats are harmless."""
+    call, attempt, brief = await lock_call(session, call_id)
+    if call is None:
+        return
+    if attempt is not None:
+        if can_advance_attempt(attempt.state, AttemptState.ANSWERED):
+            attempt.state, attempt.answered_at, attempt.call_status = AttemptState.ANSWERED, at, ANSWERED
+        attempt.sip_call_id = attempt.sip_call_id or sip_call_id
+        attempt.sip_status_code = attempt.sip_status_code or sip_status_code
+    news = call.answered_at is None
+    if news:
+        call.answered_at = at
+    call.sip_status_code = call.sip_status_code or sip_status_code
+    if news and call.final_source != FinalSource.NONE:
+        # Recorded as unanswered, and perhaps queued for another call.
+        await _advance_campaign(session, call, first=False, now=at)
+    if not is_wanted(call, brief):
+        return
+    call.status = CallStatus.IN_PROGRESS
+    if brief is not None and brief.status == BriefStatus.DIALING:
+        brief.status = BriefStatus.IN_PROGRESS
+
+
+async def finalise(
+    session: AsyncSession,
+    call_id: str,
+    *,
+    status: str,
+    source: FinalSource = FinalSource.REPORTED,
+    transcript: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
+    metrics: dict[str, Any] | None = None,
+    summary: str | None = None,
+    outcome: str | None = None,
+    sentiment: str | None = None,
+    extracted: dict[str, Any] | None = None,
+    error: str | None = None,
+    recording_path: str | None = None,
+    language: str | None = None,
+    answered_at: datetime | None = None,
+    ended_at: datetime | None = None,
+    ended_reason: str | None = None,
+    sip_status_code: int | None = None,
+    sip_call_id: str | None = None,
+    now: datetime | None = None,
+) -> Call | None:
+    """Write the durable record of a call that ended. Safe to repeat.
+
+    ``source`` is ``reported`` for the worker's own account and ``reconciled``
+    for everything the control plane worked out without it: a SIP response, a
+    refused dial, a worker that vanished. A report replaces a reconciled record;
+    nothing replaces a report except a SIP code correcting an unanswered status.
+    """
+    now = now or datetime.now(timezone.utc)
+    call, attempt, brief = await lock_call(session, call_id)
+    if call is None:
+        logger.warning("finalise: no call record for %s", call_id)
+        return None
+
+    first = call.final_source == FinalSource.NONE
+    if not first and (source == FinalSource.RECONCILED or call.final_source == FinalSource.REPORTED):
+        if sip_status_code is not None:
+            await _correct_unanswered(session, call, attempt, status, sip_status_code, sip_call_id)
+        return call
+
+    # The worker can only report an answer it saw; a SIP code of 300 and up on
+    # record means the dial got none.
+    if call.answered_at is None:
+        call.answered_at = answered_at
+    answered = call.answered_at is not None or (
+        bool(transcript) and not (call.sip_status_code and call.sip_status_code >= 300)
+    )
+
+    call.final_source, call.finalised_at = source, now
+    informed = (
+        first
+        or answered
+        or call.ended_reason == UNKNOWN_OUTCOME
+        or call.sip_status_code == REQUEST_TERMINATED
+    )
+    if call.status != CallStatus.CANCELED and informed:
+        # Otherwise the operator's hang-up, or the dialer's finer status, stands.
+        call.status = _terminal(status, call_id)
+        call.ended_reason = ended_reason[:64] if ended_reason else None
+        if error is not None or not first:
+            call.error = error
+    elif call.ended_reason is None and ended_reason:
+        call.ended_reason = ended_reason[:64]
+    call.ended_at = _ended_at(call, ended_at, now)
+    call.sip_status_code = sip_status_code or call.sip_status_code
+
+    if transcript is not None:
+        call.transcript = transcript
+    if events is not None:
+        # Cap stored events - a long call can generate thousands, and the
+        # detail view only ever renders a window of them.
+        call.events = events[-1_000:]
+    if recording_path is not None:
+        call.recording_path = recording_path
+    # The language actually spoken, which may differ from the agent's configured
+    # output language when auto-detection switched mid-call.
+    if language:
+        call.language = language
+    _write_metrics(call, metrics)
+
+    await _analyse(
+        session,
+        call,
+        first=first,
+        now=now,
+        result={"summary": summary, "outcome": outcome, "sentiment": sentiment, "extracted": extracted},
+    )
+    _settle_journal(call, attempt, brief, sip_call_id=sip_call_id, answered=answered)
+    await _record_usage(session, call, attempt, answered=answered, now=now)
+    await _advance_campaign(session, call, first=first, now=now)
+    await update_contact(session, call, count=first)
+    return call
+
+
+def _terminal(status: str, call_id: str) -> CallStatus:
+    """A worker of another version may send a status this one does not know."""
+    try:
+        value = CallStatus(status)
+    except ValueError:
+        value = None
+    if value is None or not value.is_terminal:
+        logger.error("call %s ended with status %r; stored as failed", call_id, status)
+        return CallStatus.FAILED
+    return value
+
+
+def _ended_at(call: Call, reported: datetime | None, now: datetime) -> datetime:
+    """The reported time, which matters when the report was spooled for hours."""
+    if reported is None:
+        return call.ended_at or now
+    return min(max(reported, call.answered_at or call.started_at or call.created_at), now)
+
+
+def _number(value: Any) -> float:
+    """A finite, non-negative float; metrics come over the wire."""
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) and number >= 0 else 0.0
+
+
+def _write_metrics(call: Call, metrics: dict[str, Any] | None) -> None:
+    if metrics:
+        cost = metrics.get("cost") or {}
+        call.metrics = metrics
+        call.duration_s = _number(metrics.get("duration_s"))
+        call.turns = int(_number(metrics.get("turns")))
+        call.interruptions = int(_number(metrics.get("interruptions")))
+        call.cost_total = _number(cost.get("total"))
+        call.cost_breakdown = cost
+        call.avg_latency_ms = _number((metrics.get("latency") or {}).get("avg_response_ms"))
+        call.providers_used = metrics.get("providers", {}) or call.providers_used
+    if not call.duration_s:
+        # Ringing is not talk time, so a dialled call counts from its answer.
+        since = call.answered_at
+        if since is None and call.direction != CallDirection.OUTBOUND:
+            since = call.started_at
+        if since is not None and call.ended_at is not None:
+            call.duration_s = max((call.ended_at - since).total_seconds(), 0.0)
+
+
+async def _correct_unanswered(
+    session: AsyncSession,
+    call: Call,
+    attempt: BriefAttempt | None,
+    status: str,
+    sip_status_code: int,
+    sip_call_id: str | None,
+) -> None:
+    """The SIP response came after the worker's "the line closed"."""
+    if call.answered_at is not None or call.sip_status_code is not None:
+        return
+    if sip_status_code == REQUEST_TERMINATED:
+        return
+    call.sip_status_code = sip_status_code
+    if attempt is not None:
+        attempt.sip_status_code, attempt.sip_call_id = sip_status_code, sip_call_id or attempt.sip_call_id
+        attempt.call_status = status
+        if can_advance_attempt(attempt.state, AttemptState.ENDED):
+            attempt.state, attempt.ended_at = AttemptState.ENDED, call.ended_at
+    if call.status in (status, CallStatus.CANCELED):
+        return
+    logger.info("call %s: %s corrected to %s (SIP %d)", call.id, call.status, status, sip_status_code)
+    call.status, call.ended_reason = status, status
+    await _advance_campaign(session, call, first=False, now=call.finalised_at)
+
+
+def _settle_journal(
+    call: Call,
+    attempt: BriefAttempt | None,
+    brief: CallBrief | None,
+    *,
+    sip_call_id: str | None,
+    answered: bool,
+) -> None:
+    """Close the attempt and the brief.
+
+    An attempt that never reached SIP is left to the dialer, which deletes the
+    room and abandons it. TEMPORARY(F2): a brief gets one attempt here. F2
+    reschedules by ``should_retry`` instead of failing it.
+    """
+    if attempt is not None:
+        unresolved = call.ended_reason == UNKNOWN_OUTCOME
+        target = AttemptState.UNKNOWN if unresolved else AttemptState.ENDED
+        if can_advance_attempt(attempt.state, target):
+            attempt.state = target
+            attempt.ended_at = call.ended_at
+            attempt.call_status = str(call.status)
+            attempt.sip_status_code = call.sip_status_code
+            attempt.sip_call_id = sip_call_id or attempt.sip_call_id
+            attempt.error = call.error
+        attempt.lease_until = None
+    if brief is not None and BriefStatus(brief.status) not in TERMINAL_BRIEF_STATUSES:
+        if call.status == CallStatus.CANCELED:
+            brief.status = BriefStatus.CANCELLED
+            brief.cancelled_at = brief.cancelled_at or call.ended_at
+        elif answered:
+            brief.status = BriefStatus.DONE
+        else:
+            brief.status = BriefStatus.FAILED
+            brief.failure_reason = (call.ended_reason or str(call.status)).upper()
+        brief.completed_at = call.ended_at
+
+
+# --------------------------------------------------------------------------- #
+#  Usage
+# --------------------------------------------------------------------------- #
+
+
+async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | None) -> UsagePool:
+    """The daily budget a call draws from (§6.7)."""
+    purpose = attempt.effective_purpose if attempt else None
+    if purpose == "personal_self":
+        return UsagePool.SELF
+    if purpose == "verification":
+        return UsagePool.PLATFORM
+    trust = (
+        await session.execute(select(Workspace.trust_level).where(Workspace.id == call.workspace_id))
+    ).scalar_one_or_none()
+    return UsagePool.APPROVED if trust == TrustLevel.APPROVED else UsagePool.SANDBOX
+
+
+async def _record_usage(
+    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, now: datetime
+) -> None:
+    """Absolute values, so a replayed or upgraded record never counts twice."""
+    if attempt is not None:
+        happened = AttemptState(attempt.state).possibly_dialed
+    else:
+        happened = call.started_at is not None
+    if not happened:
+        return
+    seconds = call.duration_s if answered or call.direction != CallDirection.OUTBOUND else 0.0
+    pool = await usage_pool(session, call, attempt)
+    kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
+    for category, amount in (
+        (UsageCategory.CALLS, 1),
+        (UsageCategory.SECONDS, round(seconds, 3)),
+        (UsageCategory.USD, round(call.cost_total, 6)),
+    ):
+        await upsert_usage(
+            session,
+            workspace_id=call.workspace_id,
+            at=call.started_at or call.created_at or now,
+            source_kind=kind,
+            source_id=call.id,
+            category=category,
+            pool=pool,
+            amount=amount,
+        )
+
+
+# --------------------------------------------------------------------------- #
+#  Analysis
+# --------------------------------------------------------------------------- #
+
+
+async def _analyse(
+    session: AsyncSession, call: Call, *, first: bool, now: datetime, result: dict[str, Any]
+) -> None:
+    """Store the analysis the report came with, or ask for one."""
+    provided = any(value not in (None, {}) for value in result.values())
+    if not first or provided or call.transcript:
+        call.analysis_rev += 1
+    if provided:
+        # A simulated call, or a worker from before analysis moved here.
+        for name, value in result.items():
+            if value is not None:
+                setattr(call, name, value)
+        call.analysis_status = AnalysisStatus.DONE
+    elif call.transcript and not call.redacted:
+        call.analysis_status = AnalysisStatus.PENDING
+        await enqueue(
+            session,
+            ANALYSIS_JOB,
+            {"call_id": call.id, "rev": call.analysis_rev},
+            key=f"analyze:{call.id}:{call.analysis_rev}",
+            run_at=now,
+        )
+    else:
+        call.analysis_status = AnalysisStatus.SKIPPED
+
+
+# --------------------------------------------------------------------------- #
+#  CRM and campaigns
+# --------------------------------------------------------------------------- #
+
+
+async def update_contact(session: AsyncSession, call: Call, *, count: bool) -> None:
+    """Fold the call into the CRM record.
+
+    Inbound calls are linked here rather than at dispatch, because the caller's
+    number is not known until the SIP participant joins.
+    """
+    if not call.contact_id:
+        await contact_service.attach_to_call(session, call, source="inbound")
+        if not call.contact_id:
+            return
+
+    # The post-call follow-up travels in `extracted`; it is an instruction for
+    # us, not a fact about the caller, so it is split back out rather than being
+    # written to the contact as a captured field.
+    captured = dict(call.extracted or {})
+    follow_up = str(captured.pop("follow_up", "") or "")
+
+    await contact_service.record_call_result(
+        session,
+        call,
+        captures=captured,
+        follow_up=follow_up,
+        promote=await _capture_promotions(session, call.agent_id),
+        count=count,
+    )
+
+
+async def _capture_promotions(session: AsyncSession, agent_id: str | None) -> dict[str, str]:
+    """Which captured keys this agent promotes to contact attributes."""
+    if not agent_id:
+        return {}
+    agent = await get_scoped(session, Agent, agent_id)
+    if agent is None:
+        return {}
+    return {
+        field["name"]: field["maps_to"]
+        for field in (agent.config or {}).get("capture_fields") or []
+        if field.get("maps_to")
+    }
+
+
+async def _advance_campaign(
+    session: AsyncSession, call: Call, *, first: bool, now: datetime | None
+) -> None:
+    """Update the campaign's contact and schedule a retry if warranted.
+
+    ``first=False`` is a better record of a call already counted: only the
+    decision is revised, and only while this is still the contact's latest call.
+    """
+    if not call.campaign_id:
+        return
+    contact = (
+        await session.execute(
+            select(CampaignContact)
+            .where(
+                CampaignContact.campaign_id == call.campaign_id,
+                CampaignContact.phone_number == call.phone_number,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if contact is None or (not first and contact.last_call_id != call.id):
+        return
+    campaign = await get_scoped(session, Campaign, call.campaign_id, for_update=True)
+    if campaign is None:
+        return
+
+    was_done = not first and contact.status != CallStatus.QUEUED
+    if first:
+        contact.last_call_id = call.id
+        contact.attempts += 1
+
+    # A report may arrive days late: a completed campaign calls nobody again.
+    over = campaign.status == CampaignStatus.COMPLETED
+    if is_retryable(call) and contact.attempts < campaign.max_attempts and not over:
+        contact.status = CallStatus.QUEUED
+        contact.next_attempt_at = (now or datetime.now(timezone.utc)) + timedelta(
+            minutes=campaign.retry_delay_minutes
+        )
+        if was_done:
+            campaign.completed_contacts -= 1
+        logger.info("campaign %s: retrying %s after %s", campaign.id, contact.id, contact.next_attempt_at)
+    else:
+        contact.status = call.status
+        contact.next_attempt_at = None
+        if not was_done:
+            campaign.completed_contacts += 1
+
+
+__all__ = [
+    "ANALYSIS_JOB",
+    "BLOCKED",
+    "RETRYABLE_STATUSES",
+    "UNANSWERED_STATUSES",
+    "UNKNOWN_OUTCOME",
+    "WORKER_LOST",
+    "finalise",
+    "is_retryable",
+    "is_wanted",
+    "lock_call",
+    "mark_answered",
+    "retryable_calls",
+    "update_contact",
+    "usage_pool",
+]

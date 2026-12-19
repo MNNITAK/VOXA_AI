@@ -83,12 +83,13 @@ async def resolve(
         stage=ContactStage.NEW,
         first_seen_at=_now(),
     )
-    session.add(contact)
     try:
-        await session.flush()
+        # A savepoint, so losing the race undoes this insert and not the rest of
+        # the caller's transaction.
+        async with session.begin_nested():
+            session.add(contact)
     except IntegrityError:
         # Another request created it between the select and the insert.
-        await session.rollback()
         return (
             await session.execute(
                 select(Contact).where(
@@ -131,23 +132,29 @@ async def record_call_result(
     follow_up: str = "",
     next_action_at: datetime | None = None,
     promote: dict[str, str] | None = None,
+    count: bool = True,
 ) -> Contact | None:
     """Fold a finished call into its contact.
 
-    Called once at finalise. This is what turns a pile of call records into a
+    Called at finalise, and again with ``count=False`` when a better record of
+    the same call arrives (a late report, the analysis). This is what turns a pile of call records into a
     CRM: the contact's stage, last-contacted time and captured fields all move
     here, so the timeline view needs no aggregation at read time.
     """
     if not call.contact_id:
         return None
 
-    contact = await get_scoped(session, Contact, call.contact_id)
+    # Locked: two calls to one person can end together.
+    contact = await get_scoped(session, Contact, call.contact_id, for_update=True)
     if contact is None:
         return None
 
-    contact.call_count += 1
-    contact.last_call_id = call.id
-    contact.last_contacted_at = call.ended_at or _now()
+    if count:
+        contact.call_count += 1
+        contact.last_call_id = call.id
+    ended_at = call.ended_at or _now()
+    if contact.last_contacted_at is None or ended_at > contact.last_contacted_at:
+        contact.last_contacted_at = ended_at
 
     if captures:
         apply_captures(contact, captures, promote=promote)

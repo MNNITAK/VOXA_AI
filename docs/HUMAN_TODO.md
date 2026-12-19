@@ -89,6 +89,12 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       (offline)*, *Isolation matrix*. If you already required *Detect optional suites*,
       remove it: that job is gone, and a check that never runs blocks every merge.
 
+- [ ] **Groq key for call summaries.** Summaries now run in the control plane on
+      `ANALYSIS_LLM` (Groq by default). Without a Groq key in admin credentials or the
+      environment, calls work but their summary and outcome stay empty.
+- [ ] **One real busy, declined and no-answer call** through Vobiz after the next deploy,
+      to check which SIP codes it sends. The call page shows the result.
+
 ## Needed for connectors (later waves)
 
 - [ ] **Google Cloud OAuth app** (one app for Calendar, Gmail, Contacts, Tasks): OAuth
