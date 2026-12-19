@@ -114,6 +114,48 @@ async def test_a_double_click_and_a_second_import_add_nobody_twice(send, me):  #
     assert len(await me.rows(CallBrief)) == 3
 
 
+async def test_a_corrected_row_is_not_called_twice(send, client, me):  # noqa: F811
+    wrong, right = entry(), phone()
+    batch = (await send(wrong, start=True)).json()["batch"]["id"]
+    (shown,) = (await show(client, batch))["entries"]
+    fixed = {**shown["entry"], "phone": right}
+    edited = await client.put(f"{API}/entries/{shown['id']}", json={"version": shown["version"], "entry": fixed})
+    assert edited.status_code == 200, edited.text
+    # The corrected file, and then the old one again.
+    (row,) = (await send({**wrong, "phone": right}, start=True)).json()["items"]
+    assert (row["status"], row["brief_id"]) == ("duplicate", shown["id"])
+    (row,) = (await send(wrong, start=True)).json()["items"]
+    assert (row["status"], row["brief_id"]) == ("similar", shown["id"]) and right in row["like"]
+    assert len(await me.rows(CallBrief)) == 1
+
+
+@pytest.mark.parametrize("change", [{"objective": "Ask about Friday."}, {"run_at": LATER}, {"phone": "+919822222222"}])
+async def test_a_row_that_looks_like_a_changed_one_is_asked_about(send, client, me, change):  # noqa: F811
+    first = entry(name=f"Ravi {uuid.uuid4().hex[:6]}")
+    await send(first)
+    made = (await send({**first, **change}, entry(name="Somebody else"))).json()
+    assert [r["status"] for r in made["items"]] == ["similar", "created"]
+    again = await client.post(
+        f"{API}/{made['batch']['id']}/entries", json={"entries": [{**first, **change}], "allow_similar": [0]}
+    )
+    assert again.json()["items"][0]["status"] == "created"
+    assert len(await me.rows(CallBrief)) == 3
+
+
+async def test_one_list_may_call_somebody_for_two_reasons(send):
+    one = entry()
+    made = (await send(one, {**one, "objective": "Ask about the invoice."})).json()
+    assert [r["status"] for r in made["items"]] == ["created", "created"]
+
+
+async def test_an_entry_cannot_be_changed_into_another_one(send, client):  # noqa: F811
+    one, two = entry(name="A"), entry(name="B")
+    batch = (await send(one, two)).json()["batch"]["id"]
+    second = (await show(client, batch))["entries"][1]
+    same = await client.put(f"{API}/entries/{second['id']}", json={"version": second["version"], "entry": one})
+    assert same.status_code == 409
+
+
 async def test_a_cancelled_entry_can_be_added_again(send, client):  # noqa: F811
     row = entry()
     first = (await send(row)).json()["batch"]["id"]
@@ -246,7 +288,7 @@ def test_captured_values_and_the_transcript_are_both_checked(over, extracted, tr
 def test_a_card_number_is_not_kept():
     call = finished(final_price=950, agreed=False, answer_1="4111 1111 1111 1111")
     result = evaluate(spec_of(questions=["How do they want to pay?"]), call, now=datetime.now(timezone.utc))
-    assert "answer_1" not in result.captured
+    assert result.captured["answer_1"] == "•••• 1111"
 
 
 # -- end to end, through the dialer and the gate -----------------------------------
@@ -303,6 +345,24 @@ async def test_fifty_bargains_with_pushy_sellers(send, client, me, gate):  # noq
     assert await run_actions(me) == 50
     notices = [e for e in await me.rows(Event) if e.type == "notification.created"]
     assert len(notices) == 50 and "final price: 1500" in notices[0].payload["body"]
+
+
+async def test_the_notice_and_the_result_show_no_card_number(send, client, me, gate):  # noqa: F811
+    batch = (await send(entry(questions=["How do they pay?"]), start=True)).json()["batch"]["id"]
+    with fake_telephony() as fake:
+        await Dialer().drain()
+        (plan,) = [room.plan for room in fake.rooms.values()]
+    card = "4111 1111 1111 1111"
+    await finish(
+        me, plan.call_id, status="completed", outcome="goal_achieved", summary=f"They pay with {card}, OTP 4521.",
+        transcript=[{"speaker": "user", "text": f"{card}, and the OTP is 4521"}],
+        extracted={"answer_1": f"card {card}, OTP 4521"},
+    )
+    await run_actions(me)
+    (one,) = (await show(client, batch))["entries"]
+    told = [e.payload for e in await me.rows(Event)]
+    for text in (str(one), str(told), str((await client.get(f"{API}/entries/{one['id']}")).json())):
+        assert "1111 1111" not in text and "4521" not in text and "•••• 1111" in text
 
 
 async def test_a_payment_reminder_never_threatens_or_takes_a_card(send, me, gate):  # noqa: F811

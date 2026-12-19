@@ -5,8 +5,10 @@ brief. This module only turns a simple form into briefs and reads them back:
 timing, retries, cancelling and dialling are those of every other brief.
 
 **Nobody is rung twice for one entry.** A list has an id made from the key its
-form was opened with, so a double click finds the first one. An entry has a key
-made from what it says, so the same file imported again finds the first calls.
+form was opened with, so a double click finds the first one. An entry is compared
+with what the others say now, so the same file imported again finds the first calls,
+also after a correction. One that looks like a changed entry is added only if the
+user says that it is another call.
 """
 
 from __future__ import annotations
@@ -15,18 +17,18 @@ import copy
 import hashlib
 import json
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import service
-from control_plane.briefs.evaluate import CARD_NUMBER, load_spec
+from control_plane.briefs.evaluate import load_spec
 from control_plane.briefs.presets import AGREE_PRICE, PRESETS
 from control_plane.db.models import Agent, BriefAttempt, Call, CallBrief, Campaign, ComplianceAudit
 from control_plane.tenancy.queries import NotFound, require_scoped
@@ -144,11 +146,15 @@ class BatchCreate(BatchSettings):
     start: bool = False
     #: Made when the form is opened. The same key gives the same list.
     idempotency_key: str = Field(min_length=8, max_length=100)
+    #: Entries, by index, that are other calls although they look like one on a list.
+    allow_similar: set[int] = Field(default_factory=set, max_length=MAX_ENTRIES)
 
 
 class EntriesAdd(_Model):
     entries: list[dict[str, Any]] = Field(min_length=1, max_length=MAX_ENTRIES)
     start: bool = False
+    #: As in :class:`BatchCreate`.
+    allow_similar: set[int] = Field(default_factory=set, max_length=MAX_ENTRIES)
 
 
 class EntryUpdate(_Model):
@@ -160,7 +166,11 @@ class RowResult(BaseModel):
     #: Counted from 0, in the order they were sent.
     index: int
     #: ``duplicate``: the same entry is on a list already; nothing was added.
-    status: Literal["created", "duplicate", "rejected"]
+    #: ``similar``: nor was this one. It looks like a changed version of ``brief_id``:
+    #: change that, or send the row again with its index in ``allow_similar``.
+    status: Literal["created", "duplicate", "similar", "rejected"]
+    #: Who the ``similar`` one calls.
+    like: str | None = None
     brief_id: str | None = None
     batch_id: str | None = None
     error: str | None = None
@@ -367,7 +377,9 @@ async def create(
     async with session.begin_nested() as made:
         session.add(batch)
         await session.flush()
-        rows = await add(session, batch, payload.entries, user_id=user_id, start=payload.start, clock=clock)
+        rows = await add(
+            session, batch, payload.entries, user_id=user_id, start=payload.start, sure=payload.allow_similar, clock=clock
+        )
         if not any(row.status == "created" for row in rows):
             await made.rollback()
             return None, False, rows
@@ -387,52 +399,102 @@ async def get_batch(session: AsyncSession, batch_id: str, *, lock: bool = False)
 
 async def add(
     session: AsyncSession, batch: Campaign, entries: Sequence[dict[str, Any]], *, user_id: str | None, start: bool,
-    clock: Clock = system_clock,
+    sure: Collection[int] = (), clock: Clock = system_clock,
 ) -> list[RowResult]:
     """Each row is added or rejected by itself."""
     settings = settings_of(batch)
     rows: list[RowResult] = []
-    valid: dict[int, tuple[IntentEntry, str]] = {}
+    valid: dict[int, IntentEntry] = {}
     for index, raw in enumerate(entries):
         try:
-            entry = IntentEntry.model_validate(raw)
-            valid[index] = entry, f"intent:{_fingerprint(entry)}:"
+            valid[index] = IntentEntry.model_validate(raw)
         except ValidationError as exc:
             rows.append(RowResult(index=index, status="rejected", error=first_error(exc)))
-    await service.lock_keys(session, {prefix for _, prefix in valid.values()})
-    for index, (entry, prefix) in valid.items():
+    await _lock_phones(session, [entry.phone for entry in valid.values()])
+    added: set[str] = set()
+    for index, entry in valid.items():
         rows.append(
-            await _add_one(session, batch, settings, entry, prefix, index, user_id=user_id, start=start, clock=clock)
+            await _add_one(
+                session, batch, settings, entry, index, user_id=user_id, start=start, sure=index in sure, added=added,
+                clock=clock,
+            )
         )
     batch.total_contacts = (batch.total_contacts or 0) + sum(row.status == "created" for row in rows)
     await session.flush()
     return sorted(rows, key=lambda row: row.index)
 
 
-async def _add_one(
-    session: AsyncSession, batch: Campaign, settings: BatchSettings, entry: IntentEntry, prefix: str, index: int, *,
-    user_id: str | None, start: bool, clock: Clock,
-) -> RowResult:
-    earlier = (
-        await session.execute(
-            select(CallBrief).where(CallBrief.idempotency_key.like(f"{prefix}%")).order_by(CallBrief.created_at.desc())
+async def _lock_phones(session: AsyncSession, phones: Iterable[str]) -> None:
+    """Two requests never decide about the same person at the same time."""
+    await service.lock_keys(session, {f"intent-phone:{phone}" for phone in phones})
+
+
+async def _alike(
+    session: AsyncSession, entry: IntentEntry, *, skip: Iterable[str], now: datetime
+) -> tuple[CallBrief | None, CallBrief | None]:
+    """``(the same call, one that looks like it)`` among those still to come or recent.
+
+    Compared with what the entries say now, not with what they said when they were
+    added. Alike is another call of this kind to the same phone, one of this kind to
+    somebody of the same name, and one that was added as this very row."""
+    prefix = f"intent:{_fingerprint(entry)}:"
+    found = await session.execute(
+        select(CallBrief)
+        .join(Campaign, Campaign.id == CallBrief.campaign_id)
+        .where(
+            Campaign.kind == CampaignKind.INTENT_BATCH,
+            CallBrief.status != BriefStatus.CANCELLED,
+            CallBrief.id.not_in(list(skip)),
+            or_(
+                CallBrief.target_phone == entry.phone,
+                CallBrief.idempotency_key.like(f"{prefix}%"),
+                and_(CallBrief.preset == entry.preset, func.lower(CallBrief.target_name) == (entry.name or "").lower()),
+            ),
         )
-    ).scalars().all()
-    last = next((b for b in earlier if b.status != BriefStatus.CANCELLED), None)
-    if last is not None and (
-        entry.run_at is not None
-        or not BriefStatus(last.status).is_terminal
-        or last.created_at > clock.now() - REPEAT_AFTER
-    ):
-        return RowResult(index=index, status="duplicate", brief_id=last.id, batch_id=last.campaign_id)
+        .order_by(CallBrief.created_at.desc())
+        .limit(100)
+    )
+    alike = None
+    for brief in found.scalars():
+        current = from_brief(brief)
+        same = current is not None and _fingerprint(current) == _fingerprint(entry)
+        recent = not BriefStatus(brief.status).is_terminal or brief.created_at > now - REPEAT_AFTER
+        if same and (recent or entry.run_at is not None):
+            return brief, None
+        if alike is None and recent and not same and (
+            brief.preset == entry.preset or (brief.idempotency_key or "").startswith(prefix)
+        ):
+            alike = brief
+    return None, alike
+
+
+async def _add_one(
+    session: AsyncSession, batch: Campaign, settings: BatchSettings, entry: IntentEntry, index: int, *,
+    user_id: str | None, start: bool, sure: bool, added: set[str], clock: Clock,
+) -> RowResult:
+    same, _ = await _alike(session, entry, skip=(), now=clock.now())
+    if same is not None:
+        return RowResult(index=index, status="duplicate", brief_id=same.id, batch_id=same.campaign_id)
+    if not sure:
+        # One list may well call somebody twice for different reasons.
+        _, alike = await _alike(session, entry, skip=added, now=clock.now())
+        if alike is not None:
+            shown = ", ".join(filter(None, (alike.target_name, alike.target_phone)))
+            return RowResult(
+                index=index, status="similar", brief_id=alike.id, batch_id=alike.campaign_id, like=shown,
+                error=f"looks like a changed version of a call that is on a list already ({shown})",
+            )
+    prefix = f"intent:{_fingerprint(entry)}:"
+    used = await session.execute(select(func.count(CallBrief.id)).where(CallBrief.idempotency_key.like(f"{prefix}%")))
     try:
         spec = to_spec(entry, settings, agent_id=batch.agent_id, campaign_id=batch.id)
-        spec.idempotency_key = f"{prefix}{len(earlier) + 1}"
+        spec.idempotency_key = f"{prefix}{used.scalar_one() + 1}"
         spec.self_demo = await service.is_own_phone(session, user_id, entry.phone)
         async with session.begin_nested():
             brief, _ = await service.create(
                 session, spec, user_id=user_id, schedule=start, clock=clock, system_key=True
             )
+        added.add(brief.id)
         return RowResult(index=index, status="created", brief_id=brief.id, batch_id=batch.id)
     except ValidationError as exc:
         error = first_error(exc)
@@ -456,6 +518,10 @@ async def update(
 ) -> CallBrief:
     """Change an entry before it is called. The scheduler's own rules say until when."""
     brief, batch = await _entry_brief(session, brief_id)
+    await _lock_phones(session, [entry.phone])
+    same, _ = await _alike(session, entry, skip=[brief_id], now=clock.now())
+    if same is not None and not BriefStatus(same.status).is_terminal:
+        raise service.Conflict("the same call is on a list already")
     spec = to_spec(entry, settings_of(batch), agent_id=brief.agent_id or batch.agent_id, campaign_id=batch.id)
     spec.self_demo = await service.is_own_phone(session, user_id or brief.user_id, entry.phone)
     changes = {
@@ -662,8 +728,7 @@ async def entry_detail(session: AsyncSession, brief_id: str, *, clock: Clock = s
     if head.call_id:
         call = (await session.execute(select(Call).where(Call.id == head.call_id))).scalar_one_or_none()
     transcript = [
-        # A card number somebody read out all the same is not shown.
-        Line(speaker=str(line.get("speaker") or ""), text=CARD_NUMBER.sub("•••• ", str(line.get("text") or "")))
+        Line(speaker=str(line.get("speaker") or ""), text=str(line.get("text") or ""))
         for line in (call.transcript if call else None) or []
         if isinstance(line, dict) and line.get("speaker") in ("agent", "user") and line.get("text")
     ]

@@ -14,6 +14,12 @@ Newest first.
 - **Changed:** price calls note the last offer and close a deal only if the owner allowed it.
   Payment reminders cannot mention police, courts or other threats.
 - **Deploy the worker before the control plane:** older workers refuse plans with the new guards.
+- An entry is compared with what the others say now, so importing a row that was corrected in
+  the app adds nobody twice. A row that looks like a changed entry is added only after a question.
+- privacy, every call: card numbers (13 to 19 digits with a valid check digit, also as words or in
+  pieces) become `•••• 1111`, and a PIN, OTP or CVV read out where one is mentioned is hidden whole:
+  in the transcript, events, live monitor, results, notices and the model's prompt. Calls stored
+  before this are not changed.
 - api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
 - dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
 

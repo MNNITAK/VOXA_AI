@@ -44,6 +44,8 @@ export default function CallListPage() {
   const [open, setOpen] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [adding, setAdding] = useState<Entry | null>(null);
+  /** A call on a list that the one being added looks like. */
+  const [similar, setSimilar] = useState<string | null>(null);
 
   if (loading && !data) return <Skeleton className="h-96" />;
   if (!data) {
@@ -61,13 +63,22 @@ export default function CallListPage() {
       const wrong = (await intents.start(id)).filter((row) => row.status === "rejected");
       if (wrong.length) toast(t("notStarted", { count: wrong.length, error: wrong[0].error ?? "" }), "danger");
     });
+  const closeAdding = () => {
+    setAdding(null);
+    setSimilar(null);
+  };
   const add = async (entry: Entry) => {
+    let asked = false;
     const done = await run("add", async () => {
-      const [row] = (await intents.add(id, [entry], false)).items;
+      const [row] = (await intents.add(id, [entry], false, similar === null ? [] : [0])).items;
       if (row.status === "duplicate") throw new Error(t("duplicates", { count: 1 }));
       if (row.status === "rejected") throw new Error(row.error ?? "");
+      if (row.status === "similar") {
+        asked = true;
+        setSimilar(row.like ?? "");
+      }
     });
-    if (done) setAdding(null);
+    if (done && !asked) closeAdding();
   };
 
   return (
@@ -152,16 +163,27 @@ export default function CallListPage() {
 
       <Modal
         open={adding !== null}
-        onClose={() => setAdding(null)}
+        onClose={closeAdding}
         title={t("addPerson")}
         width="max-w-2xl"
         footer={
           <Button variant="primary" loading={busy === "add"} onClick={() => adding && void add(adding)}>
-            {t("save")}
+            {t(similar === null ? "save" : "addAnyway")}
           </Button>
         }
       >
-        {adding && <EntryForm value={adding} onChange={setAdding} />}
+        {similar !== null && (
+          <p role="alert" className="mb-3 text-xs text-[var(--warn)]">{t("similar", { who: similar })}</p>
+        )}
+        {adding && (
+          <EntryForm
+            value={adding}
+            onChange={(entry) => {
+              setAdding(entry);
+              setSimilar(null);
+            }}
+          />
+        )}
       </Modal>
     </>
   );

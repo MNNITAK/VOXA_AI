@@ -85,7 +85,9 @@ async def get_batch(batch_id: str, session: Session) -> Any:
 @router.post("/{batch_id}/entries", response_model=intents.BatchResult)
 async def add_entries(batch_id: str, payload: intents.EntriesAdd, scope: Scope, session: Session) -> Any:
     batch = await intents.get_batch(session, batch_id, lock=True)
-    rows = await intents.add(session, batch, payload.entries, user_id=scope.user_id, start=payload.start)
+    rows = await intents.add(
+        session, batch, payload.entries, user_id=scope.user_id, start=payload.start, sure=payload.allow_similar
+    )
     (shown,) = await intents.batches_out(session, [batch])
     return intents.BatchResult(batch=shown, items=rows)
 

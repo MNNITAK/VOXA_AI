@@ -66,7 +66,7 @@ BRIEF_DUE = "brief_due"
 
 #: Keys the platform makes itself (§4.3). A client that could use one could keep
 #: a recall or an occurrence from being created.
-SYSTEM_KEYS = ("recall:", "snooze:", "occ:", "retry:", "next:", "rerun:", "callme:")
+SYSTEM_KEYS = ("recall:", "snooze:", "occ:", "retry:", "next:", "rerun:", "callme:", "intent:")
 
 #: How far in the past ``run_at`` may be: clocks differ and forms take a while.
 LATE_OK = timedelta(minutes=2)

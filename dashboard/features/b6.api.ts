@@ -42,7 +42,9 @@ export interface Batch {
 
 export interface RowResult {
   index: number;
-  status: "created" | "duplicate" | "rejected";
+  /** `similar`: not added, as it looks like a changed version of `brief_id`. */
+  status: "created" | "duplicate" | "similar" | "rejected";
+  like: string | null;
   brief_id: string | null;
   batch_id: string | null;
   error: string | null;
@@ -97,9 +99,11 @@ export const intents = {
     get<{ items: Batch[]; total: number }>(`${B}${query({ limit, offset })}`),
   create: (body: {
     name: string; agent_id: string; entries: Entry[]; start: boolean; retries: number; idempotency_key: string;
+    /** Indexes of entries that are other calls although they look like one on a list. */
+    allow_similar: number[];
   }) => post<{ batch: Batch | null; items: RowResult[] }>(B, body),
-  add: (id: string, entries: Entry[], start: boolean) =>
-    post<{ batch: Batch; items: RowResult[] }>(`${B}/${id}/entries`, { entries, start }),
+  add: (id: string, entries: Entry[], start: boolean, allow_similar: number[] = []) =>
+    post<{ batch: Batch; items: RowResult[] }>(`${B}/${id}/entries`, { entries, start, allow_similar }),
   get: (id: string) => get<Batch & { entries: EntryOut[] }>(`${B}/${id}`),
   start: (id: string) => post<RowResult[]>(`${B}/${id}/start`),
   cancel: (id: string) => post<unknown>(`${B}/${id}/cancel`),

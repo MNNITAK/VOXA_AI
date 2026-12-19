@@ -18,6 +18,9 @@ interface Row {
   entry: Entry;
   open: boolean;
   error?: string;
+  /** A call on a list that this one looks like, and whether it is another call all the same. */
+  like?: { who: string; list: string | null };
+  allowed?: boolean;
 }
 
 export default function NewCallsPage() {
@@ -67,24 +70,39 @@ export default function NewCallsPage() {
     setBusy(start ? "start" : "save");
     try {
       const entries = rows.map((row) => row.entry);
+      const allowed = rows.flatMap((row, i) => (row.allowed ? [i] : []));
       idempotencyKey.current ||= crypto.randomUUID();
       const { batch, items } = batchId
-        ? await intents.add(batchId, entries, start)
+        ? await intents.add(batchId, entries, start, allowed)
         : await intents.create({
             name: name.trim() || t("defaultName"), agent_id: agent, entries, start, retries: Number(retries),
-            idempotency_key: idempotencyKey.current,
+            idempotency_key: idempotencyKey.current, allow_similar: allowed,
           });
       const wrong = new Map(items.filter((i) => i.status === "rejected").map((i) => [i.index, i.error ?? ""]));
+      const similar = new Map(items.filter((i) => i.status === "similar").map((i) => [i.index, i]));
       const twice = items.filter((i) => i.status === "duplicate");
       if (twice.length) toast(t("duplicates", { count: twice.length }), "warn");
       const list = batch?.id ?? twice.find((i) => i.batch_id)?.batch_id;
-      if (!wrong.size && list) {
+      if (!wrong.size && !similar.size && list) {
         router.push(`/briefs/${list}`);
         return;
       }
       if (batch) setBatchId(batch.id);
-      setRows(rows.flatMap((row, i) => (wrong.has(i) ? [{ ...row, open: true, error: wrong.get(i) }] : [])));
-      toast(t("someRejected", { count: wrong.size, added: items.length - wrong.size - twice.length }), "danger");
+      setRows(
+        rows.flatMap((row, i) => {
+          const like = similar.get(i);
+          return wrong.has(i) || like
+            ? [{
+                ...row,
+                open: true,
+                error: wrong.get(i),
+                like: like && { who: like.like ?? "", list: like.batch_id },
+              }]
+            : [];
+        }),
+      );
+      const left = wrong.size + similar.size;
+      toast(t("someRejected", { count: left, added: items.length - left - twice.length }), "danger");
     } catch (err) {
       fail(err);
     }
@@ -192,6 +210,26 @@ export default function NewCallsPage() {
               </Button>
             </div>
             {row.error && <p role="alert" className="mb-3 text-xs text-[var(--danger)]">{row.error}</p>}
+            {row.like && (
+              <div role="alert" className="mb-3 space-y-1.5 text-xs text-[var(--warn)]">
+                <p>
+                  {t("similar", { who: row.like.who })}{" "}
+                  {row.like.list && (
+                    <Link href={`/briefs/${row.like.list}`} target="_blank" className="underline">
+                      {t("openList")}
+                    </Link>
+                  )}
+                </p>
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={row.allowed ?? false}
+                    onChange={(e) => change(row.key, { allowed: e.target.checked })}
+                  />
+                  {t("anotherCall")}
+                </label>
+              </div>
+            )}
             {row.open && <EntryForm value={row.entry} onChange={(entry) => change(row.key, { entry })} />}
           </Card>
         ))}
