@@ -131,8 +131,9 @@ async def attach_to_call(
     source: str = "",
     name: str | None = None,
 ) -> Contact | None:
-    """Link a call to its contact, creating the contact if needed."""
-    if not call.phone_number:
+    """Link a call to its contact, creating the contact if needed. A verification
+    call has none: the user only says that the number is theirs."""
+    if not call.phone_number or call.redacted:
         return None
 
     contact = await resolve(

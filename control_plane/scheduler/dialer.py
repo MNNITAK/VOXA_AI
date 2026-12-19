@@ -1,8 +1,8 @@
 """The dialer: the one caller of ``telephony.place_call`` (ARCHITECTURE §5.2).
 
-Every call is an attempt of a brief. A due brief is found by the loop, or named
-by :func:`fire_now`; both go through :func:`claim_brief`, which decides in one
-transaction and under the same locks:
+A call is an attempt of a brief, or a verification call. A due brief is found by the
+loop, or named by :func:`fire_now`; both go through :func:`claim_brief`, which
+decides in one transaction and under the same locks:
 
 1. take the global, workspace and phone locks, then lock the rows;
 2. look at the brief again: still scheduled, wanted, in time, and a line free;
@@ -12,6 +12,9 @@ transaction and under the same locks:
 Only then is the phone dialled, with every step journalled. A brief that is
 ``dialing`` is never claimed, and a claim is never dialled twice, so a crash
 costs at most the attempt; the reconciler puts the brief back.
+
+A verification call (:func:`fire_verification`) takes the same steps without a
+brief. Nothing puts it back: the user asks for another one.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.db.listen import listen
 from control_plane.db.locks import lock_for_dial
-from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber
+from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber, UserPhone
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
 from control_plane.leads import followup
@@ -54,6 +57,7 @@ from control_plane.services.telephony import (
 )
 from control_plane.tenancy.queries import NotFound, get_scoped
 from control_plane.tenancy.scope import require_tenant_scope, with_scope
+from control_plane.verification import service as verification
 from core.briefs.contract import (
     LAUNCHED,
     PERSONAL_KINDS,
@@ -112,6 +116,7 @@ class Claim:
     """
 
     status: ClaimStatus
+    #: Empty for a verification call.
     brief_id: str
     call_id: str | None = None
     #: Gate codes, or why the brief failed.
@@ -564,6 +569,74 @@ async def fire_now(brief_id: str, *, clock: Clock = system_clock) -> Claim:
     return claim
 
 
+async def fire_verification(phone_id: str, *, user_id: str, clock: Clock = system_clock) -> Claim:
+    """Call a user's unverified phone now and speak a new code (§11.1 P1).
+
+    For a route: hold no lock. Answers once it is decided. Refused for whatever
+    reason, it leaves no call behind, and an earlier code stays good. ``skipped``:
+    the phone needs no call.
+    """
+    code = verification.new_code()
+    code_hash = await asyncio.to_thread(verification.hash_code, code)
+    async with session_scope() as session:
+        claim = await _claim_verification(session, phone_id, user_id, code, code_hash, clock)
+    if claim.status == "dialing":
+        _start(claim, _background, owner=OWNER, clock=clock)
+    return claim
+
+
+async def _claim_verification(
+    session: AsyncSession, phone_id: str, user_id: str, code: str, code_hash: str, clock: Clock
+) -> Claim:
+    skipped = Claim("skipped", "")
+    number = (
+        await session.execute(
+            select(UserPhone.e164).where(UserPhone.id == phone_id, UserPhone.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if number is None:
+        return skipped
+    await lock_for_dial(session, workspace_id=require_tenant_scope().workspace_id, phone=number)
+    phone = await get_scoped(session, UserPhone, phone_id, for_update=True)
+    if phone is None or phone.verified_at is not None or phone.pending_claim_until is not None:
+        return skipped
+    if not (await free_lines(session)).free(personal=False):
+        return Claim("full", "", reasons=(str(ReasonCode.CONCURRENCY),))
+
+    now = clock.now()
+    call, attempt = await verification.begin(session, phone)
+    attempt.lease_owner, attempt.lease_until = OWNER, now + timedelta(seconds=LEASE_S)
+    await session.flush()
+    decision = await can_dial(
+        session,
+        DialRequest(
+            call_id=call.id, attempt_id=attempt.id, phone=phone.e164, caller_id_number_id=None,
+            requested_purpose="verification", self_demo=False, workspace_id=call.workspace_id, user_id=user_id,
+            agent_id=None, brief_id=None, contact_id=None, actor=f"user:{user_id}", is_admin_actor=False,
+            # Whose phone it is, is what we are asking: the country's hours apply.
+            recipient_tz=None, disclose_ai=True, window=None, now=now, max_duration_s=verification.MAX_CALL_S,
+        ),
+    )
+    if not decision.allowed or decision.permit is None:
+        call.attempt_id = None
+        await session.flush()
+        await session.delete(attempt)
+        await session.flush()
+        await session.delete(call)
+        reasons = tuple(str(reason) for reason in decision.reasons) or (decision.verdict,)
+        return Claim("failed", "", reasons=reasons, retry_at=decision.retry_at)
+
+    plan = await verification.plan_for(session, phone, call, code)
+    _apply(decision, plan)
+    await verification.expect_code(session, phone, code_hash, now=now)
+    call.call_metadata = {**call.call_metadata, "plan": plan.model_dump(mode="json")}
+    plan.call_token, call.call_token_hash = mint_call_token()
+    call.status, call.started_at, call.principal = CallStatus.DIALING, now, plan.principal
+    call.room_name = build_room_name(call.id)
+    attempt.audit_id, attempt.permit_nonce = decision.audit_id, decision.permit.nonce
+    return Claim("dialing", "", call.id, permit=decision.permit, plan=plan)
+
+
 def _start(claim: Claim, tasks: set[asyncio.Task[None]], *, owner: str, clock: Clock) -> None:
     async def run() -> None:
         try:
@@ -671,4 +744,4 @@ class Dialer:
                     row.next_attempt_at = now + timedelta(seconds=ERROR_DELAY_S)
 
 
-__all__ = ["Claim", "Dialer", "claim_brief", "dial_call", "finish_dials", "fire_now"]
+__all__ = ["Claim", "Dialer", "claim_brief", "dial_call", "finish_dials", "fire_now", "fire_verification"]

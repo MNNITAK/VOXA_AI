@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -20,7 +21,7 @@ from sqlalchemy import select
 
 from control_plane.connectors import registry
 from control_plane.connectors.adapters import razorpay
-from control_plane.connectors.base import ConnectorTool, RiskTier
+from control_plane.connectors.base import CallFacts, ConnectorTool, RiskTier
 from control_plane.db.models import ConnectorAccount, Event, PendingConfirmation, UserProfile
 from tests.db import system_session
 from core.utils import outbound
@@ -124,10 +125,14 @@ def test_the_catalog_matches_the_architecture():
 )
 def test_every_write_reads_back_every_argument(tool: ConnectorTool):
     args = {k: _sample(v) for k, v in tool.parameters["properties"].items()}
-    spoken = tool.readback(args)
+    found = ([("distinctive", None)], True)  # the reminder that reminder.cancel names
+    if "when" in args:
+        args["when"] = "tomorrow at 7 pm"
+    spoken = tool.readback_at(args, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))
     if not tool.tier.requires_readback:
         assert spoken is None
         return
+    assert spoken
     for name, value in args.items():
         if name in ("when", "start", "end"):
             continue  # said as a date and a time, not as it was given

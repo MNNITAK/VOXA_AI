@@ -787,3 +787,15 @@ async def test_a_recall_that_waits_moves_to_the_day_after_a_rejection(world):
     moved = (await the_brief(brief.id)).next_attempt_at.astimezone(ZoneInfo("Asia/Kolkata"))
     assert (moved.date(), moved.hour) == (NOW.date() + timedelta(days=1), 9)
     assert await dial(moved) == 1
+
+
+async def test_an_opt_out_by_key_stops_the_lead_everywhere(world):
+    phone, other = number(), await make_world()
+    lead = await review(world, await make_lead(world, phone=phone))
+    async with system_session() as session:
+        call = Call(workspace_id=other.workspace_id, direction="outbound", phone_number=phone, status="in_progress")
+        session.add(call)
+    with other.scope():
+        await suppression.opt_out_by_key(call.id, key="9", now=NOW)
+    lead = await the_lead(lead.id)
+    assert (lead.score, lead.followup_state) == (0, "stopped") and await statuses(lead.id) == ["cancelled"]
