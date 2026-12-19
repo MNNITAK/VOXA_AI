@@ -40,6 +40,7 @@ from control_plane.db.locks import lock_for_dial
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
+from control_plane.leads import followup
 from control_plane.metering.lines import free_lines
 from control_plane.scheduler.claim import DueBrief, due_briefs
 from control_plane.scheduler.journal import DatabaseJournal, abandon
@@ -201,7 +202,7 @@ async def _claim(
         or await _being_dialled(session, brief)
     ):
         return skipped
-    if (stopped := await _stopped_by_series(session, brief)) is not None:
+    if (stopped := await _stopped_by_series(session, brief) or await followup.why_not(session, brief)) is not None:
         brief.status = next_brief_status(brief.status, BriefEvent.CANCEL)
         brief.cancelled_at = brief.completed_at = now
         brief.next_attempt_at, brief.failure_reason = None, stopped

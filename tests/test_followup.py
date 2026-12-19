@@ -396,3 +396,181 @@ async def test_call_now_asks_the_gate(client, mine, monkeypatch):
         assert answer.status_code == 201, answer.text
         assert answer.json()["status"] == "failed" and answer.json()["failure_reason"]
         assert not fake.sip_requests  # the default workspace is not approved to call anybody
+
+
+# -- who must not be rung -----------------------------------------------------
+
+
+async def a_brief(where, phone: str, **values) -> str:
+    async with system_session() as session:
+        brief = CallBrief(
+            workspace_id=where.workspace_id, agent_id=where.agent_id, target_phone=phone, tz="Asia/Kolkata",
+            run_at=NOW, next_attempt_at=NOW, spec={},
+            **({"kind": "followup", "status": "scheduled", "requested_purpose": "service"} | values),
+        )
+        session.add(brief)
+    return brief.id
+
+
+async def the_brief(brief_id: str) -> CallBrief:
+    async with system_session() as session:
+        return await session.get(CallBrief, brief_id)
+
+
+async def test_deleting_a_contact_cancels_every_call_to_them(client, mine):
+    phone, now = a_phone(), system_clock.now()
+    lead = await review(mine, await make_lead(mine, phone=phone, at=now), now=now)
+    (recall,) = await rows(CallBrief, lead.id)
+    by_id = await a_brief(mine, a_phone(), contact_id=lead.contact_id)
+    by_number = await a_brief(mine, phone)
+    ringing = await a_brief(mine, phone, status="dialing")
+    series = await a_brief(mine, phone, is_series=True, recurrence="FREQ=DAILY")
+    talking = await a_brief(mine, phone, status="in_progress", retry_max=2)
+    others = [
+        await a_brief(mine, a_phone()), await a_brief(mine, phone, kind="wakeup", requested_purpose="personal_self")
+    ]
+    assert (await client.delete(f"/api/v1/contacts/{lead.contact_id}")).status_code == 204
+    for brief_id in (recall.id, by_id, by_number, ringing, series):
+        assert (await the_brief(brief_id)).status == "cancelled"
+    brief = await the_brief(talking)
+    assert (brief.status, brief.retry_max) == ("in_progress", 0), "no second call after this one"
+    assert [(await the_brief(x)).status for x in others] == ["scheduled"] * 2
+    assert await the_lead(lead.id) is None
+
+
+async def test_a_contact_deleted_while_its_recall_is_planned_leaves_none(client, mine):
+    for _ in range(5):
+        phone, now = a_phone(), system_clock.now()
+        lead_id = await make_lead(mine, phone=phone, at=now)
+        contact_id = (await the_lead(lead_id)).contact_id
+        _, answer = await asyncio.gather(
+            review(mine, lead_id, now=now), client.delete(f"/api/v1/contacts/{contact_id}")
+        )
+        assert answer.status_code == 204
+        async with system_session() as session:
+            found = await session.execute(select(CallBrief.status).where(CallBrief.target_phone == phone))
+            assert set(found.scalars()) <= {"cancelled"}
+
+
+async def test_the_stage_and_the_flag_are_one(client, mine):
+    now = system_clock.now()
+    lead = await review(mine, await make_lead(mine, phone=a_phone(), at=now), now=now)
+    url = f"/api/v1/contacts/{lead.contact_id}"
+
+    async def change(**body) -> tuple:
+        answer = await client.patch(url, json=body)
+        shown = answer.json()
+        return answer.status_code, shown.get("stage"), shown.get("do_not_call")
+
+    assert await change(stage="do_not_call") == (200, "do_not_call", True)
+    assert await statuses(lead.id) == ["cancelled"] and (await the_lead(lead.id)).followup_state == "stopped"
+    assert (await change(stage="qualified", name="Other"))[0] == 409
+    assert (await client.get(url)).json()["name"] == "Meera", "nothing of a refused change is kept"
+    assert (await change(stage="do_not_call", do_not_call=False))[0] == 400
+    assert await change(do_not_call=False) == (200, "new", False)
+    assert await change(do_not_call=True) == (200, "do_not_call", True)
+    assert await change(do_not_call=False, stage="qualified") == (200, "qualified", False)
+    assert (await change(stage="DO_NOT_CALL"))[0] == 422
+
+
+def test_no_call_outcome_takes_do_not_call_back():
+    from control_plane.services.contacts import _advance_stage
+
+    contact = Contact(phone_number="+919800000000", stage="new")
+    contact.set_do_not_call(True)
+    for outcome in ("not_interested", "goal_achieved"):
+        _advance_stage(contact, Call(outcome=outcome))
+        assert (contact.stage, contact.do_not_call) == ("do_not_call", True)
+
+
+async def test_an_action_after_a_call_sets_both(world):
+    from control_plane.briefs.on_complete import run_on_complete_job
+
+    phone = number()
+    lead = await review(world, await make_lead(world, phone=phone))
+    brief_id = await a_brief(world, phone, contact_id=lead.contact_id, status="done")
+    async with system_session() as session:
+        (await session.get(CallBrief, brief_id)).spec = {
+            "kind": "followup", "target": {"phone": phone}, "agent_id": world.agent_id, "objective": "Ask.",
+            "schedule": {"timezone": "Asia/Kolkata"},
+            "on_complete": [{"type": "update_crm", "stage": "do_not_call"}],
+        }
+    with world.scope():
+        await run_on_complete_job(
+            ClaimedJob(1, "", {"brief_id": brief_id, "index": 0}, world.workspace_id, 1, 3, "o")
+        )
+    async with system_session() as session:
+        contact = await session.get(Contact, lead.contact_id)
+    assert contact.do_not_call and (await the_lead(lead.id)).followup_state == "stopped"
+    assert (await rows(CallBrief, lead.id))[0].status == "cancelled"
+
+
+async def test_switched_off_while_a_recall_is_planned(world):
+    """Either the rule sees that it is off, or switching off finds the recall."""
+    lead_id = await make_lead(world)
+    with world.scope():
+        async with session_scope() as planning:
+            lead = await service.lock(planning, lead_id)
+            await followup.review(planning, lead, now=NOW, fresh=True)
+            off = asyncio.create_task(switch(world, enabled=False))
+            await asyncio.sleep(0.3)
+            assert not off.done(), "it waits for the recall that is being planned"
+        await off
+        await followup.switched_off(now=NOW)
+    assert await statuses(lead_id) == ["cancelled"]
+
+
+@pytest.mark.parametrize("change", ["off", "contact", "stage"])
+async def test_what_changes_just_before_the_recall_is_planned_counts(world, monkeypatch, change):
+    lead_id = await make_lead(world)
+    looked = followup._planned_by_the_owner
+
+    async def then_it_changes(session, lead):
+        found = await looked(session, lead)
+        if change == "off":
+            await switch(world, enabled=False)
+        elif change == "stage":
+            lead.stage = "lost"
+        else:
+            async with system_session() as other:
+                other.add(DncEntry(workspace_id=world.workspace_id, phone=phone, source="manual"))
+        return found
+
+    async with system_session() as session:
+        phone = (await session.get(Contact, (await the_lead(lead_id)).contact_id)).phone_number
+    monkeypatch.setattr(followup, "_planned_by_the_owner", then_it_changes)
+    await review(world, lead_id)
+    assert await rows(CallBrief, lead_id) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [("nothing", None), ("off", "FOLLOWUP_OFF"), ("paused", "FOLLOWUP_STOPPED"), ("lost", "FOLLOWUP_STOPPED"),
+     ("contact", "ON_DNC"), ("platform", "ON_DNC"), ("superseded", "FOLLOWUP_SUPERSEDED")],
+)
+async def test_a_recall_is_checked_again_as_it_is_dialled(world, change, reason):
+    """The rows change behind the engine's back, as when its own clean-up is late."""
+    lead = await review(world, await make_lead(world))
+    (brief,) = await rows(CallBrief, lead.id)
+    if change == "off":
+        await switch(world, enabled=False)
+    async with system_session() as session:
+        row = await session.get(Lead, lead.id)
+        contact = await session.get(Contact, lead.contact_id)
+        if change == "paused":
+            row.followup_state = "paused"
+        elif change == "lost":
+            row.stage = "lost"
+        elif change == "contact":
+            contact.set_do_not_call(True)
+        elif change == "platform":
+            session.add(PlatformDnc(phone=contact.phone_number, source="opt_out_confirmed"))
+        elif change == "superseded":
+            run = (await session.execute(select(FollowUpRun).where(FollowUpRun.lead_id == lead.id))).scalar_one()
+            run.status = "superseded"
+    with fake_telephony(clock=FakeClock(NOW)) as fake:
+        await Dialer(clock=FakeClock(brief.next_attempt_at)).drain()
+        assert bool(fake.sip_requests) is (reason is None)
+    if reason:
+        brief = await the_brief(brief.id)
+        assert (brief.status, brief.failure_reason) == ("cancelled", reason)

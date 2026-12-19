@@ -66,7 +66,7 @@ from core.briefs.contract import (
     Purpose,
     derive_purpose,
 )
-from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, UsageSourceKind
+from core.config.enums import CallDirection, ContactStage, StrEnum, TrustLevel, UsagePool, UsageSourceKind
 from core.config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -659,7 +659,10 @@ async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_
     entry = (await session.execute(select(DncEntry.id).where(DncEntry.phone == phone))).first()
     contact = (
         await session.execute(
-            select(Contact.id).where(Contact.phone_number == phone, Contact.do_not_call.is_(True))
+            select(Contact.id).where(
+                Contact.phone_number == phone,
+                or_(Contact.do_not_call.is_(True), Contact.stage == ContactStage.DO_NOT_CALL),
+            )
         )
     ).first()
     if entry is not None or contact is not None:

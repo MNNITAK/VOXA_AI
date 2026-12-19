@@ -10,7 +10,7 @@ from control_plane.db.models import Call, CallBrief, DncEntry, Contact, UserPhon
 from control_plane.leads.schemas import LeadSignals
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS
-from core.config.enums import CallOutcome, Principal, Sentiment
+from core.config.enums import CallOutcome, ContactStage, Principal, Sentiment
 
 #: Where ``call.analyze`` leaves the signals, in ``calls.call_metadata``.
 SIGNALS_KEY = "lead_signals"
@@ -69,7 +69,7 @@ def merge(known: LeadSignals, new: LeadSignals) -> LeadSignals:
 
 async def opted_out(session: AsyncSession, contact: Contact) -> bool:
     """On any list the gate looks at."""
-    if contact.do_not_call:
+    if contact.do_not_call or contact.stage == ContactStage.DO_NOT_CALL:
         return True
     if await closed_to_everybody(session, contact.phone_number):
         return True

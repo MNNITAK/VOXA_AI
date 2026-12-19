@@ -132,6 +132,33 @@ def _rule(lead: Lead, policy: FollowUpPolicy) -> _Rule | None:
     return None
 
 
+def _is_stopped(lead: Lead) -> bool:
+    return lead.stage in service.DONE or lead.followup_state in (FollowUpState.PAUSED, FollowUpState.STOPPED)
+
+
+async def why_not(session: AsyncSession, brief: CallBrief) -> str | None:
+    """For the dialer, as it claims a recall of the engine: why it must not be made after
+    all. What changes after this finds the brief dialling, and :func:`sweep` hangs up."""
+    if brief.created_by != ENGINE:
+        return None
+    lead = await get_scoped(session, Lead, brief.lead_id) if brief.lead_id else None
+    contact = await get_scoped(session, Contact, lead.contact_id) if lead else None
+    if lead is None or contact is None:
+        return "LEAD_GONE"
+    if not (await service.get_policy(session)).followup.enabled:
+        return "FOLLOWUP_OFF"
+    if await calls.opted_out(session, contact):
+        return "ON_DNC"
+    if _is_stopped(lead):
+        return "FOLLOWUP_STOPPED"
+    run = await session.execute(
+        select(FollowUpRun.id).where(
+            FollowUpRun.brief_id == brief.id, FollowUpRun.status == FollowUpStatus.SCHEDULED
+        )
+    )
+    return None if run.first() else "FOLLOWUP_SUPERSEDED"
+
+
 async def _waiting(session: AsyncSession, lead: Lead) -> tuple[FollowUpRun | None, CallBrief | None]:
     run = (
         await session.execute(
@@ -166,6 +193,8 @@ def _settle(lead: Lead, run: FollowUpRun, brief: CallBrief | None) -> None:
         run.status = FollowUpStatus.SKIPPED
     if lead.followup_state == FollowUpState.ACTIVE:
         if brief is not None and brief.status == BriefStatus.CANCELLED:
+            if brief.failure_reason:  # the dialer, see why_not()
+                return
             lead.followup_state = FollowUpState.PAUSED  # the owner cancelled it
         elif run.status == FollowUpStatus.SKIPPED:
             # Not allowed, or never possible. Another try would end the same way.
@@ -215,6 +244,15 @@ async def _plan(
     last = max((at for at in (lead.last_interaction_at, since) if at is not None), default=now)
     due = max(last + rule.gaps[step - 1], now + NOTICE)
     due = into_window(due, *parse_window(get_settings().calling_window), zone)
+
+    # Last look before anything is planned. The lead is locked. The setting is held: who
+    # switches follow-up off waits for this recall, and then takes it back. An opt-out
+    # stored from here on does so too, through consent_changed().
+    if not (await service.get_policy(session, hold=True)).followup.enabled:
+        return
+    if _is_stopped(lead) or await calls.opted_out(session, contact):
+        service.stop_followups(lead)
+        return
 
     run = runs.get(step)
     if run is None:

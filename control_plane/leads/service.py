@@ -38,8 +38,10 @@ _NOBODY_THERE = (CallOutcome.VOICEMAIL, CallOutcome.UNREACHABLE)
 # -- policy -------------------------------------------------------------------
 
 
-async def get_policy(session: AsyncSession) -> LeadPolicyIO:
-    row = (await session.execute(select(LeadPolicy).limit(1))).scalar_one_or_none()
+async def get_policy(session: AsyncSession, *, hold: bool = False) -> LeadPolicyIO:
+    """As stored now. ``hold``: a change of it waits until this transaction is over."""
+    query = select(LeadPolicy).limit(1).execution_options(populate_existing=True)
+    row = (await session.execute(query.with_for_update(read=True) if hold else query)).scalar_one_or_none()
     return LeadPolicyIO(scoring=row.scoring, followup=row.followup) if row else LeadPolicyIO()  # type: ignore[arg-type]
 
 
