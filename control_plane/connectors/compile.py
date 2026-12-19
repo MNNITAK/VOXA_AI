@@ -23,8 +23,9 @@ from core.engine.tools.builtins import confirm, pin
 
 logger = logging.getLogger(__name__)
 
-#: Above the executor's own limit, so its answer arrives before the engine gives up.
-TIMEOUT_MS = 15_000
+#: A model that repeats a tool instead of calling ``confirm_action`` makes it do
+#: the same work, so it gets the same time: check the answer, then run.
+TIMEOUT_MS = confirm.CONFIG.timeout_ms
 
 #: TEMPORARY(W0-4): the engine runs connector tools once ``ToolConfig`` has these
 #: fields (fix/w0-engine-followups). Until then none are offered.

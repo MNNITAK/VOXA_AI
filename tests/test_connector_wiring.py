@@ -21,7 +21,7 @@ from core.engine.tools import ToolExecutionContext, ToolRegistry
 from core.nlp.affirm import classify
 from tests.connector_kit import add_account, new_call, new_person
 from worker import connector_tools
-from worker.bridge import ControlPlaneClient, ControlPlaneError
+from worker.bridge import QUICK_TIMEOUT_S, TOOL_TIMEOUT_S, ControlPlaneClient, ControlPlaneError
 
 # --------------------------------------------------------------------------- #
 #  Compiling the plan
@@ -53,6 +53,14 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     stranger = await _compiled(person, principal="third_party")
     assert [c["name"] for c in stranger] == ["weather.forecast"]
     assert await _compiled(await new_person()) == []
+
+
+async def test_every_connector_tool_outlasts_a_confirmation():
+    """A model that repeats the tool instead of calling confirm_action makes it check and send."""
+    person = await new_person()
+    await add_account(person, "telegram", auth_kind="link_code", credentials={"chat_id": 1})
+    (tool, _) = await _compiled(person)
+    assert tool["timeout_ms"] / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S
 
 
 async def test_an_agent_offers_sheet_rows_to_others_only_if_it_was_allowed_to():
@@ -275,6 +283,36 @@ async def test_a_yes_started_over_the_readback_is_asked_for_again():
     assert len(plane.bodies) == 1
     await asyncio.sleep(0.2)
     assert session.spoken == ["Send it?"] * 2
+
+
+async def test_a_cough_after_the_readback_does_not_make_an_early_yes_count():
+    session, _, _ = _install(plane := ControlPlane())
+    await _ask(session)
+    session.state = SessionState.LISTENING
+    while not session.spoken:
+        await asyncio.sleep(0.005)
+    session.caller_starts()  # "haan", over the read-back
+    await asyncio.sleep(0.2)
+    session.caller_starts()  # a cough, after it
+    await asyncio.sleep(0.3)
+    session.caller_heard("haan")  # a slow recogniser
+    assert "asked again" in await _confirm(session)
+    assert len(plane.bodies) == 1
+
+
+async def test_words_dropped_before_the_readback_do_not_spoil_the_answer():
+    """The engine drops an "um" said over a reply without ever finishing the turn."""
+    session, _, _ = _install(ControlPlane())
+    session.caller_starts()
+    session.events.emit(EventType.USER_TRANSCRIPT_FINAL, text="um")
+    await _ask(session)
+    session.state = SessionState.LISTENING
+    await asyncio.sleep(0.2)
+    assert session.spoken == ["Send it?"]
+    session.caller_starts()
+    await asyncio.sleep(0.2)
+    session.caller_heard("yes")
+    assert await _confirm(session) == "Sent."
 
 
 async def test_a_readback_that_never_played_is_spoken_again(monkeypatch):
