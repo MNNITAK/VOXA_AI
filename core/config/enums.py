@@ -283,6 +283,64 @@ class UnknownCallerPolicy(StrEnum):
     INFO_AGENT = "info_agent"
 
 
+class LeadStage(StrEnum):
+    """Where a lead is in the pipeline. The owner's to change; calls only move it forward."""
+
+    NEW = "new"
+    CONTACTED = "contacted"
+    QUALIFIED = "qualified"
+    BOOKED = "booked"
+    WON = "won"
+    LOST = "lost"
+
+
+class LeadTemperature(StrEnum):
+    HOT = "hot"
+    WARM = "warm"
+    COLD = "cold"
+
+
+class FollowUpState(StrEnum):
+    """Whether a lead is called again without being asked."""
+
+    ACTIVE = "active"
+    #: By the owner, who can resume it.
+    PAUSED = "paused"
+    #: Nothing more to try, or cold.
+    PARKED = "parked"
+    #: Booked, declined, opted out or closed.
+    STOPPED = "stopped"
+
+
+class FollowUpStatus(StrEnum):
+    SCHEDULED = "scheduled"
+    DONE = "done"
+    SKIPPED = "skipped"
+    #: Something the owner did replaced it.
+    SUPERSEDED = "superseded"
+
+
+class KnowledgeStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class FactSheetStatus(StrEnum):
+    #: There is a draft the owner has not approved.
+    DRAFT = "draft"
+    APPROVED = "approved"
+
+
+class SimRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class CampaignKind(StrEnum):
     CAMPAIGN = "campaign"
     INTENT_BATCH = "intent_batch"

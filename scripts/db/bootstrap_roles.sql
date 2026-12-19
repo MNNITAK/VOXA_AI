@@ -29,6 +29,8 @@ END $$;
 -- pgvector is not a trusted extension, so voxa_owner cannot create it.
 -- Migration 0013's CREATE EXTENSION IF NOT EXISTS is then a no-op.
 CREATE EXTENSION IF NOT EXISTS vector;
+-- For 0018. Its owner may create this one too; here for the same reason.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 DO $$
 DECLARE
