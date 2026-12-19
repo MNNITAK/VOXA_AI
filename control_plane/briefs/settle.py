@@ -218,6 +218,8 @@ async def _decide(
         if status == BriefStatus.CANCELLED:
             brief.completed_at = brief.completed_at or call.ended_at
         return
+    if status == BriefStatus.DRAFT:
+        return  # a simulated call of a brief that nobody has scheduled
     if not await is_latest(session, brief, attempt):
         return
     if call.status == CallStatus.CANCELED:
