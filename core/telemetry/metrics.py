@@ -118,6 +118,8 @@ class CallMetrics:
         )
         #: Count of provider failovers, by modality.
         self.failovers: dict[str, int] = {}
+        #: "Haan" turns closed although noise kept the voice detector on.
+        self.lone_backchannels = 0
         self._current: TurnMetrics | None = None
 
     # -- turn lifecycle ----------------------------------------------------
@@ -185,6 +187,7 @@ class CallMetrics:
             "turns": len(self.turns),
             "interruptions": sum(1 for t in self.turns if t.interrupted),
             "failovers": dict(self.failovers),
+            "lone_backchannels": self.lone_backchannels,
             "latency": {
                 "avg_response_ms": round(statistics.fmean(responses), 1) if responses else 0.0,
                 "p50_response_ms": round(self._percentile(responses, 0.50), 1),

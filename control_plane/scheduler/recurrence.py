@@ -24,8 +24,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import settle
-from control_plane.briefs.occurrences import key_prefix, values_for
+from control_plane.briefs import occurrences, settle
 from control_plane.db.models import CallBrief
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -38,10 +37,6 @@ from core.utils.clock import Clock, system_clock
 logger = logging.getLogger(__name__)
 
 AHEAD = timedelta(minutes=10)
-#: A new series made for "now" still gets the occurrence that has just passed.
-JUST_NOW = timedelta(minutes=2)
-#: Between "start now" and the row being written.
-SLACK = timedelta(seconds=5)
 BATCH = 200
 
 
@@ -83,70 +78,33 @@ async def _advance(session: AsyncSession, series_id: str, now: datetime) -> bool
     if series is None or series.status != BriefStatus.SCHEDULED or series.paused_at is not None:
         return False
     try:
-        tz, start = settle.schedule_of(series).timezone, series.run_at or series.created_at
-        last = await _last_made(session, series)
-        # Nothing before this was promised by the series as it is now.
-        fresh = last is None and series.version == 1
-        since = min(series.updated_at, now) - (JUST_NOW if fresh else SLACK)
         if series.next_attempt_at is None:
-            coming = _occurrences(series, start, tz, max(last, since) if last else since)
-            series.next_attempt_at, series.updated_at = next(coming, None), now
+            await occurrences.arm(session, series, now=now)
         due = series.next_attempt_at
         if due is None or due > now + AHEAD:
             return await _close(session, series, now)
         latest, following = due, None
-        for following in _occurrences(series, start, tz, due):
+        for following in occurrences.coming(series, due):
             if due > now or following > now:
                 break
             latest, following = following, None  # it has passed as well
     except (ValueError, TypeError, ArithmeticError) as exc:
         logger.error("series %s: %s", series.id, type(exc).__name__)
         await settle.fail(session, series, "INVALID_RECURRENCE", now=now)
+        await occurrences.tell_owner(
+            session, series, "A repeating call has stopped",
+            f"The repeating call to {series.target_name or series.target_phone} cannot go on: its rule "
+            "cannot be read. Make it again to continue.", now=now,
+        )
         return False
-    if latest != due and due >= since:
+    if latest != due:
         logger.error("series %s: occurrences from %s until %s were missed", series.id, due, latest)
 
     made = False
-    if latest >= since and not settle.has_lapsed(series, latest):
-        made = await _occur(session, series, latest)
-    # ``updated_at`` on this clock: it tells apart what somebody changed later.
-    series.next_attempt_at, series.updated_at = following, now
+    if not settle.has_lapsed(series, latest):
+        made = await occurrences.make(session, series, latest)
+    series.next_attempt_at = following
     return made
-
-
-async def _last_made(session: AsyncSession, series: CallBrief) -> datetime | None:
-    last = await session.execute(
-        select(func.max(CallBrief.run_at)).where(
-            CallBrief.parent_brief_id == series.id,
-            CallBrief.idempotency_key.like(f"{key_prefix(series.id)}%"),
-            # An edit may have moved it to an earlier time.
-            CallBrief.status != BriefStatus.CANCELLED,
-        )
-    )
-    return last.scalar_one()
-
-
-def _occurrences(series: CallBrief, start: datetime, tz: str, after: datetime) -> Iterator[datetime]:
-    coming = occurrences_after(series.recurrence or "", start=start, tz=tz, after=after)
-    return itertools.takewhile(lambda at: not settle.has_lapsed(series, at), coming)
-
-
-async def _occur(session: AsyncSession, series: CallBrief, at: datetime) -> bool:
-    added = await session.execute(
-        insert(CallBrief)
-        .values(
-            **values_for(series, at),
-            status=BriefStatus.SCHEDULED,
-            parent_brief_id=series.id,
-            root_brief_id=series.root_brief_id or series.id,
-            run_at=at,
-            next_attempt_at=at,
-            idempotency_key=f"{key_prefix(series.id)}{at.isoformat()}",
-        )
-        .on_conflict_do_nothing(constraint="uq_brief_idempotency")
-        .returning(CallBrief.id)
-    )
-    return added.scalar_one_or_none() is not None
 
 
 async def _close(session: AsyncSession, series: CallBrief, now: datetime) -> bool:

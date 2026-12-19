@@ -1,1 +1,133 @@
-{}
+{
+  "title": "Leads",
+  "description": "Everyone your agents have spoken to, scored by how ready they are to buy. The score updates after every call.",
+  "export": "Export CSV",
+  "search": "Name or phone number",
+  "temperature": "Temperature",
+  "allTemperatures": "Hot, warm and cold",
+  "stage": "Stage",
+  "allStages": "All stages",
+  "demo": "Demo leads",
+  "notScored": "Not scored yet",
+  "littleKnown": "Not much is known yet",
+  "missed": "{count, plural, one {Missed # call} other {Missed # calls}}",
+  "doubts": "Doubts: {list}",
+  "noMatch": "Nothing matches that",
+  "noMatchHint": "Try a different search or clear the filters.",
+  "empty": "No leads yet",
+  "emptyHint": "Leads appear after your agents' calls. You can also import a CSV with a phone column; nobody is called because of it.",
+  "range": "{from}–{to} of {total}",
+  "previous": "Previous",
+  "nextPage": "Next",
+  "back": "All leads",
+  "openContact": "Open contact",
+  "tags": "Tags",
+  "tagsHint": "Separate with commas.",
+  "notes": "Notes",
+  "save": "Save",
+  "saved": "Saved",
+  "cancel": "Cancel",
+  "close": "Close",
+  "columns": {
+    "lead": "Lead",
+    "score": "Score",
+    "why": "Why",
+    "stage": "Stage",
+    "next": "Next step",
+    "last": "Last contact"
+  },
+  "sort": { "label": "Sort by", "score": "Highest score", "recent": "Most recent" },
+  "temperatures": { "hot": "Hot", "warm": "Warm", "cold": "Cold" },
+  "stages": {
+    "new": "New",
+    "contacted": "Contacted",
+    "qualified": "Qualified",
+    "booked": "Booked",
+    "won": "Won",
+    "lost": "Lost"
+  },
+  "signals": {
+    "intent": "Interest",
+    "timeline": "Timeline",
+    "budget": "Budget",
+    "authority": "Decision maker",
+    "urgency": "Urgency",
+    "engagement": "Engagement",
+    "sentiment": "Mood",
+    "objections": "Doubts"
+  },
+  "overrides": {
+    "no_answer": "No answer {count} times",
+    "not_interested": "Said not interested",
+    "booked": "Booked",
+    "opted_out": "Asked not to be called"
+  },
+  "next": {
+    "do_not_call": "Do not call them",
+    "confirm_booking": "Confirm the booking",
+    "leave": "Leave them alone unless they get in touch",
+    "try_other_time": "Try another time of day, or send a message",
+    "call_again": "Try again later",
+    "call_now": "Call them while they are interested",
+    "answer_objection": "Answer their doubt: {objection}",
+    "follow_up": "Follow up in a few days",
+    "nurture": "Keep in touch; nothing urgent"
+  },
+  "followup": {
+    "title": "Automatic follow-up",
+    "active": "Allowed",
+    "paused": "Paused",
+    "parked": "Nothing more planned",
+    "stopped": "Stopped",
+    "pause": "Pause",
+    "resume": "Allow"
+  },
+  "lost": {
+    "title": "Mark as lost",
+    "reason": "Reason (optional)",
+    "hint": "Nobody calls this lead again automatically.",
+    "confirm": "Mark as lost",
+    "because": "Lost: {reason}"
+  },
+  "timeline": {
+    "title": "History",
+    "empty": "Nothing has happened yet",
+    "call": "Call: {result}",
+    "score": "Score: {score}",
+    "stage": "Moved to {stage}",
+    "note": "Details changed",
+    "brief": "Call planned"
+  },
+  "results": {
+    "goal_achieved": "goal achieved",
+    "partial": "partly done",
+    "not_interested": "not interested",
+    "callback_requested": "asked for a call back",
+    "transferred_to_human": "transferred to a person",
+    "voicemail": "voicemail",
+    "unreachable": "could not be reached",
+    "completed": "finished",
+    "no_answer": "no answer",
+    "busy": "busy",
+    "declined": "declined",
+    "failed": "failed",
+    "canceled": "cancelled"
+  },
+  "import": {
+    "button": "Import CSV",
+    "done": "Import finished",
+    "result": "{created, number} new, {updated, number} updated.",
+    "rejected": "{count, plural, one {# row was left out:} other {# rows were left out:}}",
+    "row": "Row {row}: {error}"
+  },
+  "settings": {
+    "open": "Scoring",
+    "title": "How leads are scored",
+    "hint": "Points for each thing heard in a call. Saving scores all open leads again.",
+    "objection": "Minus per doubt",
+    "objectionsMax": "Most taken off for doubts",
+    "hotFrom": "Hot from",
+    "warmFrom": "Warm from",
+    "saved": "Saved. Open leads are being scored again."
+  }
+}

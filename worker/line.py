@@ -45,6 +45,8 @@ class Line:
         #: Why nobody answered: LiveKit's disconnect reason, or ``timeout``.
         self.failure: str | None = None
         self._failed_at: float | None = None
+        #: Seen ringing. A carrier may ring the phone and then say it had no channel.
+        self._rang = False
         self._failed = asyncio.Event()
         self._answered = asyncio.Event()
         self._tasks: list[asyncio.Task[Any]] = []
@@ -67,7 +69,7 @@ class Line:
         await self._failed.wait()
 
     def _not_answered(self) -> dict[str, Any]:
-        return {"reason": self.failure or "", "ended_at": self._failed_at}
+        return {"reason": self.failure or "", "ended_at": self._failed_at, "rang": self._rang}
 
     def hold_not_answered(self) -> None:
         """Keep the report on disk until :meth:`report_not_answered` has sent it."""
@@ -84,7 +86,9 @@ class Line:
     # -- what the room says ------------------------------------------------
 
     def _look(self, participant: rtc.RemoteParticipant) -> None:
-        if participant.attributes.get(SIP_STATUS) == "active":
+        status = participant.attributes.get(SIP_STATUS)
+        self._rang = self._rang or status == "ringing"
+        if status == "active":
             self._answer()
 
     def _left(self, participant: rtc.RemoteParticipant) -> None:

@@ -162,7 +162,7 @@ async def test_a_webhook_already_saved_does_not_reach_the_worker(sign_in, admin)
         assert made.status_code == 201, made.text
         async with system_session() as session:
             plan = (await session.get(Call, made.json()["id"])).call_metadata["plan"]
-        assert [t["name"] for t in plan["agent_config"]["tools"] if t["kind"] == "webhook"] == kept
+        assert [t["name"] for t in plan["agent_config"]["tools"] if t["kind"] != "connector"] == [*kept, "opt_out"]
 
 
 async def test_losing_admin_stops_the_webhooks_too(admin):  # noqa: F811
@@ -174,4 +174,4 @@ async def test_losing_admin_stops_the_webhooks_too(admin):  # noqa: F811
     )
     async with system_session() as session:
         plan = (await session.get(Call, made.json()["id"])).call_metadata["plan"]
-    assert not [t for t in plan["agent_config"]["tools"] if t["kind"] == "webhook"]
+    assert [t["name"] for t in plan["agent_config"]["tools"] if t["kind"] != "connector"] == ["opt_out"]

@@ -109,3 +109,16 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
 
 
 _create_test_database()
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+async def gate_open(monkeypatch):
+    """The default workspace may call anybody, at any hour and as often as it likes."""
+    from control_plane.db.session import init_db
+    from tests.gate import open_the_gate
+
+    await init_db()
+    await open_the_gate(monkeypatch)

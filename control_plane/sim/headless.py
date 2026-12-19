@@ -133,6 +133,13 @@ async def run_headless_call(
             await _store(plan, {"status": CallStatus.FAILED, "error": error}, clock)
             return HeadlessResult(decision)
 
+        plan = plan.model_copy(
+            update={
+                "purpose": decision.effective_purpose,
+                "caller_id_e164": decision.caller_id_e164,
+                "max_duration_s": min(plan.max_duration_s, decision.max_duration_s or 0),
+            }
+        )
         journal = journal or MemoryJournal.for_permit(decision.permit, clock=clock)
         worker = sim_worker(brain, caller, **sim_kwargs)
         failures: list[Exception] = []

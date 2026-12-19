@@ -361,6 +361,8 @@ class UsageSourceKind(StrEnum):
     SIM = "sim"
     WEB_CALL = "web_call"
     VERIFICATION = "verification"
+    #: A provider request an admin made to see whether it works.
+    PROBE = "probe"
 
 
 class UsageCategory(StrEnum):
