@@ -53,18 +53,15 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       Tell anyone you sent one to.
 - [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
-      code), or open a Vobiz support ticket quoting origination URI
-      `2oymtjihuj9.india.sip.livekit.cloud`.
-- [ ] **Let only Vobiz into the inbound trunk, before launch.** Today LiveKit accepts an
-      inbound SIP call from any address, and every accepted call costs money.
+      code), or open a Vobiz support ticket quoting our
+      origination URI (shown in the Vobiz trunk settings).
+- [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** After inbound works:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
-         ranges for trunk inbound, and to tell you before it changes.
+         ranges, and to tell you before it changes.
       2. LiveKit Cloud → Telephony → SIP trunks → the inbound trunk → edit → *Allowed
          addresses*: enter them all. Do not recreate the trunk.
-      3. Call the number from a normal phone: it must still connect. If it does not, empty
-         the list again and ask Vobiz which address they sent from.
-      Do this only after inbound works at all (item above), or you cannot tell the two
-      problems apart.
+      3. Call the number from a normal phone: it must still connect. If it does not, undo
+         the change and ask Vobiz which address they sent from.
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
 - [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
