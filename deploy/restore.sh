@@ -18,20 +18,31 @@ if [ -z "$file" ]; then
 fi
 [ -s "$file" ] || die "no such dump: ${file:-$BACKUP_DIR is empty}"
 
+require_production_database
+take_lock
+
 # restore_into DATABASE: the dump, in a new database.
 restore_into() {
   psql_db postgres -c "CREATE DATABASE \"$1\" TEMPLATE template0" </dev/null
   # Before: the dump's owners and grants name these roles. After: the restored
   # tables get their owner back even if the dump is older than the roles.
   bootstrap_roles "$1"
-  compose exec -T postgres pg_restore -U "$DB_USER" -d "$1" --exit-on-error < "$file"
+  pg_exec pg_restore -U "$DB_USER" -d "$1" --exit-on-error < "$file"
   bootstrap_roles "$1"
 }
 
 scratch="voxa_restore_$(date -u +%Y%m%d%H%M%S)"
-drop_scratch() { psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null || true; }
-trap drop_scratch EXIT
+stopped=""
+finished() {
+  local status=$?
+  psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null || true
+  [ "$status" = 0 ] || [ -z "$stopped" ] ||
+    echo "The restore failed and CALLS ARE DOWN. The live database was not replaced. To start it again: deploy/deploy.sh start" >&2
+}
+trap finished EXIT
 
+# A dump is compressed; the tables and their indexes are many times larger.
+need_space "$(docker_dir)" "$(($(wc -c < "$file") * 12 / 1048576 + 500))" "the restored database"
 say "Restoring $file into $scratch"
 restore_into "$scratch"
 psql_db "$scratch" -At -F ' ' -c "$ROW_COUNTS" </dev/null
@@ -49,6 +60,7 @@ confirm "replace" "This stops calls and replaces the live database with
 Everything written since that dump disappears from the service. The current
 database is kept on this server as $old."
 
+stopped=1
 stop_apps
 dump_database "$BACKUP_DIR/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
 set_role_passwords
@@ -59,6 +71,7 @@ ALTER DATABASE "$DB_NAME" RENAME TO "$old";
 ALTER DATABASE "$scratch" RENAME TO "$DB_NAME";
 COMMIT;
 SQL
+stopped=""
 
 revision="$(schema_revision)"
 cat <<TXT

@@ -18,6 +18,14 @@ check() { # description, expected (regular expression), actual
 # shellcheck disable=SC2086 # options are split on purpose
 status() { curl -sS --path-as-is -m 15 ${SMOKE_CURL_OPTS:-} -o /dev/null -w '%{http_code}' "$@" || true; }
 
+# The first start has to fetch a certificate from Let's Encrypt.
+for _ in $(seq 1 24); do
+  [ "$(status "$base/health" 2>/dev/null)" != 200 ] || break
+  [ "${waiting:-}" ] || echo "Waiting up to 2 minutes for $base (the first certificate takes a while)"
+  waiting=1
+  sleep 5
+done
+
 check "health" 200 "$(status "$base/health")"
 check "landing page" 200 "$(status "$base/start")"
 check "the API refuses anonymous requests" 401 "$(status "$base/api/v1/agents")"

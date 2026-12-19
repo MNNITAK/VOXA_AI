@@ -30,6 +30,7 @@ finished() {
 }
 trap finished EXIT
 
+take_lock wait
 file="$BACKUP_DIR/$label-$(date -u +%Y%m%dT%H%M%SZ).dump"
 dump_database "$file"
 echo "backup: $file ($(wc -c < "$file" | tr -d ' ') bytes, read back)"

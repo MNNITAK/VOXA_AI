@@ -2,18 +2,40 @@
 # shellcheck shell=bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+say() { printf '\n==> %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+# As root, backups and upgrade state would land in /root, out of sight of the
+# next run and of the nightly backup.
+[ "$(id -u)" != 0 ] || die "do not run this as root or with sudo; run it as the user that owns this directory."
+docker info >/dev/null 2>&1 </dev/null || die "this user cannot use Docker. Run
+  sudo usermod -aG docker $(id -un)
+then log out and in again (leave tmux too), and check with: docker ps"
+
+# VOXA_ROOT: the installed copy of the nightly backup runs from another place.
+ROOT="${VOXA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$ROOT"
 
 ENV_FILE="$ROOT/.env"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/voxa-backups}"
-RELEASE_LOG="$BACKUP_DIR/releases.tsv"
+STATE="${VOXA_UPGRADE_DIR:-$HOME/voxa-first-upgrade}" # deploy/first_upgrade.sh
 # Fixed in docker-compose.yml. The user is the database superuser.
 DB_USER=voiceos
 DB_NAME=voiceos
 
-say() { printf '\n==> %s\n' "$*"; }
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+# The value of a key in .env, without sourcing the file (it is not a script).
+env_get() {
+  [ -f "$ENV_FILE" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 |
+    sed -e 's/[[:space:]]*$//' -e "s/^'\(.*\)'\$/\1/" -e 's/^"\(.*\)"$/\1/'
+}
+
+# The name Compose gives this directory; containers and volumes carry it.
+PROJECT="${COMPOSE_PROJECT_NAME:-$(env_get COMPOSE_PROJECT_NAME)}"
+PROJECT="${PROJECT:-$(basename "$ROOT" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')}"
+export COMPOSE_PROJECT_NAME="$PROJECT"
+NEW_VOLUME="${PROJECT}_voxa-pgdata"
+OLD_VOLUME="${PROJECT}_voiceos-pgdata"
 
 # Every command goes through one function, so nothing can run against the
 # development file or a leftover docker-compose.override.yml by accident.
@@ -29,38 +51,70 @@ confirm() {
   [ "$answer" = "$1" ] || die "not confirmed; stopped here."
 }
 
-# The value of a key in .env, without sourcing the file (it is not a script).
-env_get() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 |
-    sed -e 's/[[:space:]]*$//' -e "s/^'\(.*\)'\$/\1/" -e 's/^"\(.*\)"$/\1/'
+# One deploy, restore or backup at a time. `take_lock wait` queues up to two
+# hours (the nightly backup). Scripts started by a script share its lock.
+take_lock() {
+  [ -z "${VOXA_LOCKED:-}" ] || return 0
+  umask 077
+  mkdir -p "$BACKUP_DIR"
+  exec 9> "$BACKUP_DIR/.lock"
+  if [ "${1:-}" = wait ]; then flock -w 7200 9; else flock -n 9; fi ||
+    die "another deploy, restore or backup is running."
+  export VOXA_LOCKED=1
 }
 
-# Records the release Compose should use. Touches no other line.
-set_release() {
-  local tmp
-  tmp="$(mktemp)"
-  grep -v '^VOXA_RELEASE=' "$ENV_FILE" > "$tmp" || true
-  printf 'VOXA_RELEASE=%s\n' "$1" >> "$tmp"
-  cat "$tmp" > "$ENV_FILE" # keeps the file's owner and mode
-  rm -f "$tmp"
+# need_space DIRECTORY MEGABYTES PURPOSE
+need_space() {
+  local free
+  free="$(df -Pk "$1" | awk 'NR == 2 {print int($4 / 1024)}')"
+  [ "$free" -ge "$2" ] || die "$3 needs about $2 MB in $1, but only $free MB are free."
 }
 
-# The images and the files on disk must be the same commit.
-current_release() {
-  git diff --quiet HEAD -- || die "tracked files are modified; commit or discard them first."
-  git rev-parse --short=12 HEAD
+docker_dir() {
+  local dir
+  dir="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null </dev/null)" || true
+  if [ -n "$dir" ] && df -Pk "$dir" >/dev/null 2>&1; then echo "$dir"; else echo /; fi
 }
 
-require_tenancy() {
-  [ -f scripts/claim_default_workspace.py ] || die \
-    "this release has no tenancy (W0-T). Deploying it would let every signed-in user see every workspace."
+# --- containers and the database -------------------------------------------
+
+containers() { docker ps "$@" --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" </dev/null; }
+container_of() { containers -q --filter "label=com.docker.compose.service=$1"; }
+pg_volume_of() {
+  docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$1" </dev/null
+}
+volume_exists() { docker volume inspect "$1" >/dev/null 2>&1 </dev/null; }
+
+# Refuses while this server still runs the first deployment. Starting the
+# production Postgres then would replace the live one with an empty database.
+require_production_database() {
+  local id
+  if [ -e "$STATE/snapshot.done" ] && [ ! -e "$STATE/cutover.done" ]; then
+    die "the first upgrade is not finished: the old setup is still the live one. Go on with deploy/first_upgrade.sh."
+  fi
+  for id in $(containers -aq --filter "label=com.docker.compose.service=postgres"); do
+    [ "$(pg_volume_of "$id")" = "$NEW_VOLUME" ] || die \
+      "the Postgres of this server does not use the volume $NEW_VOLUME: it is the old setup. Use deploy/first_upgrade.sh."
+  done
+  if volume_exists "$OLD_VOLUME" && ! volume_exists "$NEW_VOLUME"; then
+    die "this server has only the old database volume, $OLD_VOLUME. Use deploy/first_upgrade.sh."
+  fi
 }
 
-# SQL in the running database, as superuser: psql_db DATABASE [psql arguments]
+# A command in the running Postgres, found by its labels: this works whatever
+# compose files are checked out, and for the old setup too.
+pg_exec() {
+  local id
+  id="$(container_of postgres)"
+  [ -n "$id" ] || die "the postgres container of project $COMPOSE_PROJECT_NAME is not running."
+  docker exec -i "$id" "$@"
+}
+
+# SQL as superuser: psql_db DATABASE [psql arguments]
 psql_db() {
   local db="$1"
   shift
-  compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$db" "$@"
+  pg_exec psql -X -q -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$db" "$@"
 }
 
 schema_revision() {
@@ -72,19 +126,21 @@ schema_revision() {
 ROW_COUNTS="SELECT c.relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I.%I', 'public', c.relname), false, true, '')))[1]
 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' ORDER BY 1"
 
+# Reads every block. `pg_restore --list` would accept a truncated file.
+dump_is_readable() { [ -s "$1" ] && pg_exec nice -n 19 pg_restore -f /dev/null < "$1"; }
+
 # dump_database FILE: nothing appears under FILE unless the dump is complete.
 dump_database() {
-  local file="$1"
+  local file="$1" size
   umask 077
   mkdir -p "$(dirname "$file")"
-  if ! compose exec -T postgres nice -n 19 pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc \
-    </dev/null > "$file.partial"; then
+  size="$(psql_db "$DB_NAME" -At -c "SELECT pg_database_size(current_database()) / 1048576" </dev/null)"
+  need_space "$(dirname "$file")" "$((${size:-0} + 200))" "a backup"
+  if ! pg_exec nice -n 19 pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc </dev/null > "$file.partial"; then
     rm -f "$file.partial"
     die "pg_dump failed; no backup was made."
   fi
-  # Reads every block back. `pg_restore --list` would accept a truncated file.
-  if [ ! -s "$file.partial" ] ||
-    ! compose exec -T postgres nice -n 19 pg_restore -f /dev/null < "$file.partial"; then
+  if ! dump_is_readable "$file.partial"; then
     rm -f "$file.partial"
     die "the new dump cannot be read back; no backup was made."
   fi
@@ -120,11 +176,78 @@ migrate_as_superuser() {
   DATABASE_URL="$url" MIGRATE_DATABASE_URL="$url" compose run --rm -T migrate "$@" </dev/null
 }
 
-show_active_calls() {
-  echo "Calls that look active (a crashed call can stay listed):"
-  psql_db "$DB_NAME" -c "SELECT status, count(*), max(created_at) AS newest FROM calls
-    WHERE status IN ('dialing', 'ringing', 'in_progress') GROUP BY status" </dev/null
+# No call lasts longer than MAX_CALL_SECONDS (15 minutes). Older rows are left
+# over from crashes and would block every deploy.
+require_no_active_calls() {
+  local count
+  count="$(psql_db "$DB_NAME" -At -c "SELECT count(*) FROM calls WHERE status IN ('dialing', 'ringing', 'in_progress')
+    AND updated_at > now() - interval '20 minutes'" </dev/null)"
+  [ "${count:-0}" = 0 ] || die "$count call(s) are active. Building takes the CPU they need; try again when they are over."
 }
+
+# --- releases ----------------------------------------------------------------
+
+# One line per deploy: release, schema revision before it, dump made before it.
+RELEASE_LOG="$BACKUP_DIR/releases.tsv"
+# Releases that passed the smoke test, and the schema revision each ran on.
+GOOD_LOG="$BACKUP_DIR/good.tsv"
+
+log_release() { printf '%s\t%s\t%s\n' "$1" "${2:--}" "${3:--}" >> "$RELEASE_LOG"; }
+
+mark_good() {
+  [ "$(tail -n 1 "$GOOD_LOG" 2>/dev/null | cut -f 1)" = "$1" ] ||
+    printf '%s\t%s\n' "$1" "$(schema_revision)" >> "$GOOD_LOG"
+}
+
+# The newest release that worked and is not $1: "release<TAB>revision".
+previous_good() { [ ! -f "$GOOD_LOG" ] || awk -F '\t' -v not="$1" '$1 != not {line = $0} END {if (line) print line}' "$GOOD_LOG"; }
+
+# The newest dump with the schema revision $1.
+dump_of_revision() { [ ! -f "$RELEASE_LOG" ] || awk -F '\t' -v rev="$1" '$2 == rev && $3 != "-" {file = $3} END {if (file) print file}' "$RELEASE_LOG"; }
+
+# Records the release Compose should use. Replaces .env in one step, so that a
+# crash cannot leave half a file; .env.backup is the version before.
+set_release() {
+  local tmp="$ENV_FILE.backup.new"
+  (umask 077 && { grep -v '^VOXA_RELEASE=' "$ENV_FILE" || true; } > "$tmp" &&
+    printf 'VOXA_RELEASE=%s\n' "$1" >> "$tmp" && cp "$ENV_FILE" "$ENV_FILE.backup.tmp")
+  chmod 600 "$tmp" "$ENV_FILE.backup.tmp"
+  mv "$ENV_FILE.backup.tmp" "$ENV_FILE.backup"
+  mv "$tmp" "$ENV_FILE"
+}
+
+# The images and the files on disk must be the same commit.
+current_release() {
+  git diff --quiet HEAD -- || die "tracked files are modified; commit or discard them first."
+  git rev-parse --short=12 HEAD
+}
+
+require_tenancy() {
+  [ -f scripts/claim_default_workspace.py ] || die \
+    "this release has no tenancy (W0-T). Deploying it would let every signed-in user see every workspace."
+}
+
+# Frees disk after a good deploy. Keeps the running release, the one rollback.sh
+# would return to and the dump it would need.
+prune_releases() {
+  local current="$1" previous revision dump tag name kept=0
+  IFS=$'\t' read -r previous revision <<< "$(previous_good "$current")"
+  dump="$(dump_of_revision "${revision:-none}")"
+  for name in voxa-ai-app voxa-ai-dashboard; do
+    for tag in $(docker image ls --format '{{.Tag}}' "$name" </dev/null | grep -E '^[0-9a-f]{12}$' || true); do
+      [ "$tag" != "$current" ] && [ "$tag" != "$previous" ] || continue
+      docker image rm "$name:$tag" >/dev/null </dev/null && echo "deleted image $name:$tag" || true
+    done
+  done
+  docker builder prune -f --filter until=168h >/dev/null </dev/null || true
+  for name in $(ls -1r "$BACKUP_DIR" | grep -E '^pre-(deploy|restore)-[0-9TZ]+\.dump$' | sort -t - -k 3 -r || true); do
+    kept=$((kept + 1))
+    [ "$kept" -gt 5 ] && [ "$BACKUP_DIR/$name" != "$dump" ] || continue
+    find "$BACKUP_DIR/$name" -mtime +30 -print -delete | sed 's/^/deleted dump: /'
+  done
+}
+
+# --- starting and stopping ---------------------------------------------------
 
 # The order matters: the worker asks the control plane for every call's plan, so
 # it starts after it and stops before it.
@@ -146,3 +269,5 @@ start_apps() {
   # A changed Caddyfile does not recreate the container.
   compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile </dev/null
 }
+
+start_postgres() { compose up -d --no-build --wait postgres </dev/null; }

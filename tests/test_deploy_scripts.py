@@ -11,22 +11,51 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+#: Keeps just enough state to notice a Postgres that is swapped or lost:
+#: pg_volume is what the running Postgres mounts, volumes/ is what exists.
 FAKE_DOCKER = """#!/bin/bash
-echo "$*" >> "$FAKE_LOG"
+tr '\\n' ' ' <<< "[$VOXA_RELEASE] $*" | sed 's/ *$//' >> "$FAKE/log"; echo >> "$FAKE/log"
+pg="$(cat "$FAKE/pg_volume" 2>/dev/null)"
+new=voxa_ai_voxa-pgdata
+fails() { [ -n "$FAKE_FAIL" ] && grep -qE -- "$FAKE_FAIL" <<< "$1"; }
+fails "$*" && exit 1
 case "$*" in
   *pg_restore\\ -f\\ /dev/null*) grep -q complete ;;
-  *pg_dump*) printf '%s' "$FAKE_DUMP"; exit "${FAKE_DUMP_STATUS:-0}" ;;
-  *"SELECT version_num"*) echo "$FAKE_REVISION" ;;
-  *"to_regclass('public.alembic_version')"*) echo alembic_version ;;
+  *pg_dump*) printf '%s' "${FAKE_DUMP-a complete dump}" ;;
+  *"SELECT version_num"*) cat "$FAKE/revision" ;;
+  *"to_regclass("*) echo yes ;;
+  *"AND updated_at"*) echo "${FAKE_ACTIVE:-0}" ;;
   *"SELECT count(*) FROM pg_class"*) echo 12 ;;
+  "ps "*"compose.service=postgres"*) [ -z "$pg" ] || echo PG ;;
+  "ps "*Label*) printf 'postgres\\ncontrol-plane\\n' ;;
+  "ps "*) ;;
+  "inspect -f {{range .Mounts"*) echo "$pg" ;;
+  inspect*) echo old-image ;;
+  "volume inspect "*) [ -e "$FAKE/volumes/$3" ] ;;
+  "volume rm "*) rm "$FAKE/volumes/$3" ;;
+  "stop "*PG*) : > "$FAKE/pg_volume" ;;
+  "image ls"*) cat "$FAKE/tags" 2>/dev/null ;;
+  *"run --rm -T migrate") [ ! -e "$FAKE/next_revision" ] || mv "$FAKE/next_revision" "$FAKE/revision" ;;
+  *voxa-first-upgrade*" up "* | *upgrade/old*" up "*) echo voxa_ai_voiceos-pgdata > "$FAKE/pg_volume" ;;
+  *" up "*postgres*) echo $new > "$FAKE/pg_volume"; touch "$FAKE/volumes/$new" ;;
 esac
 """
+#: flock(1) for macOS. The lock belongs to the open file, so the caller holds it.
+FAKE_FLOCK = f"""#!{sys.executable}
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+"""
+NEW, OLD = "voxa_ai_voxa-pgdata", "voxa_ai_voiceos-pgdata"
 
 _spec = importlib.util.spec_from_file_location("preflight", ROOT / "deploy" / "preflight.py")
 preflight = importlib.util.module_from_spec(_spec)
@@ -113,34 +142,66 @@ def test_preflight_reads_env_like_compose_does() -> None:
 
 
 class Server:
-    """A checkout with a .env, a backup directory and the fake docker."""
+    """A checkout with a .env, a backup directory and the stand-in docker.
+
+    Starts as a healthy production server; ``old_setup()`` makes it the first
+    deployment instead.
+    """
 
     def __init__(self, path: Path) -> None:
-        self.root, self.backups, self.log = path / "voxa_ai", path / "backups", path / "docker.log"
-        self.upgrade = path / "upgrade"
-        bin_dir = path / "bin"
-        for directory in (self.root, self.backups, bin_dir):
+        self.root, self.backups, self.fake = path / "voxa_ai", path / "backups", path / "fake"
+        self.upgrade, self.bin = path / "upgrade", path / "bin"
+        for directory in (self.root, self.backups, self.bin, self.fake, self.fake / "volumes"):
             directory.mkdir()
         shutil.copytree(ROOT / "deploy", self.root / "deploy")
         (self.root / "scripts" / "db").mkdir(parents=True)
         shutil.copy(ROOT / "scripts" / "db" / "bootstrap_roles.sql", self.root / "scripts" / "db")
         for name in (".gitignore", "docker-compose.yml", "docker-compose.prod.yml"):
             shutil.copy(ROOT / name, self.root)
-        (self.root / ".env").write_text("".join(f"{k}={v}\n" for k, v in ENV.items()))
-        (bin_dir / "docker").write_text(FAKE_DOCKER)
-        (bin_dir / "docker").chmod(0o755)
+        # Checked by their own tests, and they need a real server.
+        (self.root / "deploy" / "preflight.py").write_text("")
+        (self.root / "deploy" / "smoke.sh").write_text('[ -z "$FAIL_SMOKE" ]\n')
+        (self.root / "scripts" / "claim_default_workspace.py").touch()
+        self.env_file = self.root / ".env"
+        self.env_file.write_text("".join(f"{k}={v}\n" for k, v in ENV.items()))
+        self.tool("docker", FAKE_DOCKER)
+        # The old API answers once it has been started again.
+        self.tool("curl", "#!/bin/bash\nexit 0\n")
+        if shutil.which("flock") is None:
+            self.tool("flock", FAKE_FLOCK)
+        (self.fake / "volumes" / NEW).touch()
+        (self.fake / "pg_volume").write_text(NEW)
+        (self.fake / "revision").write_text("0013")
         self.env = {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(path),
             "BACKUP_DIR": str(self.backups),
             "VOXA_UPGRADE_DIR": str(self.upgrade),
-            "FAKE_LOG": str(self.log),
-            "FAKE_DUMP": "a complete dump",
-            "FAKE_REVISION": "0013",
+            "FAKE": str(self.fake),
         }
         self.git("init", "-q")
         self.git("add", "-A")
-        self.git("commit", "-qm", "release")
+        self.release = self.commit()
+
+    def tool(self, name: str, script: str) -> None:
+        (self.bin / name).write_text(script)
+        (self.bin / name).chmod(0o755)
+
+    def commit(self) -> str:
+        self.git("commit", "-q", "--allow-empty", "-m", "release")
+        return self.git("rev-parse", "--short=12", "HEAD")
+
+    def old_setup(self) -> None:
+        (self.fake / "volumes" / NEW).unlink()
+        (self.fake / "volumes" / OLD).touch()
+        (self.fake / "pg_volume").write_text(OLD)
+
+    def deploy(self, answers: str = "deploy\n", **env: str) -> subprocess.CompletedProcess[str]:
+        return self.run("deploy.sh", answers=answers, **env)
+
+    @property
+    def running(self) -> str:
+        return next(x[13:] for x in self.env_file.read_text().splitlines() if x.startswith("VOXA_RELEASE="))
 
     def git(self, *args: str) -> str:
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
@@ -161,7 +222,13 @@ class Server:
         )
 
     def calls(self) -> list[str]:
-        return self.log.read_text().splitlines() if self.log.exists() else []
+        """What docker was asked to do, without the questions `lib.sh` always asks."""
+        log = self.fake / "log"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [line for line in lines if line and not line.split("] ", 1)[1].startswith("info")]
+
+    def forget_calls(self) -> None:
+        (self.fake / "log").unlink(missing_ok=True)
 
     def backup(self, name: str, days_old: int = 0) -> Path:
         file = self.backups / name
@@ -186,8 +253,8 @@ def test_scripts_parse() -> None:
 
 def test_every_compose_call_uses_the_production_file(server) -> None:
     (server.root / "docker-compose.override.yml").write_text("services: {}\n")
-    server.run("backup.sh")
-    compose = [call for call in server.calls() if call.startswith("compose")]
+    assert server.deploy().returncode == 0
+    compose = [call.split("] ", 1)[1] for call in server.calls() if "] compose" in call]
     assert compose
     assert all(c.startswith("compose -f docker-compose.yml -f docker-compose.prod.yml ") for c in compose)
 
@@ -195,22 +262,21 @@ def test_every_compose_call_uses_the_production_file(server) -> None:
 def test_backup_is_private_and_complete(server) -> None:
     result = server.run("backup.sh")
     assert result.returncode == 0, result.stderr
-    (dump,) = server.backups.iterdir()
+    (dump,) = server.backups.glob("*.dump")
     assert dump.name.startswith("manual-") and dump.stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize(
-    "fault", [{"FAKE_DUMP_STATUS": "1"}, {"FAKE_DUMP": ""}, {"FAKE_DUMP": "cut off"}], ids=str
+    "fault", [{"FAKE_FAIL": "pg_dump"}, {"FAKE_DUMP": ""}, {"FAKE_DUMP": "cut off"}], ids=str
 )
 def test_a_bad_backup_leaves_nothing_and_deletes_nothing(server, fault) -> None:
     old = [server.backup(f"daily-2026010{n}T000000Z.dump", days_old=100) for n in range(1, 6)]
     result = server.run("backup.sh", "daily", **fault)
     assert result.returncode != 0
-    assert sorted(server.backups.iterdir()) == old
+    assert sorted(server.backups.glob("*.dump*")) == old
 
 
 def test_retention_keeps_recent_the_newest_three_and_everything_manual(server) -> None:
-    (server.root / ".env").write_text((server.root / ".env").read_text() + "BACKUP_KEEP_DAYS=14\n")
     expired = [server.backup(f"daily-2026010{n}T000000Z.dump", days_old=100) for n in range(1, 4)]
     kept = [
         server.backup("daily-20260201T000000Z.dump", days_old=10),
@@ -227,35 +293,47 @@ def test_retention_keeps_recent_the_newest_three_and_everything_manual(server) -
     assert all(file.exists() for file in kept[:2])
 
 
+CHANGING = (" stop ", "ALTER DATABASE", " build ", " up ", " volume rm ", " image rm ")
+
+
 @pytest.mark.parametrize(
     "command, answer",
     [(("restore.sh", "replace", "DUMP"), "yes\n"), (("rollback.sh",), "\n"), (("deploy.sh",), "y\n")],
     ids=["restore", "rollback", "deploy"],
 )
-def test_nothing_is_stopped_or_replaced_without_the_typed_word(server, command, answer) -> None:
+def test_nothing_changes_without_the_typed_word(server, command, answer) -> None:
+    assert server.deploy().returncode == 0
+    server.commit()
+    assert server.deploy().returncode == 0
     dump = server.backup("manual-20260101T000000Z.dump")
-    release = server.git("rev-parse", "--short=12", "HEAD")
-    (server.backups / "releases.tsv").write_text(f"newer\t{release}\t0013\t{dump}\n")
-    (server.root / "scripts" / "claim_default_workspace.py").touch()
-    (server.root / "deploy" / "preflight.py").write_text("")
-    server.git("commit", "-qam", "stub preflight")
+    server.forget_calls()
     result = server.run(*[str(dump) if part == "DUMP" else part for part in command], answers=answer)
     assert "not confirmed" in result.stderr
-    changing = (" stop ", " rename", " build ", "ALTER DATABASE", "up -d --no-build --no-deps")
-    assert not [call for call in server.calls() if any(word in f"{call} " for word in changing)]
+    assert not [call for call in server.calls() if any(word in f"{call} " for word in CHANGING)]
 
 
-def test_deploy_order_and_rollback(server) -> None:
+@pytest.mark.parametrize("command", [("deploy.sh",), ("deploy.sh", "start"), ("rollback.sh",), ("restore.sh", "test")])
+@pytest.mark.parametrize("state", ["never snapshotted", "snapshotted", "rolled back", "stopped"])
+def test_the_old_setup_is_never_touched_by_routine_scripts(server, command, state) -> None:
+    """Starting the production Postgres would replace the live one with an empty database."""
+    server.old_setup()
+    server.backup("manual-20260101T000000Z.dump")
+    server.env_file.write_text(server.env_file.read_text() + "VOXA_RELEASE=abc\n")
+    if state in ("snapshotted", "rolled back"):
+        server.upgrade.mkdir()
+        (server.upgrade / "snapshot.done").touch()
+    if state == "rolled back":  # the failed attempt's volume is still there
+        (server.fake / "volumes" / NEW).touch()
+    if state == "stopped":
+        (server.fake / "pg_volume").write_text("")
+    result = server.run(*command, answers="deploy\nrollback\n")
+    assert result.returncode != 0 and "deploy/first_upgrade.sh" in result.stderr
+    assert not [call for call in server.calls() if any(word in f"{call} " for word in CHANGING)]
+
+
+def test_deploy_order(server) -> None:
     """Worker stops first and starts after the control plane; the backup precedes the migration."""
-    (server.root / "scripts" / "claim_default_workspace.py").touch()
-    (server.root / "deploy" / "preflight.py").write_text("")
-    (server.root / "deploy" / "smoke.sh").write_text("")
-    server.git("commit", "-qam", "stub the checks")
-    release = server.git("rev-parse", "--short=12", "HEAD")
-    env_file = server.root / ".env"
-    env_file.write_text(env_file.read_text() + f"VOXA_RELEASE={release[::-1]}\nLOG_LEVEL=INFO\n")
-
-    result = server.run("deploy.sh", answers="deploy\n")
+    result = server.deploy()
     assert result.returncode == 0, result.stderr
     steps = ["build control-plane dashboard", "stop worker", "stop control-plane dashboard", "pg_dump"]
     steps += ["run --rm -T migrate"]
@@ -263,38 +341,142 @@ def test_deploy_order_and_rollback(server) -> None:
     calls = server.calls()
     found = [next(i for i, call in enumerate(calls) if step in call) for step in steps]
     assert found == sorted(found)
-    assert f"VOXA_RELEASE={release}\n" in env_file.read_text() and "LOG_LEVEL=INFO\n" in env_file.read_text()
+    assert server.running == server.release
+    # The secrets stay private, and the previous version is kept.
+    backup = server.root / ".env.backup"
+    assert "VOXA_RELEASE" not in backup.read_text() and ENV["MASTER_KEY"] in backup.read_text()
+    assert all(file.stat().st_mode & 0o077 == 0 for file in (server.env_file, backup))
 
-    # Back, with an unchanged schema: no database restore. (`git diff` needs a real commit.)
-    log = server.backups / "releases.tsv"
-    previous = server.git("rev-parse", "--short=12", "HEAD~1")
-    log.write_text(log.read_text().replace(release[::-1], previous))
-    server.log.unlink()
+
+def test_deploy_waits_for_calls(server) -> None:
+    result = server.deploy(FAKE_ACTIVE="2")
+    assert result.returncode != 0 and "2 call(s) are active" in result.stderr
+    assert not [call for call in server.calls() if " build " in call or " stop " in call]
+
+
+@pytest.mark.parametrize("again", ["same commit", "fix after a failed start", "two failures"])
+def test_rollback_returns_to_the_last_release_that_worked(server, again) -> None:
+    first = server.release
+    assert server.deploy().returncode == 0
+    second = server.commit()
+    if again == "same commit":
+        assert server.deploy().returncode == 0
+        assert server.deploy().returncode == 0
+    else:
+        assert server.deploy(FAIL_SMOKE="1").returncode != 0
+        second = server.commit()
+        assert (server.deploy(FAIL_SMOKE="1") if again == "two failures" else server.deploy()).returncode in (0, 1)
+    assert server.running == second
+
+    server.forget_calls()
     result = server.run("rollback.sh", answers="rollback\n")
     assert result.returncode == 0, result.stderr
-    assert f"VOXA_RELEASE={previous}\n" in env_file.read_text()
+    assert server.running == first
+    # The schema did not change, so no data goes back.
     assert not [call for call in server.calls() if "pg_restore" in call or " build " in call]
+    # And what was rolled back is not offered as the next way back.
     assert "no earlier release" in server.run("rollback.sh", answers="rollback\n").stderr
 
 
-def test_rollback_restores_the_dump_when_the_schema_moved(server) -> None:
-    dump = server.backup("pre-deploy-20260101T000000Z.dump")
-    previous = server.git("rev-parse", "--short=12", "HEAD")
-    (server.backups / "releases.tsv").write_text(f"newer\t{previous}\t0013\t{dump}\n")
-    result = server.run("rollback.sh", answers="rollback\nno\n", FAKE_REVISION="0014")
-    assert "Type \"replace\"" in result.stdout and "not confirmed" in result.stderr
+def test_rollback_restores_the_dump_from_before_the_schema_change(server) -> None:
+    """Also when the deploy right before the rollback was a second try on the new schema."""
+    assert server.deploy().returncode == 0
+    first = server.running
+    server.commit()
+    (server.fake / "next_revision").write_text("0014")
+    assert server.deploy(FAIL_SMOKE="1").returncode != 0
+    before_change = sorted(server.backups.glob("pre-deploy-*"))[-1]
+    time.sleep(1.1)  # dumps are named to the second
+    server.commit()
+    server.deploy(FAIL_SMOKE="1")
+    server.forget_calls()
+    result = server.run("rollback.sh", answers="rollback\nno\n")
+    assert str(before_change) in result.stdout and "not confirmed" in result.stderr
     assert not [call for call in server.calls() if " stop " in call]
+    assert server.run("rollback.sh", answers="rollback\nreplace\n").returncode == 0
+    assert server.running == first
+
+
+def test_a_failed_backup_brings_the_running_release_back(server) -> None:
+    assert server.deploy().returncode == 0
+    server.commit()
+    server.forget_calls()
+    result = server.deploy(FAKE_FAIL="pg_dump")
+    assert result.returncode != 0
+    assert "CALLS ARE DOWN" in result.stderr and "was started again" in result.stderr
+    started = [call for call in server.calls() if "--wait-timeout" in call]
+    assert len(started) == 4 and all(call.startswith(f"[{server.release}]") for call in started)
+    assert server.running == server.release
+    assert not [call for call in server.calls() if " migrate" in call]
+
+
+@pytest.mark.parametrize(
+    "fault, advice",
+    [("run --rm -T migrate$", "deploy/rollback.sh"), ("pg_dump|wait-timeout", "deploy/deploy.sh start")],
+)
+def test_a_failed_deploy_says_calls_are_down_and_what_to_do(server, fault, advice) -> None:
+    assert server.deploy().returncode == 0
+    server.commit()
+    result = server.deploy(FAKE_FAIL=fault)
+    assert result.returncode != 0
+    assert "CALLS ARE DOWN" in result.stderr and advice in result.stderr.splitlines()[-1]
+
+
+def test_only_one_deploy_or_backup_at_a_time(server) -> None:
+    import fcntl
+
+    with (server.backups / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = server.deploy()
+        assert "is running" in result.stderr
+        assert not [call for call in server.calls() if " up " in call or " stop " in call]
+    assert server.deploy().returncode == 0
+
+
+def test_root_and_users_without_docker_are_refused(server) -> None:
+    result = server.deploy(FAKE_FAIL="^info")
+    assert result.returncode != 0 and "usermod -aG docker" in result.stderr
+    server.tool("id", '#!/bin/bash\n[ "$1" = -u ] && echo 0 || echo root\n')
+    result = server.deploy()
+    assert result.returncode != 0 and "do not run this as root" in result.stderr
+
+
+def test_a_full_disk_stops_a_backup_and_a_restore(server) -> None:
+    dump = server.backup("manual-20260101T000000Z.dump")
+    server.tool("df", '#!/bin/bash\nprintf "x\\nfs 1 1 51200 1%% /\\n"\n')
+    for command in (("backup.sh",), ("restore.sh", "test", str(dump))):
+        result = server.run(*command)
+        assert result.returncode != 0 and "only 50 MB are free" in result.stderr
+    assert list(server.backups.glob("*.dump")) == [dump]
+
+
+def test_pruning_keeps_what_a_rollback_needs(server) -> None:
+    assert server.deploy().returncode == 0
+    first = server.running
+    second = server.commit()
+    (server.fake / "next_revision").write_text("0014")
+    # The only dump with the old schema, pushed out of the newest five.
+    (server.fake / "tags").write_text(f"{first}\n{second}\n{'a' * 12}\nlocal\n")
+    others = [server.backup(f"pre-deploy-2099010{n}T000000Z.dump") for n in range(1, 6)]
+    expired = server.backup("pre-deploy-20250101T000000Z.dump", days_old=40)
+    assert server.deploy().returncode == 0
+    needed = max(server.backups.glob("pre-deploy-202[6-8]*"))
+    os.utime(needed, (0, 0))
+    removed = [call for call in server.calls() if "image rm" in call]
+    assert len(removed) == 2 and all(call.endswith("a" * 12) for call in removed)
+    assert not expired.exists() and all(file.exists() for file in others)
+    assert server.deploy().returncode == 0
+    assert needed.exists()
 
 
 def test_metadata_block_spares_dns_and_is_not_repeated(server) -> None:
     """On GCP the metadata address is also the DNS server: blocking it all would stop every call."""
     rules = server.root.parent / "rules"
-    iptables = server.root.parent / "bin" / "iptables"
-    iptables.write_text(
+    server.tool(
+        "iptables",
         '#!/bin/bash\nshift; op="$1"; shift\n'
-        f'if [ "$op" = -C ]; then grep -qxF -- "$*" "{rules}" 2>/dev/null; else echo "$*" >> "{rules}"; fi\n'
+        f'if [ "$op" = -C ]; then grep -qxF -- "$*" "{rules}" 2>/dev/null; else echo "$*" >> "{rules}"; fi\n',
     )
-    iptables.chmod(0o755)
     for _ in range(2):
         result = server.run("block_metadata.sh", "apply")
         assert result.returncode == 0, result.stderr
@@ -304,9 +486,16 @@ def test_metadata_block_spares_dns_and_is_not_repeated(server) -> None:
 
 
 def test_a_release_without_tenancy_is_refused(server) -> None:
-    result = server.run("deploy.sh", answers="deploy\n")
+    server.git("rm", "-q", "scripts/claim_default_workspace.py")
+    server.commit()
+    result = server.deploy()
     assert result.returncode != 0 and "W0-T" in result.stderr
     assert server.calls() == []
+
+
+# --------------------------------------------------------------------------- #
+#  First upgrade
+# --------------------------------------------------------------------------- #
 
 
 def test_first_upgrade_steps_cannot_be_skipped(server) -> None:
@@ -314,6 +503,98 @@ def test_first_upgrade_steps_cannot_be_skipped(server) -> None:
         result = server.run("first_upgrade.sh", step, answers="cutover\n")
         assert result.returncode != 0 and f"'{needed}'" in result.stderr, step
     server.upgrade.mkdir()
-    (server.upgrade / "built").write_text(server.git("rev-parse", "--short=12", "HEAD"))
+    (server.upgrade / "built").write_text(server.release)
     assert "'rehearse'" in server.run("first_upgrade.sh", "cutover", answers="cutover\n").stderr
     assert server.calls() == []
+
+
+@pytest.fixture
+def upgraded(server) -> Server:
+    """Right after a finished cutover: the new Postgres runs, a snapshot exists."""
+    server.old_setup()
+    result = server.run("first_upgrade.sh", "snapshot", server.release)
+    assert result.returncode == 0, result.stderr
+    for name in ("cutover.started", "cutover.done", "new-volume.used"):
+        (server.upgrade / name).touch()
+    for name in ("built", "rehearsed"):
+        (server.upgrade / name).write_text(server.release)
+    (server.fake / "volumes" / NEW).touch()
+    (server.fake / "pg_volume").write_text(NEW)
+    server.forget_calls()
+    return server
+
+
+def _saved(server: Server) -> list[Path]:
+    return list(server.upgrade.glob("after-upgrade-*.dump"))
+
+
+def test_rollback_starts_a_stopped_postgres_to_save_its_data(upgraded) -> None:
+    (upgraded.fake / "pg_volume").write_text("")
+    result = upgraded.run("first_upgrade.sh", "rollback", answers="rollback\n")
+    assert result.returncode == 0, result.stderr
+    assert len(_saved(upgraded)) == 1
+    assert (upgraded.fake / "pg_volume").read_text().strip() == OLD
+    assert (upgraded.fake / "volumes" / NEW).exists()
+
+
+def test_rollback_loses_data_only_when_told_to(upgraded) -> None:
+    result = upgraded.run("first_upgrade.sh", "rollback", answers="rollback\n\n", FAKE_FAIL="pg_dump")
+    assert result.returncode != 0 and 'Type "lose"' in result.stdout
+    assert (upgraded.fake / "pg_volume").read_text() == NEW, "the service was stopped"
+    result = upgraded.run("first_upgrade.sh", "rollback", answers="rollback\nlose\n", FAKE_FAIL="pg_dump")
+    assert result.returncode == 0, result.stderr
+
+    # The volume is now the only copy, so the next cutover does not offer to delete it.
+    (upgraded.upgrade / "rehearsed").write_text(upgraded.release)
+    result = upgraded.run("first_upgrade.sh", "cutover", answers="cutover\ndiscard\n")
+    assert result.returncode != 0 and "no readable dump" in result.stderr
+    assert (upgraded.fake / "volumes" / NEW).exists()
+
+
+@pytest.mark.parametrize("dump", ["kept", "deleted", "damaged"])
+def test_the_new_volume_is_discarded_only_with_a_readable_dump(upgraded, dump) -> None:
+    assert upgraded.run("first_upgrade.sh", "rollback", answers="rollback\n").returncode == 0
+    (file,) = _saved(upgraded)
+    if dump == "deleted":
+        file.unlink()
+    elif dump == "damaged":
+        file.write_text("cut off")
+    (upgraded.upgrade / "rehearsed").write_text(upgraded.release)
+    result = upgraded.run("first_upgrade.sh", "cutover", answers="cutover\ndiscard\n")
+    assert ('Type "discard"' in result.stdout) is (dump == "kept")
+    assert bool([c for c in upgraded.calls() if f"volume rm {NEW}" in c]) is (dump == "kept")
+
+
+def test_a_repeated_rollback_does_not_mistake_the_old_database_for_the_new(upgraded) -> None:
+    result = upgraded.run("first_upgrade.sh", "rollback", answers="rollback\n", FAKE_FAIL="upgrade/old.* up ")
+    assert result.returncode != 0
+    (upgraded.fake / "pg_volume").write_text(OLD)
+    assert upgraded.run("first_upgrade.sh", "rollback", answers="rollback\n").returncode == 0
+    assert len(_saved(upgraded)) == 1
+
+
+def test_rollback_before_the_cutover_changes_nothing(server) -> None:
+    server.old_setup()
+    assert server.run("first_upgrade.sh", "snapshot", server.release).returncode == 0
+    server.forget_calls()
+    result = server.run("first_upgrade.sh", "rollback")
+    assert result.returncode == 0 and "Keep" in result.stdout and "delete" not in result.stdout
+    assert server.calls() == []
+
+
+def test_a_failed_snapshot_can_be_retried(server) -> None:
+    server.old_setup()
+    assert server.run("first_upgrade.sh", "snapshot", server.release, FAKE_FAIL="pg_dump").returncode != 0
+    result = server.run("first_upgrade.sh", "snapshot", server.release)
+    assert result.returncode == 0, result.stderr
+    # And after someone moved or deleted the directory by hand.
+    shutil.rmtree(server.upgrade)
+    result = server.run("first_upgrade.sh", "snapshot", server.release)
+    assert result.returncode == 0, result.stderr
+
+
+def test_start_tells_a_failed_check_from_a_service_that_is_down(upgraded) -> None:
+    result = upgraded.run("first_upgrade.sh", "start", FAIL_SMOKE="1")
+    assert "All services are running" in result.stderr
+    result = upgraded.run("first_upgrade.sh", "start", FAKE_FAIL="180 worker")
+    assert "Not every service started" in result.stderr
