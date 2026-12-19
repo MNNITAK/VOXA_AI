@@ -162,11 +162,18 @@ A backchannel heard while the agent is still audible is not a caller turn
 either: committing it would cut the agent off just the same. Once the agent has
 finished, the same word is an answer and commits normally.
 
-A backchannel said over a question is its answer only if it began in the last
-second of the question as the caller heard it, which is a transport queue later
-than we sent it (and in the second half of a short question). Anything earlier
-could approve something the caller had not heard yet, so it is dropped and the
-silence prompt asks again.
+A "haan" after a question can approve something, so `core/engine/answers.py`
+places it in time first. Three verdicts:
+
+- **Accept:** every voice it can have come from began in the last second of the
+  question as the caller heard it (a transport queue after we sent it; the second
+  half of a short question) or later. Or the words arrived more than `STT_LAG_S`
+  (1.5 s) after the question ended, whatever the voice detector says.
+- **Too early:** the words arrived before that last second. Never accepted; the
+  silence prompt follows, even if noise keeps the idle clock at zero.
+- **Cannot tell:** noise hides when it was said, or the detector missed it. The
+  agent repeats the question at once, at most twice in a row. After a connector
+  read-back the tool bridge decides instead, by its own stricter rule.
 
 ### Speech that is fully generated but still playing
 

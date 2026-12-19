@@ -141,6 +141,20 @@ async def test_a_yes_over_the_readback_is_asked_for_again(early):
         await line.until(lambda: line.sends == 1)
 
 
+@pytest.mark.parametrize("reply", ["haan", "yes"])
+async def test_a_yes_the_voice_detector_missed_is_asked_for_again(reply):
+    """Nobody knows when it was said, so it cannot confirm anything, nor be ignored."""
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+        fakes.FakeLLM.next_tool_calls = [ToolCall(id="x", name="confirm_action", arguments={})]
+        fakes.FakeSTT.last_stream.inject(reply)
+        await line.until(lambda: line.delivered == 2)
+        assert line.paths == ["execute"]
+        await line.say(reply, "confirm_action")
+        await line.until(lambda: line.sends == 1)
+
+
 async def test_typing_a_pin_is_not_silence():
     """Item 7: the caller says nothing while looking for the keypad."""
     async with Line(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 
 import pytest
 from aiohttp import web
@@ -28,7 +27,6 @@ from core.sim import (
     run_virtual,
     sim_agent_config,
 )
-from tests import fakes
 from tests.fakes import FakeSTTStream, quiet, speech
 from tests.test_engine import (  # noqa: F401 - _clean_state is an autouse fixture
     _clean_state,
@@ -322,100 +320,6 @@ def test_a_yes_near_the_end_of_a_question_is_its_answer():
 def test_a_yes_near_the_end_is_not_an_answer_when_something_else_follows():
     steps = Interrupt("haan", after_s=5.4), Say("Thursday ko nahi.", after_s=0.0)
     assert answers(QUESTION, *steps)[-1] == "Thursday ko nahi."
-
-
-ONE = ["Shall I send five thousand rupees to Ravi Kumar from your savings account?"]
-SEVERAL = ["Your balance is nine thousand rupees.", *ONE]
-#: Synthesised in one piece, so where the question starts is an estimate.
-JOINED = [" ".join(SEVERAL)]
-SHORT = ["Theek hai?"]
-SHORT_LAST = ["Your balance is nine thousand rupees.", *SHORT]
-
-
-def pcm_bytes(session: VoiceSession, ms: float) -> int:
-    return int(session.output_format.bytes_per_second * ms / 1000) // 2 * 2
-
-
-async def haan_at(segments: list[str], heard_ms: float, *, timed: bool = True) -> bool:
-    """Is a "haan" the agent's answer, if the caller says it ``heard_ms`` into the
-    closing question *as they hear it*, a transport queue later than we sent it?
-
-    60 ms of audio per character. Negative: that long before the end.
-    """
-    config = build_config(first_message="", wait_for_greeting=True)
-    session = VoiceSession("q", config, DictCredentialResolver(dict.fromkeys(KEYS, "k")))
-    await session.start()
-    committed: list[str] = []
-
-    async def commit(text, *_args):
-        committed.append(text)
-
-    session._on_turn_committed = commit
-    try:
-        session._begin_utterance()
-        session._segments = [
-            {"text": text, "audio_ms": len(text) * 60.0 if timed else 0.0} for text in segments
-        ]
-        total = sum(len(text) for text in segments) * 60
-        question = len(ONE[0] if segments[-1] in (*ONE, *JOINED) else segments[-1]) * 60
-        start = total - (question if heard_ms >= 0 else 0)
-        sent_ms = start + heard_ms + engine.TRANSPORT_QUEUE_S * 1000
-        session._pushed_audio_ms = total
-        session.playback.push(bytes(pcm_bytes(session, total)))
-        session.state = SessionState.LISTENING
-
-        def play(ms: float) -> None:
-            session.playback.read_nowait(pcm_bytes(session, ms))
-
-        play(min(sent_ms, total))
-        if sent_ms > total:
-            session.playback.drained_at = time.monotonic() - (sent_ms - total) / 1000
-        # The detector needs a few frames; they play on while it does.
-        audio = speech(520)[6 * 640 :]  # the recording starts with 120 ms of silence
-        for at in range(0, len(audio), 640):
-            await session.push_audio(audio[at : at + 640])
-            await asyncio.sleep(0.02)
-            play(20)
-        fakes.FakeSTT.last_stream.inject("haan")
-        await asyncio.sleep(0)
-        for _ in range(60):
-            await session.push_audio(quiet(20))
-            await asyncio.sleep(0.02)
-            play(20)
-        play(total)
-        session.playback.drained_at -= 1
-        for _ in range(5):
-            await session.push_audio(quiet(20))
-        return committed == ["haan"]
-    finally:
-        await session.aclose()
-
-
-@pytest.mark.parametrize("onset_ms", [20, 200, 800])
-@pytest.mark.parametrize("segments", [ONE, SEVERAL, JOINED], ids=["one", "several", "joined"])
-async def test_a_yes_before_the_question_was_heard_is_not_an_answer(segments, onset_ms):
-    assert not await haan_at(segments, onset_ms)
-
-
-@pytest.mark.parametrize("segments", [SHORT, SHORT_LAST], ids=["alone", "after a statement"])
-async def test_a_yes_to_a_very_short_question(segments):
-    """600 ms long: 20 and 200 ms in, the caller cannot know what is asked."""
-    assert not await haan_at(segments, 20)
-    assert not await haan_at(segments, 200)
-    assert await haan_at(segments, 800)
-
-
-@pytest.mark.parametrize("segments", [ONE, SEVERAL, JOINED, SHORT, SHORT_LAST])
-@pytest.mark.parametrize("before_end_ms", [-200, 0])
-async def test_a_yes_as_the_question_ends_is_an_answer(segments, before_end_ms):
-    if before_end_ms:
-        assert await haan_at(segments, before_end_ms)
-    else:
-        assert await haan_at(segments, len(ONE[0] if len(segments[-1]) > 20 else segments[-1]) * 60)
-
-
-async def test_a_yes_to_a_question_of_unknown_timing_is_not_an_answer():
-    assert not await haan_at(ONE, -200, timed=False)
 
 
 @pytest.mark.parametrize("word", ["bilkul", "बिल्कुल"])

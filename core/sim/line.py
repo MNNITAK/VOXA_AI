@@ -31,6 +31,8 @@ _SPEECH_FRAMES = [_SPEECH[i : i + FRAME_BYTES] for i in range(0, len(_SPEECH), F
 #: Near-silence with a little dither, as a real line has.
 _QUIET_FRAME = b"".join(((i % 7) - 3).to_bytes(2, "little", signed=True) for i in range(320))
 
+_FAINT_FRAME = b"".join(((i % 9) - 4).to_bytes(2, "little", signed=True) for i in range(320))
+
 #: Conversational speed, per whitespace-separated word.
 SECONDS_PER_WORD = 0.32
 MIN_UTTERANCE_S = 0.5
@@ -93,6 +95,10 @@ class SimLine:
     down: set[str] = field(default_factory=set)
 
     speaking: bool = False
+    #: Another voice on the line: the voice detector hears it, STT does not.
+    background: bool = False
+    #: The caller is too quiet for the voice detector, though not for STT.
+    faint: bool = False
     stt: SimSTTStream | None = None
     #: ``(provider, text, language)`` for every sentence sent to TTS.
     spoken: list[tuple[str, str, str | None]] = field(default_factory=list)
@@ -116,10 +122,15 @@ class SimLine:
 
     def next_frame(self) -> bytes:
         if not self.speaking:
+            if self.background:
+                self._frame += 1
+                return _SPEECH_FRAMES[self._frame % len(_SPEECH_FRAMES)]
             return _QUIET_FRAME
         frame = _SPEECH_FRAMES[self._frame % len(_SPEECH_FRAMES)]
         self._frame += 1
         self._utterance.spoken += any(frame)  # the recording has digital silence in it
+        if self.faint and not self.background:
+            return _FAINT_FRAME if any(frame) else frame
         return frame
 
     def stt_received(self, data: bytes) -> None:

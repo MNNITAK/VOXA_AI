@@ -34,6 +34,8 @@ async def test_fee_question():
   event shape as `livekit.rtc.Room`. Connector tools: `connector_dispatcher=`.
 - Simulated STT transcribes only the audio it received and closes a socket that gets none for 10 s.
   `ring_s=25` (also in scenarios) makes the phone ring first; `stt_connect_s` delays the socket.
+- `line.background = True` adds a voice that only the voice detector hears; `line.faint = True` makes the
+  caller too quiet for it, though not for STT.
 - `Latency(...)` models providers; `line.down.add("sim_llm")` is an outage.
 - In virtual time wrap database access in `with real_io():`. It covers the current task only; other
   connections raise `NetworkBlocked`.

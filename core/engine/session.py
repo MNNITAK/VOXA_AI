@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import time
 from enum import Enum
 from typing import Any
@@ -37,12 +36,13 @@ from core.config import languages
 from core.config.enums import CallStatus, Modality
 from core.config.prompt import build_first_message, build_system_prompt
 from core.config.schemas import AgentConfig
+from core.engine.answers import STT_LAG_S, Question, Reply, Verdict, closing_question, judge
 from core.engine.audio import PlaybackBuffer, convert
 from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
 from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
-from core.engine.turn import BargeInGate, TurnDetector
+from core.engine.turn import BargeInGate, TurnDecision, TurnDetector
 from core.engine import silero
 from core.engine.vad import EnergyVAD, VADProtocol
 from core.telemetry.vad_trace import VADTraceRecorder
@@ -113,13 +113,9 @@ PIN_CAPTURE_LIMIT_S = 45.0
 #: How long after the agent finishes a question a "haan" said during it is taken
 #: as the answer, unless the caller says more.
 HELD_ANSWER_MS = 700.0
-#: A "haan" said over a question answers it only if it starts this close to the
-#: question's end as the caller heard it (and in its second half, if it is short).
-#: Earlier, it is about something else, and could approve what was not yet heard.
-ANSWER_WINDOW_MS = 1_000.0
-
-
-_SENTENCE_END = frozenset(".!?।॥。！？؟۔…")
+#: How often in a row the agent repeats its question because it cannot tell
+#: whether the caller's "haan" was the answer. Then the silence prompts take over.
+MAX_REPEATS = 2
 
 
 class SessionState(str, Enum):
@@ -252,6 +248,9 @@ class VoiceSession:
         #: caller audio with no stream to go to causes a reconnection.
         self._stt_started = False
         self._stt_opened_at = 0.0
+        #: When the last backlog had been sent, and how far back its audio went.
+        self._stt_caught_up_at = 0.0
+        self._stt_backlog_from = 0.0
         self._stt_retry_at = 0.0
         #: Connections in a row that failed or did not last.
         self._stt_failures = 0
@@ -272,12 +271,20 @@ class VoiceSession:
         self._pin_active_at = 0.0
         #: The call was handed to somebody else, who is still on the line.
         self.transferred = False
-        #: How much of the agent's utterance the caller had heard when they last
-        #: started speaking. Infinite if it was over.
-        self._speech_onset_ms = 0.0
-        #: A backchannel set aside while the agent was asking something:
-        #: ``(text, language, _speech_onset_ms)``.
-        self._held_answer: tuple[str, str | None, float] | None = None
+        #: Every stretch of voice since the last turn: ``[start, end]``.
+        self._voice: list[list[float]] = []
+        #: A backchannel set aside while the agent was asking something.
+        self._held_answer: Reply | None = None
+        #: The question being repeated, as it was first asked.
+        self._repeated: Question | None = None
+        self._repeat_next: Question | None = None
+        self._repeats = 0
+        self._repeat_task: asyncio.Task[None] | None = None
+        #: The line being spoken is a read-back that asks to confirm an action.
+        self._reading_back = False
+        #: Since when the caller is owed a reaction: they said something that was
+        #: not taken as a turn.
+        self._owed_since: float | None = None
         #: What one input frame costs on the STT provider currently serving.
         self._stt_pricing = Pricing()
         #: Incremented on every new response; stale tasks compare against it.
@@ -575,6 +582,7 @@ class VoiceSession:
 
         background = (
             self._monitor_task, self._stt_reader, self._stt_task, self._opening_task, self._floor_task,
+            self._repeat_task,
             *self._stt_closing,
         )
         # Not the current task: the monitor loop closes the session itself on
@@ -666,8 +674,12 @@ class VoiceSession:
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
             self._silence_prompts_sent = 0
-            self._speech_onset_ms = self._heard_ms(before_ms=vad_result.speech_duration_ms)
-            self._held_answer = None
+            now = time.monotonic()
+            self._voice.append([now - vad_result.speech_duration_ms / 1000, now])
+            # A noisy line starts one every second; only the recent ones matter.
+            del self._voice[:-20]
+        elif vad_result.is_speech and self._voice:
+            self._voice[-1][1] = time.monotonic()
         elif vad_result.speech_ended:
             self.events.emit(EventType.USER_SPEECH_ENDED)
 
@@ -715,12 +727,10 @@ class VoiceSession:
                 # turn: committing it would cut the agent off. Once the agent
                 # has finished, the same word is an answer.
                 self.turn_detector.reset()
-                self._held_answer = (decision.text, decision.language, self._speech_onset_ms)
+                self._held_answer = self._as_reply(decision)
                 return
-            if backchannel and self._answers_question(self._speech_onset_ms) is False:
-                # The question ended before the "haan" was recognised, but the
-                # caller had not heard it when they said it.
-                self.turn_detector.reset()
+            if backchannel:
+                await self._on_backchannel(self._as_reply(decision), decision)
                 return
             await self._on_turn_committed(
                 decision.text, decision.reason, decision.language, decision.endpoint_ms
@@ -728,59 +738,77 @@ class VoiceSession:
         elif self._held_answer is not None:
             await self._settle_held_answer()
 
+    def _as_reply(self, decision: TurnDecision) -> Reply:
+        # What was heard so far belongs to these words, not to the next ones. A
+        # voice that goes on counts for neither: it began before either.
+        voice, self._voice = tuple((start, end) for start, end in self._voice), []
+        return Reply(
+            decision.text, decision.language, decision.first_word_at, decision.last_word_at, voice,
+            caught_up_at=self._stt_caught_up_at, backlog_from=self._stt_backlog_from,
+        )
+
     async def _settle_held_answer(self) -> None:
-        """Use a "haan" said during a question, once nothing else has followed it."""
+        """Decide about a "haan" said during a question, once nothing else has followed it."""
         if self.state is not SessionState.LISTENING or self.playback.is_draining:
             return
-        if self.turn_detector.has_pending_text:
+        held = self._held_answer
+        if held is None or self.turn_detector.has_pending_text:
             self._held_answer = None
             return
-        if (time.monotonic() - self.playback.drained_at) * 1000 < HELD_ANSWER_MS:
+        wait_until = self.playback.drained_at + HELD_ANSWER_MS / 1000
+        if self._voice:
+            # The caller may be going on. If no words come of it, it was noise.
+            wait_until = max(wait_until, self._voice[0][0] + STT_LAG_S)
+        if time.monotonic() < wait_until:
             return
-        text, language, onset_ms = self._held_answer or ("", None, 0.0)
         self._held_answer = None
-        if self._answers_question(onset_ms):
-            await self._on_turn_committed(text, "held_backchannel", language)
+        await self._on_backchannel(held)
 
-    def _heard_ms(self, *, before_ms: float = 0.0) -> float:
-        """How much of this utterance the caller had heard ``before_ms`` ago.
+    async def _on_backchannel(self, reply: Reply, decision: TurnDecision | None = None) -> None:
+        """A "haan" and nothing else, and the agent has finished speaking.
 
-        Less than we have played: the transport has a queue of its own. Infinite
-        once everything has come out of it.
+        ``decision`` is None if it was said while the agent still spoke.
         """
-        queued_ms = TRANSPORT_QUEUE_S * 1000
-        if self.state is SessionState.LISTENING and not self.playback.is_draining:
-            queued_ms -= (time.monotonic() - self.playback.drained_at) * 1000
-            if queued_ms + before_ms <= 0:
-                return math.inf
-        return self.playback.played_ms - queued_ms - before_ms
+        question = self._question()
+        if question is None:
+            # About a statement: "go on" if said over it, otherwise a turn.
+            verdict = Verdict.ACCEPT if decision else Verdict.TOO_EARLY
+        else:
+            verdict = judge(question, reply, lag_s=STT_LAG_S)
+            logger.info("call %s: %r to a question: %s", self.call_id, reply.text, verdict.value)
 
-    def _answers_question(self, onset_ms: float) -> bool | None:
-        """Had the caller heard the agent's closing question at ``onset_ms``?
+        if verdict is Verdict.UNSURE and self._reading_back and (
+            reply.first_word_at >= reply.caught_up_at + STT_LAG_S
+        ):
+            # The tool bridge judges replies to a read-back itself, by a stricter
+            # rule, and reads it out again when in doubt.
+            verdict = Verdict.ACCEPT
 
-        None if the agent did not close with a question. False if it did but its
-        timing is unknown: better to ask again than to act on a guess.
-        """
-        texts = [s["text"].rstrip(" \"'”’)") for s in self._segments]
-        if not texts or not texts[-1].endswith(("?", "？", "؟")):
-            return None
-        if onset_ms == math.inf:
-            return True
-        if any(s["audio_ms"] <= 0 for s in self._segments):
-            return False
+        if verdict is Verdict.ACCEPT:
+            reason, endpoint_ms = (
+                (decision.reason, decision.endpoint_ms) if decision else ("held_backchannel", 0.0)
+            )
+            await self._on_turn_committed(reply.text, reason, reply.language, endpoint_ms)
+            return
 
-        question_ms = 0.0
-        for text, segment in zip(reversed(texts), reversed(self._segments), strict=True):
-            body = text if question_ms else text[:-1]
-            if question_ms and text[-1:] in _SENTENCE_END:
-                break
-            # One segment may hold several sentences: go by their length.
-            start = max(body.rfind(mark) for mark in _SENTENCE_END) + 1
-            question_ms += segment["audio_ms"] * (1 - start / max(1, len(text)))
-            if start:
-                break
-        end_ms = sum(s["audio_ms"] for s in self._segments)
-        return onset_ms >= end_ms - min(ANSWER_WINDOW_MS, question_ms / 2)
+        self.turn_detector.reset()
+        if self.state is not SessionState.LISTENING:
+            return  # a reply to what they said before is on its way
+        if verdict is Verdict.UNSURE and not self._reading_back and self._repeats < MAX_REPEATS:
+            self._repeats += 1
+            self._repeat_next = question
+            self._repeat_task = asyncio.create_task(
+                self._say_unless_superseded(question.text), name=f"repeat-{self.call_id}"
+            )
+        else:
+            self._owed_since = time.monotonic()
+
+    def _question(self) -> Question | None:
+        """What the agent's last line asked, and when the caller heard it."""
+        # They heard all of a repeated question the first time.
+        if self._repeated is not None and self._segments:
+            return self._repeated
+        return closing_question(self._segments, self.playback.drained_at + TRANSPORT_QUEUE_S)
 
     # ------------------------------------------------------------------ #
     #  Audio output
@@ -816,6 +844,10 @@ class VoiceSession:
         # Everything said while there was no stream goes first. Frames arriving
         # meanwhile join the end of the backlog, so the order holds.
         self._stt_opened_at = time.monotonic()
+        if self._stt_backlog:
+            held_s = self.input_format.duration_ms(len(self._stt_backlog)) / 1000
+            self._stt_backlog_from = self._stt_opened_at - held_s
+            self._stt_caught_up_at = self._stt_opened_at
         while self._stt_backlog:
             chunk = bytes(self._stt_backlog[:STT_BACKLOG_CHUNK])
             del self._stt_backlog[: len(chunk)]
@@ -830,6 +862,8 @@ class VoiceSession:
                 self._stt_stream = stream  # for aclose() to close
                 raise
 
+        if self._stt_caught_up_at == self._stt_opened_at:
+            self._stt_caught_up_at = time.monotonic()
         self._stt_stream = stream
         self._stt_reader = asyncio.create_task(
             self._stt_read_loop(stream), name=f"stt-{self.call_id}"
@@ -1075,6 +1109,9 @@ class VoiceSession:
         )
         self.turn_detector.reset()
         self._silence_prompts_sent = 0
+        self._voice.clear()
+        self._repeats = 0
+        self._owed_since = None
 
         await self._respond(user_text=text, reason=reason, endpoint_ms=endpoint_ms)
 
@@ -1089,6 +1126,7 @@ class VoiceSession:
         self._generation += 1
         generation = self._generation
         self._floor_held = False
+        self._reading_back = False
         self.state = SessionState.THINKING
         self.events.emit(EventType.AGENT_THINKING, reason=reason)
 
@@ -1415,7 +1453,7 @@ class VoiceSession:
         self._utterance_recorded = False
         self._synthesis_failed = False
         self._held_answer = None
-        self._speech_onset_ms = 0.0
+        self._repeated, self._repeat_next = self._repeat_next, None
         self.playback.reset()
         self.barge_in.arm()
         self.events.emit(EventType.AGENT_SPEECH_STARTED)
@@ -1706,6 +1744,7 @@ class VoiceSession:
         turn = self.metrics.begin_turn()
 
         self._floor_held = not interruptible
+        self._reading_back = delivered_event is EventType.READBACK_DELIVERED
 
         async def _run() -> None:
             spoken = False
@@ -1817,8 +1856,15 @@ class VoiceSession:
         if self.turn_detector.has_pending_text:
             return False
 
-        if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:
+        idle_ms = self.turn_detector.idle_ms()
+        if self._owed_since is not None:
+            # Noise keeps the idle clock at zero, but they did say something and
+            # are waiting for the agent.
+            since = max(self._owed_since, self.playback.drained_at)
+            idle_ms = max(idle_ms, (time.monotonic() - since) * 1000)
+        if idle_ms < cfg.silence_timeout_ms:
             return False
+        self._owed_since = None
 
         if self._silence_prompts_sent >= cfg.max_silence_prompts:
             logger.info("call %s: caller unresponsive, hanging up", self.call_id)

@@ -55,9 +55,12 @@ Newest first.
   the silence hangup and the maximum duration.
 - engine: "theek hai", "uh-huh", "haan haan haan" and similar no longer
   interrupt. New default phrases do not reach agents already saved.
-- engine: a "haan" in the last second of a question is used as the answer if the
-  caller adds nothing. One said earlier, before the caller had heard what was
-  asked, never is; the silence prompt asks again.
+- engine: a "haan" in the last second of a question, or after it, is the answer.
+  One said before the caller had heard what was asked never is. If noise hides
+  when it was said, the agent repeats the question (at most twice in a row)
+  instead of ignoring the caller.
+- engine: bursts of noise no longer hold a caller's finished turn open for up to
+  30 s (`max_turn_ms`): voice without new words for 2 s ends it.
 - engine: no silence prompts during PIN capture, which now expires; key presses
   reset the idle clock.
 - worker: a call the engine ends is hung up on the callee's side too, once the
