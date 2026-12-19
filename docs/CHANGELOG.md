@@ -15,9 +15,15 @@ Newest first.
   the full date and time back, and sets the call only after a yes.
 - In a browser call with their own assistant, a signed-in user is known as its owner.
 
-### Not yet (P1, P3)
-- The call that speaks the verification code is P1b's. Until it exists, asking for one
-  answers 503, so no new phone can be verified and no reminder set for it.
+### Added (P1b phone verification call)
+- `POST /personal/phones/{id}/verify` calls the number and speaks a code twice, in the
+  user's language, with no language model or speech recognition in the call. The dialer
+  places it through the gate: calling hours, opt-outs, and two calls a day per number.
+- Whoever answers hears that it is an automated call, to ignore it if they did not ask,
+  and to press 9 to stop every call from Voxa to that number.
+- The code is stored only as a hash, and sealed in the plan while the call runs.
+- **Changed:** 422 answers no longer repeat what was sent: it may be a PIN or a code.
+- Fixed: importing the scheduler or the connectors first failed on an import cycle.
 
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
