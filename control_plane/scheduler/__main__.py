@@ -24,8 +24,8 @@ SHUTDOWN_S = 40.0
 async def serve() -> None:
     settings = get_settings()
     configure_logging(level=settings.log_level, json_output=settings.log_json)
-    if problems := settings.access_problems():
-        raise SystemExit("refusing to start:\n  - " + "\n  - ".join(problems))
+    for problem in settings.validate_for_runtime():
+        logger.warning("configuration: %s", problem)
     await init_db()
     # Registers the provider adapters that the analysis uses.
     import core.providers  # noqa: F401

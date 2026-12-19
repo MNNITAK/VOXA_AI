@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import signal
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -269,7 +270,8 @@ async def test_business_calls_never_take_the_personal_reserve(monkeypatch, clock
         assert len(fake.sip_requests) == 3
     assert sorted([(await status_of(b))[0] for b in own]) == ["in_progress", "in_progress", "scheduled"]
     # Waiting for a line changes nothing about a brief.
-    assert (await brief_of(work[2])).next_attempt_at == NOON - timedelta(minutes=5)
+    waiting = [b for b in [await brief_of(i) for i in work] if b.status == "scheduled"]
+    assert [b.next_attempt_at for b in waiting] == [NOON - timedelta(minutes=5)] * 2
 
 
 async def test_a_call_that_is_not_personal_after_all_cannot_use_the_reserve(monkeypatch, clock):
@@ -979,6 +981,22 @@ async def test_the_dead_man_switch_goes_quiet_when_a_loop_is_stuck(monkeypatch, 
     pulse.beat("dialer")
     await pulse.report()
     assert pulse.stuck() == ["series"] and len(pings) == 1
+
+
+async def test_the_process_dials_and_stops_on_sigterm(monkeypatch, tmp_path):
+    from control_plane.scheduler import __main__ as process
+
+    monkeypatch.setattr(process, "ALIVE_FILE", tmp_path / "alive")
+    monkeypatch.setattr(process, "configure_logging", lambda **_: None)
+    brief_id = await make_brief(await make_workspace(), at=datetime.now(timezone.utc))
+    with fake_telephony() as fake:
+        serving = asyncio.create_task(process.serve())
+        async with asyncio.timeout(20):
+            while not (fake.sip_requests and (tmp_path / "alive").exists()):
+                await asyncio.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+            await serving
+    assert (await status_of(brief_id))[0] == "in_progress"
 
 
 def test_permits_do_not_leak_into_logs():

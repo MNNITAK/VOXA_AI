@@ -377,13 +377,17 @@ def test_the_old_setup_is_never_touched_by_routine_scripts(server, command, stat
     assert not [call for call in server.calls() if any(word in f"{call} " for word in CHANGING)]
 
 
+STARTS = ("control-plane", "worker", "scheduler", "dashboard", "caddy")
+
+
 def test_deploy_order(server) -> None:
-    """Worker stops first and starts after the control plane; the backup precedes the migration."""
+    """Nothing dials while the worker is down; the backup precedes the migration."""
     result = server.deploy()
     _ok(result)
-    steps = ["build control-plane dashboard", "stop worker", "stop control-plane dashboard", "pg_dump"]
+    steps = ["build control-plane dashboard", "stop scheduler", "stop worker"]
+    steps += ["stop control-plane dashboard", "pg_dump"]
     steps += ["run --rm -T migrate"]
-    steps += [f"--wait-timeout 180 {name}" for name in ("control-plane", "worker", "dashboard", "caddy")]
+    steps += [f"--wait-timeout 180 {name}" for name in STARTS]
     calls = server.calls()
     found = [next(i for i, call in enumerate(calls) if step in call) for step in steps]
     assert found == sorted(found)

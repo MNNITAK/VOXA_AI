@@ -283,19 +283,21 @@ prune_releases() {
 # --- starting and stopping ---------------------------------------------------
 
 # The order matters: the worker asks the control plane for every call's plan, so
-# it starts after it and stops before it. The file says that calls are down: a
+# it starts after it and stops before it. The scheduler dials, so it stops first
+# and starts once a worker can take the call. The file says that calls are down: a
 # container that is still waiting for its calls to end looks like a running one.
 DOWN="$BACKUP_DIR/.calls-are-down"
 stop_apps() {
   touch "$DOWN"
   say "Stopping the worker (waits up to 16 minutes for running calls to end)"
+  compose stop scheduler </dev/null
   compose stop worker </dev/null
   compose stop control-plane dashboard </dev/null
 }
 
 start_apps() {
   local service
-  for service in control-plane worker dashboard caddy; do
+  for service in control-plane worker scheduler dashboard caddy; do
     say "Starting $service"
     compose up -d --no-build --no-deps --wait --wait-timeout 180 "$service" </dev/null || {
       compose logs --tail 40 "$service" </dev/null >&2

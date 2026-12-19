@@ -310,7 +310,7 @@ rollback() {
 not in the old database. They are saved as a dump in $STATE first."
   take_lock
   stopping=1
-  for service in caddy worker dashboard control-plane; do
+  for service in caddy scheduler worker dashboard control-plane; do
     id="$(container_of "$service")"
     [ -z "$id" ] || docker stop -t 60 "$id" </dev/null
   done

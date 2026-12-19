@@ -18,7 +18,7 @@ import pytest
 from core.config.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_SERVICES = ("control-plane", "worker", "migrate")
+APP_SERVICES = ("control-plane", "scheduler", "worker", "migrate")
 OWNER_URL = "postgresql+asyncpg://voxa_owner:owner-test-only@postgres:5432/voiceos"
 
 
@@ -63,7 +63,8 @@ def _services(project: Path, *profiles: str) -> dict:
 
 def test_service_names_are_stable(project: Path) -> None:
     """The live server's untracked override file refers to these names."""
-    assert set(_services(project)) == {"postgres", "control-plane", "worker", "dashboard"}
+    names = {"postgres", "control-plane", "scheduler", "worker", "dashboard"}
+    assert set(_services(project)) == names
     assert set(_services(project, "migrate")) == {*_services(project), "migrate"}
 
 
@@ -79,7 +80,7 @@ def test_python_services_share_one_image(project: Path) -> None:
 def test_only_migrate_receives_the_owner_credentials(project: Path) -> None:
     services = _services(project, "migrate")
     assert services["migrate"]["environment"]["MIGRATE_DATABASE_URL"] == OWNER_URL
-    for name in ("control-plane", "worker"):
+    for name in ("control-plane", "scheduler", "worker"):
         assert services[name]["environment"]["MIGRATE_DATABASE_URL"] == ""
     for name, service in services.items():
         if name != "migrate":
@@ -99,6 +100,17 @@ def test_a_redeploy_waits_for_the_longest_call(project: Path) -> None:
     """Docker kills after 10 s by default, with the caller on the line."""
     grace = re.fullmatch(r"(\d+)m0s", _services(project)["worker"]["stop_grace_period"])
     assert int(grace[1]) * 60 > Settings.model_fields["max_call_seconds"].default
+
+
+def test_the_loops_run_in_the_scheduler_and_only_there(project: Path) -> None:
+    from control_plane.scheduler import __main__ as process
+
+    services = _services(project)
+    scheduler = services["scheduler"]
+    assert scheduler["command"] == ["python", "-m", "control_plane.scheduler"]
+    assert services["control-plane"]["environment"]["BACKGROUND_LOOPS"] == "false"
+    assert str(process.ALIVE_FILE) in scheduler["healthcheck"]["test"][-1]
+    assert scheduler["stop_grace_period"] == "1m0s" and process.SHUTDOWN_S < 60
 
 
 def test_an_override_may_put_postgres_behind_a_profile(project: Path) -> None:
