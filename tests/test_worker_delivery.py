@@ -88,6 +88,17 @@ async def test_an_undelivered_report_is_sent_by_a_later_worker(tmp_path):
     assert spooled(later) == [] and await later.drain(min_age_s=0) == 0
 
 
+async def test_a_line_that_closes_after_the_engine_gave_up_leaves_one_report(tmp_path):
+    """Else an outage could deliver "ended" first, for a phone nobody picked up."""
+    delivery, plane = make(tmp_path, *[500] * 4)
+    delivery.hold("c1", "tok", "ended", {"status": "completed"})
+    delivery.hold("c2", "tok", "ended", {})
+    assert not await delivery.send("c1", "tok", "not-answered", {"reason": "USER_UNAVAILABLE"})
+    assert spooled(delivery) == ["c1.not-answered.json", "c2.ended.json"]
+    await delivery.drain(min_age_s=0)
+    assert plane.kinds == [*["not-answered"] * 4, "ended", "not-answered"] and spooled(delivery) == []
+
+
 async def test_one_bad_file_does_not_hold_up_the_others(tmp_path):
     delivery, plane = make(tmp_path, 401)
     delivery.spool_dir.mkdir()
