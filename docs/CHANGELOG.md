@@ -4,6 +4,22 @@ Newest first.
 
 ## Unreleased
 
+### Added (B1 business knowledge)
+- Agents answer from PDF, Word, text and Markdown files, public web pages and
+  questions with answers. Reading happens in the scheduler's slow job runner, in a
+  process without secrets: 5 MB, 200 pages, 20 sources per workspace.
+- `knowledge.search` and `callback.request` on every call. Without an answer in the
+  documents the agent offers a call back, which becomes a task and
+  `callback.requested`. Hindi, Hinglish and English questions find either language.
+- The approved fact sheet is in the prompt of calls made from an agent, browser
+  calls and inbound calls (`plans.facts_for`). Drafts keep only lines whose numbers
+  are in the sources.
+- api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
+  `knowledge.failed`, `callback.requested`.
+- Optional `embedder` service (`COMPOSE_PROFILES=embedder`): search by meaning with
+  multilingual-e5-small. Everything works by words without it.
+- `python -m bench.knowledge_latency`. New packages: `pypdf`, `sentencepiece`.
+
 ### Added (C2 contracts for wave 2)
 - Migrations 0017–0019: leads with score history, follow-up runs and policies;
   knowledge sources, passages and fact sheets; quality-check runs. Contacts that
