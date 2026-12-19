@@ -19,6 +19,7 @@ import re
 import time
 import traceback
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Literal
 
 import httpx
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.connectors import accounts, audit, confirmations, policy
 from control_plane.connectors import http as provider_http
 from control_plane.connectors.base import (
+    CallFacts,
     ConnectorContext,
     ConnectorTool,
     ProviderUnauthorized,
@@ -41,6 +43,7 @@ from control_plane.security import ratelimit
 from control_plane.security.calltoken import call_token_matches
 from control_plane.tenancy import system_scope, with_scope
 from core.config.enums import CallStatus, Principal
+from core.config.settings import get_settings
 from core.nlp.affirm import Answer, classify
 from core.utils.clock import Clock, system_clock
 
@@ -250,6 +253,10 @@ async def _decide(
     if not bound.connector.configured(account):
         return deny("not_configured", f"{bound.connector.name} is not set up on this platform yet.", "failed")
 
+    facts = call_facts(call, now)
+    if confirmation_token is None and (unclear := tool.question(args, facts)):
+        return deny("unclear_arguments", unclear, "failed")
+
     limits = _limits(call, tool)
     action_id = None
     if decision.verdict is policy.Verdict.CONFIRM:
@@ -260,7 +267,7 @@ async def _decide(
                     session, limit.key, limit=limit.count, window_s=limit.window_s, now=now
                 ):
                     return deny(limit.reason, limit.text, "failed")
-            readback = tool.readback(args)
+            readback = tool.readback_at(args, facts)
             if not readback and not tool.tier.requires_readback:
                 # The user asked to confirm a tool that only looks something up.
                 readback = f"I would like to use {bound.connector.name}."
@@ -351,6 +358,12 @@ async def _has_external_content(
         .all()
     )
     return any(name not in tools or tools[name].tool.returns_content for name in names)
+
+
+def call_facts(call: Call, now: datetime) -> CallFacts:
+    plan = (call.call_metadata or {}).get("plan") or {}
+    language = (_agent_config(call).get("language") or {}).get("output_language") or "en"
+    return CallFacts(now, plan.get("timezone") or get_settings().default_timezone, str(language))
 
 
 def question(call: Call) -> str:

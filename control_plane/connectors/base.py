@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from core.config.enums import Principal, StrEnum
@@ -91,6 +92,17 @@ class ToolResult:
 
 
 @dataclass(frozen=True)
+class CallFacts:
+    """What a tool may know before it runs: enough to understand "tomorrow at seven"."""
+
+    now: datetime
+    #: IANA name.
+    timezone: str
+    #: What the agent speaks.
+    language: str
+
+
+@dataclass(frozen=True)
 class OAuthContext:
     """What a token exchange may use (§7.1). No account exists yet at exchange
     time, so this is deliberately narrower than :class:`ConnectorContext`."""
@@ -154,6 +166,19 @@ class ConnectorTool(ABC):
         """The sentence read to the caller before a ``write``+ tool runs.
 
         Required (non-None) for tiers where :attr:`RiskTier.requires_readback`.
+        """
+        return None
+
+    def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+        """:meth:`readback`, for a tool whose sentence depends on when it is said."""
+        return self.readback(args)
+
+    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+        """What to ask the caller, when valid arguments still cannot be carried out,
+        e.g. an unclear time. None to go on. Text for the model.
+
+        Asked after every check of who may do this, and before the read-back, which
+        it never replaces. Must not change anything.
         """
         return None
 
