@@ -11,9 +11,11 @@ import { api } from "@/lib/api";
 import { relativeTime, titleCase } from "@/lib/format";
 import { useAsync } from "@/lib/hooks";
 import { useSession } from "@/lib/session";
+import { warningTexts } from "@/lib/warnings";
 
 export default function AgentsPage() {
   const t = useTranslations("pages.agents");
+  const warn = useTranslations("warnings");
   const toast = useToast();
   const { isAdmin } = useSession();
   const { data, loading, error, reload } = useAsync(() => api.agents.list(), []);
@@ -127,6 +129,15 @@ export default function AgentsPage() {
                       : "This agent cannot talk yet: a voice service we run is not connected. You do not need to do anything."}
                   </p>
                 )}
+
+                {warningTexts(warn, agent.warnings).map((warning) => (
+                  <p
+                    key={warning}
+                    className="mt-3 rounded-md border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warn)]"
+                  >
+                    {warning}
+                  </p>
+                ))}
 
                 <dl className="mt-3 space-y-1 border-t pt-3 text-xs">
                   {(["stt", "tts", "llm"] as const).map((modality) => (

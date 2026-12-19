@@ -162,6 +162,11 @@ class ConnectorTool(ABC):
     #: ``(key, limit, what to tell the caller once it is reached)``.
     shared_limit: tuple[str, int, str] | None = None
 
+    def problem(self, args: dict[str, Any], now: datetime) -> str | None:
+        """What is wrong with arguments that fit the schema, e.g. an end before
+        the start. For the model, so that it can correct them."""
+        return None
+
     def readback(self, args: dict[str, Any]) -> str | None:
         """The sentence read to the caller before a ``write``+ tool runs.
 
@@ -206,6 +211,9 @@ class Connector(ABC):
     max_accounts: ClassVar[int] = 1
     #: False while only its tools are agreed. It then exists for nobody.
     built: ClassVar[bool] = True
+    #: Connectors with the same group can be connected together, in one sign-in
+    #: (``registry.connectable``).
+    group: ClassVar[str | None] = None
     #: One of ours, with nothing to connect: every workspace has it and the
     #: catalogue does not show it (``accounts.ensure_internal``).
     internal: ClassVar[bool] = False

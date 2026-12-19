@@ -9,14 +9,17 @@ import { PageHeader } from "@/components/layout/Shell";
 import { Badge, ButtonLink, Card, CardHeader, Dot, ErrorState, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { warningTexts } from "@/lib/warnings";
 
 export default function SettingsPage() {
   const t = useTranslations("pages.settings");
+  const warn = useTranslations("warnings");
   const health = useAsync(() => api.meta.health(), [], { pollMs: 30_000 });
   const languages = useAsync(() => api.meta.languages(), []);
   const credentials = useAsync(() => api.credentials.list(), []);
 
   const data = health.data;
+  const warnings = warningTexts(warn, data?.warnings);
   const configured = (credentials.data ?? []).filter((c) => c.configured);
   const verified = configured.filter((c) => c.verified === true);
 
@@ -127,6 +130,22 @@ export default function SettingsPage() {
               <ul className="space-y-1 text-xs text-[var(--warn)] leading-relaxed">
                 {data.problems.map((problem) => (
                   <li key={problem}>· {problem}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div
+              role="status"
+              className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3"
+            >
+              <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
+                {warn("title")}
+              </p>
+              <ul className="space-y-1 text-xs text-[var(--warn)] leading-relaxed">
+                {warnings.map((warning) => (
+                  <li key={warning}>· {warning}</li>
                 ))}
               </ul>
             </div>

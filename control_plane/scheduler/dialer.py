@@ -79,6 +79,9 @@ GRACE_PERSONAL_S = settle.PERSONAL_GRACE_S
 GRACE_S = 6 * 3600.0
 #: Nobody expects a call they asked for an hour ago.
 GRACE_LAUNCHED_S = 3600.0
+#: How long limits may put off a call that has no end date. The longest of them, calls
+#: to one person in 7 days, has passed by then; a budget of 0 never does.
+DEFER_MAX_S = 8 * 24 * 3600.0
 #: When the gate defers without saying until when.
 DEFER_S = 30.0
 #: A wake-up waits for a free line in short steps.
@@ -277,6 +280,8 @@ async def _claim(
     if purpose == "personal_self":  # the tools on offer depend on who is called
         call.principal_user_id = brief.user_id
     plan = await plan_for(session, call, attempt, brief, contact, caller_id, purpose=purpose)
+    _apply(decision, plan)
+    call.call_metadata = {**call.call_metadata, "plan": plan.model_dump(mode="json")}
     token, call.call_token_hash = mint_call_token()
     plan.call_token = token
     call.status = CallStatus.DIALING
@@ -287,11 +292,23 @@ async def _claim(
     attempt.effective_purpose = purpose
     brief.status = next_brief_status(brief.status, BriefEvent.CLAIM_ALLOW)
     brief.attempts_made += 1
-    brief.next_attempt_at = brief.deferred_since = brief.failing_since = None
+    # Should this try not reach the phone, the next one is for the same moment.
+    due_since = (_due_since(brief) if due_only else now) if brief.kind in PERSONAL_KINDS else None
+    brief.next_attempt_at, brief.deferred_since, brief.failing_since = None, due_since, None
     await settle.announce(
         session, EventType.BRIEF_DIALING, brief, now=now, call_id=call.id, attempt=attempt.attempt_no
     )
     return Claim("dialing", brief.id, call.id, permit=decision.permit, plan=plan)
+
+
+def _apply(decision: Decision, plan: CallPlan) -> None:
+    """The call runs as it was allowed: for how long, and from which number."""
+    plan.purpose = decision.effective_purpose or plan.purpose
+    plan.max_duration_s = min(plan.max_duration_s, decision.max_duration_s or 0)
+    plan.agent_config = {**plan.agent_config, "max_call_duration_s": plan.max_duration_s}
+    plan.caller_id_number_id = decision.caller_id_number_id
+    plan.caller_id_e164 = decision.caller_id_e164
+    plan.outbound_trunk_id = decision.outbound_trunk_id
 
 
 async def _being_dialled(session: AsyncSession, brief: CallBrief) -> bool:
@@ -436,6 +453,8 @@ async def _defer(
         )
     if settle.has_lapsed(brief, until):
         return await _fail(session, brief, call, "EXPIRED", "not dialled: it expired", now=now)
+    if reasons and now - max(since, brief.run_at or since) > timedelta(seconds=DEFER_MAX_S):
+        return await _fail(session, brief, call, reasons[0], f"not dialled: {', '.join(reasons)}", now=now)
     brief.status = next_brief_status(brief.status, BriefEvent.DEFER)
     brief.next_attempt_at, brief.deferred_since, brief.failing_since = until, since, None
     logger.info("brief %s deferred to %s: %s", brief.id, until.isoformat(), ", ".join(reasons))

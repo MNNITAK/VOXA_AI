@@ -36,6 +36,7 @@ from control_plane.api import (
     builder,
     calls,
     campaigns,
+    compliance,
     connector_tools,
     connectors,
     contacts,
@@ -102,6 +103,9 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "admin_credentials": Mounted(credentials.router, auth="A", prefix=ADMIN_PREFIX),
     "admin_providers": Mounted(providers.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "admin_numbers": Mounted(numbers.admin_router, auth="A", prefix=ADMIN_PREFIX),
+    "compliance": Mounted(compliance.router),
+    "admin_compliance": Mounted(compliance.admin_router, auth="A", prefix=ADMIN_PREFIX),
+    "internal_compliance": Mounted(compliance.internal_router, auth="S", prefix=INTERNAL_PREFIX),
     "admin_events": Mounted(webhooks.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "briefs": Mounted(briefs.router),
     "webhooks": Mounted(webhooks.router),
@@ -136,7 +140,6 @@ class Planned:
 PLANNED_ROUTERS: dict[str, Planned] = {
     # GET /me exists; approval requests, export and deletion do not yet.
     "account": Planned(("/me", "/account"), owner="unassigned"),
-    "compliance": Planned(("/compliance", "/usage"), owner="F3"),
     "admin": Planned(("/admin",), owner="F1", auth="A"),
     # The rest of /internal/v1; what exists is mounted first and wins.
     "internal_rest": Planned(

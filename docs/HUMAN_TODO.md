@@ -52,8 +52,8 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
          It shows whose account that is. If it is yours, type `yes`.
       4. Reload the dashboard: your agents, calls and numbers are there, and so is the
          Admin menu. If the command says "refused", nothing was changed; it says why.
-      The number in `SHARED_DID` will refuse incoming calls after this deploy, until
-      caller-ID routing (F8) is built: it belongs to the platform, not to one agent.
+      The number in `SHARED_DID` belongs to the platform after this deploy, not to one agent.
+      "Set up the shared number" below says how to reach your assistant through it.
       To make someone else an admin: `python -m scripts.make_admin user_...` (same way;
       `--revoke` undoes it).
 - [ ] **Access settings on the server** (`~/voxa_ai/.env`), before that deploy:
@@ -73,10 +73,18 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       that would show up as being signed out, or errors, after the reload.
 - [ ] **Shared "try my agent" links** (`/try/<agent>`) now ask the visitor to sign in.
       Tell anyone you sent one to.
-- [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
-      of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
-      code), or open a Vobiz support ticket quoting our
-      origination URI (shown in the Vobiz trunk settings).
+- [x] **Vobiz inbound.** Calls have reached LiveKit and been answered since 19 December 2026.
+      If it ever stops: `scripts/diagnose_inbound.md`.
+- [ ] **Set up the shared number, after deploying F8.** It then brings each user to their own
+      assistant, so your own calls to it are refused until you have done this:
+      1. Your phone must be a verified phone of your account, and you need a PIN. The pages for
+         both come with P1; until then use call-me or a browser call.
+      2. Decide who answers strangers. They are refused unless you let the Voxa info agent do it.
+         On the server, in `~/voxa_ai`:
+         `docker compose exec control-plane python -m scripts.inbound_number strangers +918071582859 info_agent`
+      3. `docker compose exec control-plane python -m scripts.inbound_number test +918071582859`:
+         no line may say FAILED. Then call, type your PIN and `#`, and test again: `keypad` must
+         say OK.
 - [ ] **How many calls at once does Vobiz allow?** Ask Vobiz support: "How many concurrent
       channels does our account have, in and out together, how many new calls per second, and
       which SIP code do you send when they are used up?" Every wake-up that rings at the same
@@ -84,11 +92,12 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
 - [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
       English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
-- [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** After inbound works:
+- [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** Inbound works, so do it now:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
          ranges, and to tell you before it changes.
       2. LiveKit Cloud → Telephony → SIP trunks → the inbound trunk → edit → *Allowed
-         addresses*: enter them all. Do not recreate the trunk.
+         addresses*: enter them all. Do not recreate the trunk. Or with a command:
+         docs/TELEPHONY.md, "Who may send us calls".
       3. Call the number from a normal phone: it must still connect. If it does not, undo
          the change and ask Vobiz which address they sent from.
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
@@ -105,6 +114,42 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 - [ ] **One real busy, declined and no-answer call** through Vobiz after the next deploy,
       to check which SIP codes it sends. The call page shows the result.
 
+- [ ] **Before the compliance gate is deployed** (until then every call is refused):
+      - Set `SHARED_DID` in `~/voxa_ai/.env` to the Vobiz number, e.g. `+9180...`. Calls to
+        your own verified phone come from it.
+      - **To call anybody else**, a number must belong to the workspace, be registered and have
+        an outbound trunk, and it must not be the `SHARED_DID` one. As admin:
+        `PATCH /api/v1/admin/numbers/<id>` with
+        `{"registered": true, "registration_ref": "<operator or DLT reference>", "outbound_trunk_id": "ST_..."}`,
+        then `PATCH /api/v1/admin/workspaces/<id>` with `{"trust_level": "approved"}`.
+        Only mark a number as registered when the operator has confirmed it.
+- [ ] **Budgets.** The defaults fit Rs 475: $1.10 a day and $4.50 ever, then everything stops.
+      - If `~/voxa_ai/.env` was copied from an older `.env.example`, delete these lines there,
+        or the old, larger limits stay: `POOL_*_USD`, `GLOBAL_DAILY_CALLS`,
+        `GLOBAL_HOURLY_SPIKE_USD`, `SELF_DAILY_USD`, `MAX_CALL_SECONDS`, `MAX_CONCURRENT_CALLS`.
+      - **After every top-up**, raise the lifetime cap by at most what you added:
+        `PUT /api/v1/admin/pools` with `{"lifetime": 9}`. You are warned at 50 % and 80 %.
+      - The budget for calls to other people is 0. Open it with `{"approved": 0.5}` there.
+        Calls *to* an approved workspace's number draw from it too.
+      - Check `CALL_COST_PER_MINUTE_USD` (0.03) against a Vobiz bill: if a minute costs more,
+        the real spend is higher than what is counted.
+- [ ] **Know this before you share the link: a few accounts can stop calls for everybody.**
+      More than $0.75 in an hour pauses all calls, and three or four sandbox accounts can
+      spend that. It protects the balance, so it stays for the beta.
+      - You get an admin alert, and `GET /api/v1/admin/pools` shows the state.
+      - To go on: suspend the accounts if it was abuse (`PATCH /api/v1/admin/workspaces/<id>`
+        with `{"trust_level": "suspended"}`), then `POST /api/v1/admin/dialing/resume`. Calls stay
+        paused until you do.
+- [ ] **Leave `TRANSFERS_ENABLED` off.** After a transfer nothing of ours can end the call, so
+      one could drain the balance. It also covers the helpline (14416); the agent can only say
+      that number.
+- [ ] **Opt-out phrases and questions** (`core/nlp/optout.py`) in Tamil, Telugu, Bengali, Marathi,
+      Gujarati, Kannada, Malayalam, Punjabi and Odia: have a native speaker of each read them.
+- [ ] **Campaigns, recalls and surveys stay off** until all of this is done: DLT registration;
+      the DND register from TRAI (NCPR) as a CSV, imported with
+      `curl -X POST ".../api/v1/admin/dnd/import?file_date=YYYY-MM-DD" --data-binary @ncpr.csv`
+      and again for every new file; then `COMPLIANCE_ALLOW_PROMOTIONAL=true`.
+
 ## Needed for connectors (later waves)
 
 Replace `<domain>` with the dashboard's domain and `<api>` with the API's public
@@ -114,21 +159,42 @@ connector shows as "not set up" and nothing else is affected.
 - [ ] **Public address.** Set `PUBLIC_BASE_URL=https://<domain>`. Google and Spotify
       send people back to `https://<domain>/connectors/callback`, so this must be the
       dashboard's address.
-- [ ] **Google (Sheets now; Calendar, Gmail, Contacts, Tasks later).**
-      1. console.cloud.google.com → new project → enable **Google Sheets API**.
-      2. Google Auth Platform → Branding: app name, support email, privacy policy link.
-         Audience: **External**. Data access: add only
-         `https://www.googleapis.com/auth/drive.file`.
-      3. Clients → Create → **Web application**. Authorised redirect URI, exactly:
-         `https://<domain>/connectors/callback`
-         (for local work also `http://127.0.0.1:3000/connectors/callback`).
-      4. Audience → **Publish app** ("In production"). In "Testing", connections stop
-         working after 7 days.
-      5. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
-      6. When Calendar, Contacts and Gmail are built: enable **Google Calendar API**,
-         **People API** and **Gmail API**, and add the scopes `calendar.events`,
-         `contacts.readonly` and `gmail.send` under Data access. Leave out
-         `gmail.compose` and `gmail.readonly`: they need a security assessment.
+- [ ] **Google: Calendar, Contacts, Gmail sending and Sheets.** About 15 minutes, in the
+      project **VOXA AI** that already serves Clerk sign-in. Add a **second** client for
+      this; do not touch or reuse the one Clerk uses.
+      1. console.cloud.google.com → choose **VOXA AI** at the top → APIs & Services →
+         Library. Enable these four: **Google Calendar API**, **People API**,
+         **Gmail API**, **Google Sheets API**.
+      2. Google Auth Platform → **Branding**: home page `https://voxa.voidcraft.work`, a
+         link to your privacy policy, authorised domain `voidcraft.work`.
+      3. Google Auth Platform → **Data access** → Add or remove scopes → paste these under
+         "Manually add scopes", then Add to table, Update and **Save**:
+         `https://www.googleapis.com/auth/calendar.events`
+         `https://www.googleapis.com/auth/contacts.readonly`
+         `https://www.googleapis.com/auth/gmail.send`
+         `https://www.googleapis.com/auth/drive.file`
+         Add no other Gmail scope: reading and drafts need a yearly security assessment.
+      4. Google Auth Platform → **Clients** → Create client → **Web application**, name
+         `Voxa connectors`. Leave "Authorised JavaScript origins" empty. Under
+         "Authorised redirect URIs" add exactly
+         `https://voxa.voidcraft.work/connectors/callback`
+         and for local work also `http://127.0.0.1:3000/connectors/callback`.
+         Create, then copy the client ID and the secret: the secret is shown only now.
+      5. Google Auth Platform → **Audience**: user type External, status **In
+         production** (Publish app if it says Testing). In Testing, every connection
+         stops after 7 days.
+      6. On the server set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in
+         `.env` and deploy. `DOMAIN` must be `voxa.voidcraft.work`. Leave `GMAIL_READ=false`.
+      7. Try it. There is no Connectors page yet, so while signed in to the dashboard open
+         `https://voxa.voidcraft.work/api/proxy/connectors/google/oauth/start?service=gcal&service=gcontacts&service=gmail`
+         and then, in the same browser within 10 minutes, the `authorization_url` it
+         shows. Google warns that the app is not verified: Advanced → Go to VOXA AI. Tick
+         **every** box. The page you return to lists what is connected.
+      8. **Before about 80 people have connected Google**, press Submit for verification
+         in the Verification Center. Until Google approves the scopes, at most 100 people
+         can ever accept them in this project. That number never resets, and reaching it
+         could also disturb sign-in, as it is the same project. Google will ask for a
+         short video of the consent screen and of each permission in use.
 - [ ] **Telegram bot.**
       1. In Telegram, message @BotFather: `/newbot`. Set `TELEGRAM_BOT_TOKEN` and
          `TELEGRAM_BOT_USERNAME` (without `@`).

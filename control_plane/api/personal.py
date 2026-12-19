@@ -6,13 +6,17 @@ import asyncio
 from typing import Annotated, Any
 
 import jwt
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import status as http
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.briefs import BriefDetail
 from control_plane.api.deps import Scope
 from control_plane.api.unbuilt import todo, unbuilt
-from control_plane.db.models import UserPhone, UserProfile, Workspace
+from control_plane.briefs import service
+from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
 from control_plane.db.session import get_session
 from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import (
@@ -35,6 +39,7 @@ from control_plane.personal.schemas import (
     TelegramLinkOut,
     VerifyOut,
 )
+from control_plane.scheduler.dialer import fire_now
 from control_plane.security import pin
 from control_plane.services.bootstrap import valid_timezone
 from control_plane.services.telephony import TelephonyError, normalise_number
@@ -138,10 +143,8 @@ async def list_phones(user_id: UserId, session: Db) -> Any:
 @router.post("/phones", response_model=PhoneOut, status_code=201)
 async def add_phone(payload: PhoneCreate, user_id: UserId, session: Db) -> Any:
     """Add a number. It is not verified until its code is confirmed."""
-    raw = payload.phone
     try:
-        # Ten digits are how people write an Indian number.
-        e164 = normalise_number(f"+91{raw}" if len(raw) == 10 and raw.isascii() and raw.isdigit() else raw)
+        e164 = normalise_number(payload.phone)
     except TelephonyError as exc:
         raise HTTPException(400, str(exc)) from exc
     indian = e164.startswith("+91")
@@ -388,3 +391,38 @@ async def update_task(task_id: str, payload: TaskUpdate, user_id: UserId, sessio
 @router.delete("/tasks/{task_id}", response_model=None, status_code=204)
 async def delete_task(task_id: str, user_id: UserId, session: Db) -> None:
     await session.delete(await tasks.get(session, task_id, user_id=user_id))
+
+
+# -- calls --------------------------------------------------------------------
+
+
+class CallMeIn(BaseModel):
+    """No number: the assistant only rings a phone that the user has verified."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One of the user's verified phones. Their primary one unless given.
+    phone_id: str | None = Field(default=None, max_length=36)
+
+
+@router.post("/call-me", response_model=BriefDetail, status_code=http.HTTP_201_CREATED)
+async def call_me(
+    scope: Scope, response: Response, payload: CallMeIn | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> CallBrief:
+    """The user's assistant calls them now. 200 with the same brief while such a call is
+    under way. The compliance gate decides, like for any call; the brief says how it went."""
+    try:
+        brief, created = await service.call_me(
+            session, user_id=scope.user_id, phone_id=payload.phone_id if payload else None
+        )
+    except service.NotFound as exc:
+        raise HTTPException(http.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (service.Conflict, service.Invalid) as exc:
+        raise HTTPException(http.HTTP_409_CONFLICT, str(exc)) from exc
+    if not created:
+        response.status_code = http.HTTP_200_OK
+    await session.commit()
+    await fire_now(brief.id)
+    await session.refresh(brief)
+    return brief

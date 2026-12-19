@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
+from control_plane.compliance import costguard
 from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
-from control_plane.metering.lines import free_lines, take_line
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan, without_plan
@@ -239,7 +239,7 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
 # reason - see `telephony.dispatch_agent`.
 
 
-ALL_BUSY = "every line is busy right now; try again in a few minutes"
+ALL_BUSY = "every line is busy, or calls are paused; try again in a few minutes"
 
 
 async def start_web_call(
@@ -261,15 +261,23 @@ async def start_web_call(
         raise ValueError(f"agent '{agent.name}' is disabled")
 
     await _require_ready(session, agent)
-    if not (await free_lines(session)).free(personal=False):
-        raise ValueError(ALL_BUSY)  # connect_web_call() decides; this spares a room
 
     call_id = new_call_id()
+    room_name = build_room_name(call_id)
     config = AgentConfig.model_validate(agent.config)
     merged_variables = merge_variables(config.variables, variables)
 
-    result = await telephony.create_web_room(call_id)
-    token = await telephony.access_token(result.room_name, f"web-{call_id[:8]}")
+    admission = await costguard.admit(
+        session,
+        call_id=call_id,
+        direction=CallDirection.WEB,
+        seconds=min(config.max_call_duration_s, get_settings().max_call_seconds),
+        now=datetime.now(timezone.utc),
+    )
+    if not admission:
+        await session.commit()  # the refusal is on record
+        busy = admission.reason == "CONCURRENCY"
+        raise ValueError(ALL_BUSY if busy else f"No browser call right now ({admission.reason}).")
 
     call = Call(
         id=call_id,
@@ -279,7 +287,7 @@ async def start_web_call(
         # No phone number and no contact: nobody was dialled, and inventing a
         # contact for an anonymous browser visitor would pollute the CRM.
         phone_number=None,
-        room_name=result.room_name,
+        room_name=room_name,
         variables=merged_variables,
         call_metadata={
             **await contact_service.call_timezone(session, agent.workspace_id),
@@ -291,12 +299,24 @@ async def start_web_call(
     if signed_in_user_id and await _is_own_assistant(session, agent, signed_in_user_id):
         call.principal, call.principal_user_id = Principal.USER, signed_in_user_id
     session.add(call)
-    await session.flush()
+    # Before LiveKit is asked: admission holds the lock every other call waits for.
+    await session.commit()
 
-    logger.info("web call %s: room %s ready, awaiting browser", call_id, result.room_name)
+    try:
+        await telephony.create_web_room(call_id)
+        token = await telephony.access_token(room_name, f"web-{call_id[:8]}")
+    except Exception as exc:
+        await finalise(
+            session, call_id, source=FinalSource.RECONCILED, status=CallStatus.FAILED,
+            ended_reason="room_failed", error=str(exc),
+        )
+        await session.commit()
+        raise
+
+    logger.info("web call %s: room %s ready, awaiting browser", call_id, room_name)
     return {
         "call_id": call_id,
-        "room_name": result.room_name,
+        "room_name": room_name,
         "token": token,
         "livekit_url": get_settings().livekit_url,
     }
@@ -315,7 +335,7 @@ async def _is_own_assistant(session: AsyncSession, agent: Agent, user_id: str) -
 
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
-    line = await take_line(session)  # before the row, like every dial lock
+    may_connect = await costguard.may_connect(session)  # before the row, like every dial lock
     # Locked so that two clicks cannot both see a queued call.
     call = await require_scoped(session, Call, call_id, for_update=True)
     if call.direction != CallDirection.WEB:
@@ -324,7 +344,8 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         # Guards a double-click on "Talk", which would otherwise put two agents
         # in the room talking over each other.
         raise ValueError("this call has already started")
-    if not line:
+
+    if not may_connect:
         raise ValueError(ALL_BUSY)
 
     agent = await get_scoped(session, Agent, call.agent_id) if call.agent_id else None
@@ -333,6 +354,11 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
 
     config = AgentConfig.model_validate(agent.config)
     config.variables = merge_variables(config.variables, call.variables)
+
+    granted = await costguard.granted_seconds(session, call.id)
+    if granted < 30:
+        raise ValueError("this call was never admitted; start a new one")
+    config.max_call_duration_s = min(config.max_call_duration_s, granted)
 
     token = await attach_plan(session, call, config)
     call.status = CallStatus.IN_PROGRESS
