@@ -194,6 +194,11 @@ async def create_bulk(
     payload: BulkCreate, scope: Scope, session: AsyncSession = Depends(get_session)
 ) -> BulkResult:
     """Up to 500 briefs. Each row is created or rejected by itself."""
+    if sum(service.count_actions(row.get("on_complete")) for row in payload.briefs) > service.MAX_BULK_ACTIONS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"A request may have at most {service.MAX_BULK_ACTIONS} on_complete actions. Please split it.",
+        )
     items: list[BulkItem] = []
     await service.lock_keys(session, (row.get("idempotency_key") for row in payload.briefs))
     for index, row in enumerate(payload.briefs):

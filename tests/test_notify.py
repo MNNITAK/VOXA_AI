@@ -13,13 +13,16 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
+from sqlalchemy import delete, update  # noqa: E402
 
-from control_plane.db.models import Event, Job  # noqa: E402
+from control_plane.db.models import Event, Job, RateLimit  # noqa: E402
 from control_plane.db.session import session_scope  # noqa: E402
 from control_plane.events.dispatcher import dispatch_once  # noqa: E402
 from control_plane.events.outbox import emit  # noqa: E402
 from control_plane.events.types import EventType  # noqa: E402
+from control_plane.jobs import queue  # noqa: E402
 from control_plane.notify import channels, jobs_for  # noqa: E402
+from control_plane.notify import jobs as jobs_module  # noqa: E402
 from control_plane.scheduler.loop import notify_runner  # noqa: E402
 from control_plane.security import pin as pin_module  # noqa: E402
 from control_plane.security.pin import check_pin  # noqa: E402
@@ -205,9 +208,9 @@ async def test_an_event_appears_only_on_its_own_workspaces_dashboards():
     a, b = await make_tenant(), await make_tenant()
     hub, stop = MonitorHub(), asyncio.Event()
     queues = {t.workspace_id: await hub.subscribe(t.workspace_id) for t in (a, b)}
-    for queue in queues.values():
-        while not queue.empty():
-            queue.get_nowait()
+    for seen in queues.values():
+        while not seen.empty():
+            seen.get_nowait()
     listener = asyncio.create_task(live_events.listen(stop, to=hub))
     try:
         for _ in range(50):  # until it listens
@@ -261,3 +264,73 @@ async def test_a_platform_event_is_on_nobodys_dashboard():
 )
 def test_no_payload_breaks_a_notice(type, payload):
     list(jobs_for(Event(workspace_id="w", type=type.value, payload=payload)))
+
+
+# -- floods -------------------------------------------------------------------------
+
+
+async def test_a_pin_lock_passes_another_workspaces_flood(outside):
+    mallory, victim = await make_tenant(telegram_chat_id="1"), await make_tenant(telegram_chat_id="2")
+    for _ in range(20):
+        await mallory.emit(EventType.PAYMENT_RECEIVED, payload={"amount_paise": 100})
+    while await dispatch_once([jobs_for]):
+        pass
+    await victim.emit(EventType.PIN_LOCKED, payload=LOCK)
+    await dispatch_once([jobs_for])
+    first = await queue.claim("x", kinds=["notify.send"], limit=2, now=datetime.now(timezone.utc))
+    assert [j.workspace_id for j in first] == [victim.workspace_id] * 2
+
+
+async def test_a_flood_becomes_one_message_that_says_so(outside, monkeypatch):
+    monkeypatch.setattr(jobs_module, "PER_HOUR", 3)
+    a = await make_tenant(telegram_chat_id="1")
+    other = await make_tenant(telegram_chat_id="2")
+    for _ in range(8):
+        await a.emit(EventType.PAYMENT_RECEIVED, payload={"amount_paise": 100})
+    await other.emit(EventType.PAYMENT_RECEIVED, payload={"amount_paise": 100})
+    await tell()
+    mine = [m["text"] for m in outside.telegram if m["chat_id"] == "1"]
+    assert len(mine) == 4 and sum("held back" in text for text in mine) == 1
+    assert len([m for m in outside.mails if m["To"] == a.email]) == 4
+    assert len([m for m in outside.telegram if m["chat_id"] == "2"]) == 1
+
+    await a.emit(EventType.PIN_LOCKED, payload=LOCK)  # never held back
+    await tell()
+    assert "PIN is locked" in outside.telegram[-1]["text"]
+
+
+async def test_failed_tries_do_not_use_up_the_hour(outside, monkeypatch):
+    monkeypatch.setattr(jobs_module, "PER_HOUR", 1)
+    a = await make_tenant(telegram_chat_id="1", notify_prefs={"email": False})
+
+    async def again():
+        async with system_session() as session:
+            await session.execute(
+                update(Job).where(Job.workspace_id == a.workspace_id).values(run_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+            )
+        await tell()
+
+    outside.status = 502
+    await a.emit(EventType.PAYMENT_RECEIVED, payload={"amount_paise": 100})
+    await tell()
+    await again()
+    outside.status = 200
+    await again()
+    assert "Payment received" in outside.telegram[-1]["text"]
+
+    outside.status = 502  # and neither does the message about the rest
+    await a.emit(EventType.PAYMENT_RECEIVED, payload={"amount_paise": 100})
+    await tell()
+    outside.status = 200
+    await again()
+    assert "held back" in outside.telegram[-1]["text"]
+
+
+async def test_a_flood_of_alarms_does_not_bury_the_operators(outside, monkeypatch):
+    monkeypatch.setattr(jobs_module, "ADMIN_PER_HOUR", 2)
+    async with system_session() as session:
+        await session.execute(delete(RateLimit).where(RateLimit.key.like("notify%")))
+        for n in range(6):
+            await emit(session, EventType.SYSTEM_JOB_DEAD, payload={"kind": "call.analyze", "job_id": n})
+    await tell()
+    assert len(outside.telegram) == 3 and "held back" in outside.telegram[-1]["text"]

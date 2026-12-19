@@ -323,7 +323,7 @@ async def test_a_large_backlog_takes_turns_with_other_workspaces():
     "text",
     [
         "mera पिन 482913 hai", "ओटीपी है 4821", "पिन नंबर 4 8 2 9 1 3", "पासवर्ड 482913", "PIN is 4-8-2-9-1-3",
-        "pin 4829 13", "pin: 4.8.2.9", "verification code 4821", "पिन ४८२९१३",
+        "pin 4829 13", "PIN is 123456789", "pin: 4.8.2.9", "verification code 4821", "पिन ४८२९१३",
     ],
 )
 def test_spoken_codes_are_taken_out(text):
@@ -334,7 +334,8 @@ def test_spoken_codes_are_taken_out(text):
 @pytest.mark.parametrize(
     "payload",
     [
-        {"token_amount": 50000}, {"token_number": "12"}, {"captured": {"pin": "560001", "token_amount": 5}},
+        {"token_amount": 50000}, {"booking_token": 5000}, {"token_money": "5,000"}, {"queueToken": 12},
+        {"token_number": "12"}, {"captured": {"pin": "560001", "token_amount": 5}},
         {"address": "MG Road", "pin": 560001}, {"city": "Pune", "pin": "411 001"},
         {"s": "The otp token amount is 50000"}, {"s": "पिन कोड 560001"}, {"s": "PIN code: 560001"},
     ],
@@ -344,7 +345,8 @@ def test_money_and_postal_codes_are_kept(payload):
 
 
 @pytest.mark.parametrize(
-    "payload", [{"pin": "560001"}, {"captured": {"pin": "4821"}}, {"city": "Pune", "pin": "48291375"}, {"token": "5"}]
+    "payload", [{"pin": "560001"}, {"captured": {"pin": "4821"}}, {"city": "Pune", "pin": "48291375"}, {"token": "5"}, {"state": "locked", "pin": "482913"},
+                {"reset_token": "482913"}, {"booking_token": "tok-a8f3k2"}]
 )
 def test_in_doubt_a_code_is_taken_out(payload):
     assert REDACTED in str(scrub(payload))
@@ -394,3 +396,81 @@ async def test_old_events_deliveries_and_receipts_are_deleted(monkeypatch):
     await retention.purge_once(clock=FakeClock(now))
     assert {e.payload["n"] for e in await a.rows(Event)} == {"old pending", "old waiting", "fresh"}
     assert len(await a.rows(WebhookDelivery)) == 2 and await receipts() == {ids[1]}
+
+
+async def test_finished_jobs_are_deleted(monkeypatch):
+    from control_plane.events import retention
+    from core.config.settings import Settings
+
+    a, now = await make_tenant(), datetime.now(timezone.utc)
+    for name, status, age in (
+        ("old", "done", 31), ("old dead", "dead", 31), ("fresh", "done", 29), ("waiting", "queued", None),
+        ("running", "running", None),
+    ):
+        finished = now - timedelta(days=age) if age else None
+        await a.add(Job(kind=name, status=status, finished_at=finished, created_at=now - timedelta(days=99)))
+    settings = Settings(job_retention_days=0)
+    monkeypatch.setattr(retention, "get_settings", lambda: settings)
+    await retention.purge_once(clock=FakeClock(now))
+    assert len(await a.rows(Job)) == 5
+    settings.job_retention_days = 30
+    await retention.purge_once(clock=FakeClock(now))
+    assert [j.kind for j in await a.rows(Job)] == ["fresh", "waiting", "running"]
+
+
+# -- replaying what was given up ----------------------------------------------------
+
+
+async def _dead_event(tenant) -> int:
+    event = await tenant.emit(EventType.CALL_ENDED, payload={"phone_number": "+919800000001"})
+    async with system_session() as session:
+        row = await session.get(Event, event.id)
+        row.dead_at, row.dispatch_attempts, row.dispatch_error = datetime.now(timezone.utc), 6, "RuntimeError"
+    return event.id
+
+
+async def test_a_dead_event_can_be_replayed_twice_and_arrives_once():
+    a = await make_tenant()
+    await a.webhook("*")
+    event_id = await _dead_event(a)
+    assert await dispatch_once([consumer]) == 0
+    assert await asyncio.gather(*(dispatcher.replay([event_id]) for _ in range(3))) in (
+        [1, 0, 0], [0, 1, 0], [0, 0, 1],
+    )
+    (row,) = await a.rows(Event)
+    assert (row.dead_at, row.dispatch_attempts, row.dispatch_error) == (None, 0, None)
+    assert await dispatch_once([consumer]) == 1
+    assert await dispatcher.replay([event_id]) == 0  # it went out
+    assert await dispatch_once([consumer]) == 0
+    assert len(await a.rows(WebhookDelivery)) == len(await jobs_of(a)) == 1
+
+
+async def test_admins_list_and_replay_dead_events_without_seeing_their_content():
+    from httpx import ASGITransport, AsyncClient
+
+    from control_plane.main import app
+
+    a = await make_tenant()
+    event_id = await _dead_event(a)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listed = await client.get("/api/v1/admin/events/dead")
+        (mine,) = [e for e in listed.json() if e["id"] == event_id]
+        assert mine["type"] == "call.ended" and mine["workspace_id"] == a.workspace_id
+        assert mine["dispatch_error"] == "RuntimeError" and "9800000001" not in listed.text
+        path = f"/api/v1/admin/events/{event_id}/replay"
+        assert [(await client.post(path)).json() for _ in range(2)] == [{"replayed": True}, {"replayed": False}]
+        assert (await client.post(f"/api/v1/admin/events/{2**62}/replay")).status_code == 404
+        assert (await client.post(f"/api/v1/admin/events/{2**70}/replay")).status_code == 422
+
+
+async def test_the_replay_command(capsys):
+    from scripts import replay_events
+
+    a = await make_tenant()
+    ids = [await _dead_event(a) for _ in range(3)]
+    await replay_events.run([], every=False)
+    shown = capsys.readouterr().out
+    assert all(str(i) in shown for i in ids) and "9800000001" not in shown
+    assert await replay_events.run(ids[:1], every=False) == 1
+    assert await replay_events.run([], every=True) >= 2
+    assert await replay_events.run(ids, every=False) == 0

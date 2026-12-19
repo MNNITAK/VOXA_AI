@@ -240,6 +240,34 @@ async def test_follow_ups_may_not_be_nested_without_end(client, body):
     ).status_code == 201
 
 
+def _wide(count: int) -> dict:
+    """A brief whose ``count`` actions are spread over two levels."""
+    tasks = [{"type": "create_task", "title": "x"}]
+    nested = {"type": "schedule_brief", "template": {"on_complete": tasks * 9}}
+    return {"on_complete": [nested] * (count // 10) + tasks * (count % 10)}
+
+
+async def test_nested_actions_count_towards_the_limit(client, body):
+    assert (await client.post(API, json=body(**_wide(service.MAX_TOTAL_ACTIONS)))).status_code == 201
+    refused = await client.post(API, json=body(**_wide(service.MAX_TOTAL_ACTIONS + 1)))
+    assert refused.status_code == 400 and "actions" in refused.json()["detail"]
+
+
+async def test_a_bulk_request_is_refused_before_any_work_if_it_asks_for_too_many_actions(client, me, body, monkeypatch):
+    each = service.MAX_TOTAL_ACTIONS
+    rows = [body(**_wide(each))] * (service.MAX_BULK_ACTIONS // each + 1)
+    refused = await client.post(f"{API}/bulk", json={"briefs": rows})
+    assert refused.status_code == 400 and "split" in refused.json()["detail"]
+    assert await me.rows(CallBrief) == []
+    # Whatever the shape of a row, counting it is safe.
+    deep: dict = {}
+    for _ in range(300):
+        deep = {"on_complete": [{"type": "schedule_brief", "template": deep}]}
+    odd = [deep, {"on_complete": 5}, {"on_complete": [5, {"template": 5}, {"template": {"on_complete": None}}]}]
+    answer = (await client.post(f"{API}/bulk", json={"briefs": odd})).json()
+    assert answer["rejected"] == 3
+
+
 async def test_presets_make_valid_briefs(client, body):
     listed = (await client.get(f"{API}/presets")).json()
     assert [p["id"] for p in listed] == [p.id for p in PRESETS]
