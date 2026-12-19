@@ -295,7 +295,7 @@ async def test_connection(connector_id: str, scope: Scope, payload: TestIn | Non
         raise HTTPException(404, f"{connector.name} is not connected.")
     if account.status == accounts.PENDING:
         return TestOut(ok=False, message="Finish connecting first.")
-    if not connector.configured():
+    if not connector.configured(account):
         return TestOut(ok=False, message=f"{connector.name} is not set up on this platform yet.")
     await _limit(scope, "conntest", TESTS_PER_HOUR)
 

@@ -42,3 +42,28 @@ def register(name: str, resource: Resource) -> None:
     if name in RESOURCE_FACTORIES:
         raise ValueError(f"isolation resource {name!r} registered twice")
     RESOURCE_FACTORIES[name] = resource
+
+
+# --------------------------------------------------------------------------- #
+#  Connectors (F4)
+# --------------------------------------------------------------------------- #
+
+
+async def _connector_account(client: AsyncClient) -> str:
+    """Weather needs neither credentials nor network, so any install can connect it."""
+    response = await client.post("/api/v1/connectors/weather/connect", json={})
+    response.raise_for_status()
+    return response.json()["account"]["id"]
+
+
+register(
+    "connector_account",
+    Resource(
+        factory=_connector_account,
+        routes=(("DELETE", "/api/v1/connectors/weather/accounts/{id}"),),
+        listings=("/api/v1/connectors", "/api/v1/tool-audit", "/api/v1/tool-policies"),
+        # connector_id names a catalog entry, not a tenant's row; hook_id is an
+        # account id on a route that only a signature opens (test_connector_adapters).
+        path_params=("account_id", "connector_id", "hook_id"),
+    ),
+)

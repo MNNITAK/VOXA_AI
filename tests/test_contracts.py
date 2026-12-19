@@ -233,7 +233,6 @@ async def test_legacy_launch_is_audited(client, monkeypatch):
         ("GET", f"{API}/compliance/dnc"),
         ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
-        ("POST", f"{API}/hooks/telegram"),
         ("POST", "/internal/v1/optout"),
     ],
 )

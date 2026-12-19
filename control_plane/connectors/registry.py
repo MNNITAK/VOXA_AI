@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from control_plane.connectors.adapters import flight, razorpay, sheets, spotify, telegram, weather, webhook
 from control_plane.connectors.base import Connector
 from core.config.settings import get_settings
 
@@ -30,3 +31,15 @@ def available(connector_id: str) -> Connector | None:
 
 def catalog() -> list[Connector]:
     return [c for connector_id in CONNECTORS if (c := available(connector_id)) is not None]
+
+
+for _adapter in (
+    razorpay.RazorpayLinks,
+    telegram.Telegram,
+    weather.Weather,
+    flight.Flight,
+    webhook.Webhook,
+    sheets.Sheets,
+    spotify.Spotify,
+):
+    register(_adapter)
