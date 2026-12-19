@@ -23,7 +23,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Transcript } from "@/components/calls/Transcript";
@@ -31,10 +31,13 @@ import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   CardHeader,
   Dot,
   EmptyState,
+  ErrorState,
+  Skeleton,
   cx,
   useToast,
 } from "@/components/ui";
@@ -54,21 +57,46 @@ const STATE_TONE: Record<string, "ok" | "info" | "accent" | "neutral"> = {
 };
 
 export default function MonitorPage() {
+  const t = useTranslations("pages.monitor");
   const toast = useToast();
   const [calls, setCalls] = useState<Record<string, LiveCall>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
 
+  // Until one request or the socket has answered, "no calls" is not known.
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const socketRef = useRef<WebSocket | null>(null);
   const retryRef = useRef(0);
   const closedRef = useRef(false);
+
+  const replaceCalls = useCallback((list: LiveCall[]) => {
+    setCalls(Object.fromEntries(list.map((c) => [c.call_id, c])));
+    setLoaded(true);
+    setError(null);
+  }, []);
+
+  const refresh = useCallback(
+    () =>
+      api.monitor.active().then(
+        (data) => {
+          replaceCalls(data.calls);
+          return true;
+        },
+        (err: unknown) => {
+          setError(err instanceof Error ? err.message : "Could not load live calls.");
+          return false;
+        },
+      ),
+    [replaceCalls],
+  );
 
   const applyMessage = useCallback((message: Record<string, unknown>) => {
     const type = message.type as string;
 
     if (type === "bootstrap") {
-      const list = (message.calls as LiveCall[]) ?? [];
-      setCalls(Object.fromEntries(list.map((c) => [c.call_id, c])));
+      replaceCalls((message.calls as LiveCall[]) ?? []);
       return;
     }
 
@@ -116,7 +144,7 @@ export default function MonitorPage() {
 
       return current;
     });
-  }, []);
+  }, [replaceCalls]);
 
   useEffect(() => {
     closedRef.current = false;
@@ -126,12 +154,10 @@ export default function MonitorPage() {
       if (pollTimer) return;
       setConnection("polling");
       pollTimer = setInterval(() => {
-        api.monitor
-          .active()
-          .then((data) =>
-            setCalls(Object.fromEntries(data.calls.map((c) => [c.call_id, c]))),
-          )
-          .catch(() => setConnection("offline"));
+        refresh().then((ok) => {
+          // A reply may arrive after the socket has come back.
+          if (pollTimer) setConnection(ok ? "polling" : "offline");
+        });
       }, 3_000);
     };
 
@@ -184,10 +210,7 @@ export default function MonitorPage() {
     };
 
     // Seed immediately so the page is never blank while the socket opens.
-    api.monitor
-      .active()
-      .then((data) => setCalls(Object.fromEntries(data.calls.map((c) => [c.call_id, c]))))
-      .catch(() => {});
+    refresh();
 
     connect();
 
@@ -196,7 +219,7 @@ export default function MonitorPage() {
       stopPolling();
       socketRef.current?.close();
     };
-  }, [applyMessage]);
+  }, [applyMessage, refresh]);
 
   const list = Object.values(calls).sort((a, b) => a.started_at - b.started_at);
   const active = selected ? calls[selected] : list[0];
@@ -214,8 +237,8 @@ export default function MonitorPage() {
   return (
     <>
       <PageHeader
-        title="Live monitor"
-        description="Calls in progress, streaming transcript, active providers and real-time latency."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Badge
             tone={
@@ -240,16 +263,20 @@ export default function MonitorPage() {
         }
       />
 
-      {!list.length ? (
+      {!list.length && error ? (
+        <Card>
+          <ErrorState message={error} onRetry={refresh} />
+        </Card>
+      ) : !list.length && !loaded ? (
+        <Skeleton className="h-64" />
+      ) : !list.length ? (
         <Card>
           <EmptyState
             icon={<Radio className="h-8 w-8" />}
             title="No calls in progress"
             description="Live calls appear here the moment a worker picks one up, with transcript and latency streaming in real time."
             action={
-              <Link href="/calls?launch=1">
-                <Button variant="primary">Launch a call</Button>
-              </Link>
+              <ButtonLink href="/calls?launch=1" variant="primary">Launch a call</ButtonLink>
             }
           />
         </Card>

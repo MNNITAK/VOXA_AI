@@ -1,0 +1,283 @@
+{
+  "common": {
+    "retry": "Try again",
+    "soon": "Soon",
+    "home": "Home",
+    "loadFailed": "Could not load this",
+    "offline": "Check your connection, then try again."
+  },
+  "shell": {
+    "skip": "Skip to content",
+    "mainNav": "Main",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu",
+    "menu": "Menu",
+    "language": "Language",
+    "signIn": "Sign in",
+    "localMode": "Local mode, no sign-in",
+    "tagline": "Phone assistant and agents",
+    "live": "{count, plural, one {# live call} other {# live calls}}",
+    "systemReady": "All systems ready",
+    "systemIncomplete": "Setup incomplete",
+    "systemProblems": "{count, plural, one {# item needs attention} other {# items need attention}}"
+  },
+  "nav": {
+    "sections": {
+      "personal": "Voxa Personal",
+      "business": "Voxa Business",
+      "account": "Account",
+      "admin": "Admin"
+    },
+    "items": {
+      "today": "Today",
+      "notes": "Notes",
+      "tasks": "Tasks",
+      "reminders": "Reminders",
+      "overnight": "Overnight",
+      "connectors": "Connectors",
+      "assistant": "Assistant settings",
+      "leads": "Leads",
+      "contacts": "Contacts",
+      "calls": "Calls",
+      "scheduled": "Scheduled calls",
+      "campaigns": "Campaigns",
+      "agents": "Agents",
+      "voices": "Voices",
+      "knowledge": "Knowledge",
+      "numbers": "Numbers",
+      "monitor": "Live monitor",
+      "analytics": "Analytics",
+      "integrations": "Integrations",
+      "usage": "Usage & limits",
+      "compliance": "Compliance",
+      "export": "Export my data",
+      "delete": "Delete account",
+      "users": "Users & approvals",
+      "dids": "DIDs & registration",
+      "pools": "Pools & kill switch",
+      "providers": "Providers & keys",
+      "platform-dnc": "Platform DNC",
+      "health": "Health",
+      "logs": "Logs",
+      "settings": "System settings"
+    }
+  },
+  "beta": {
+    "numbersTitle": "+91 numbers only in this beta",
+    "numbersBody": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",
+    "numberWarning": "This beta is for +91 numbers only. Calls to other countries may be refused."
+  },
+  "time": {
+    "shownIn": "Times are in your browser's time zone, {zone}."
+  },
+  "home": {
+    "title": "Welcome to Voxa AI",
+    "titleNamed": "Welcome, {name}",
+    "description": "AI that talks on the phone, for you and for your business. This workspace is yours alone.",
+    "products": {
+      "personalTitle": "Voxa Personal",
+      "personalBody": "An assistant you call, and that calls you. Say what to note, when to wake you and what to get done.",
+      "personalPoints": {
+        "a": "Notes, tasks and reminders by voice",
+        "b": "Wake-up calls that keep trying until you answer",
+        "c": "Jobs done overnight, with a morning report"
+      },
+      "personalCta": "See what is coming",
+      "businessTitle": "Voxa Business",
+      "businessBody": "Phone agents that answer and call customers in Indian languages, and keep a record of every conversation.",
+      "businessPoints": {
+        "a": "Build an agent by answering a few questions",
+        "b": "Talk to it in your browser",
+        "c": "Transcripts, summaries and contacts after each call"
+      },
+      "businessCta": "Open your agents",
+      "ready": "Ready to try",
+      "coming": "Being built"
+    },
+    "start": {
+      "title": "Get started",
+      "subtitle": "Two steps you can do right now, in about five minutes",
+      "progress": "{done} of {total} done",
+      "hide": "Hide",
+      "done": "Done",
+      "agentTitle": "Create an agent",
+      "agentBody": "Pick a kind of business and answer a few questions. Invented details are fine.",
+      "agentCta": "Create an agent",
+      "talkTitle": "Talk to it in your browser",
+      "talkBody": "Uses your microphone. No phone needed. Interrupt it, change language, ask it something odd.",
+      "talkCta": "Start talking",
+      "talkWait": "Create an agent first",
+      "talkNotReady": "Not available: your agents have no working voice service",
+      "soonTitle": "Next in the beta",
+      "phoneTitle": "Verify your phone",
+      "phoneBody": "A short call reads you a code. After that the assistant knows you when you ring.",
+      "demoTitle": "Run the business self-demo",
+      "demoBody": "Your agent calls your own phone and you play the customer."
+    },
+    "overviewTitle": "Last seven days",
+    "overviewFailed": "Could not load your workspace"
+  },
+  "soon": {
+    "badge": "Coming during the beta",
+    "honest": "This page is not built yet, so there is nothing to show. When it opens it will show only your own data.",
+    "meanwhile": "Available today",
+    "backHome": "Back to home",
+    "sayLabel": "You will be able to say",
+    "what": {
+      "today": "One page for your day: what is due, the calls your assistant will make, and what came out of earlier ones.",
+      "notes": "Everything you asked the assistant to note down on a call, searchable by meaning as well as by word.",
+      "tasks": "Tasks you dictate on a call, with due dates, to edit and tick off here.",
+      "reminders": "Calls to your own phone at the time you ask. Wake-ups repeat until you answer, and you can snooze by voice.",
+      "overnight": "Dictate a list before you sleep. The assistant works through it and reports what is done, what failed and what needs you.",
+      "connectors": "Connect Gmail, Google Calendar, Contacts and Telegram, and choose what the assistant may do with each.",
+      "assistant": "Verify your phone, set a PIN, and choose the assistant's voice, language, time zone and quiet hours.",
+      "leads": "Every caller scored from 0 to 100, with the reason for the score and a suggested next step.",
+      "scheduled": "Calls placed at a set time, each with its own goal and limits. A self-demo mode will ring your own phone so you can play the customer.",
+      "knowledge": "Upload brochures, web pages and FAQs. Agents answer from them, and offer to call back when the answer is not there.",
+      "integrations": "Send call results to your own systems with signed webhooks, calendar bookings and Google Sheets.",
+      "compliance": "Your do-not-call list, consent records, and the reason each call was allowed or blocked.",
+      "export": "Download everything in your workspace as JSON and CSV.",
+      "delete": "Close the account and erase the workspace, its calls and its connected accounts. Do-not-call and audit records are kept by law.",
+      "users": "Review sign-ups and approve workspaces for calls to third parties.",
+      "dids": "Phone numbers, their registration, and the workspace each belongs to.",
+      "pools": "Daily spending pools for the whole platform, and the switch that stops all dialling.",
+      "platform-dnc": "Numbers that no workspace may call.",
+      "health": "The state of the worker, scheduler, database and phone trunk."
+    },
+    "say": {
+      "notes": "Note this: the plumber charged 850 rupees, and comes back on Friday.",
+      "tasks": "Add a task: send the rent receipt by Monday.",
+      "reminders": "Kal subah saat baje mujhe jagana.",
+      "overnight": "I am going to sleep. Email Priya the invoice, and find my free slots on Thursday."
+    },
+    "today": {
+      "leads": "Contacts are created from every call, with a stage and the details your agent captured.",
+      "scheduled": "You can set a time when you launch a call from the Calls page.",
+      "knowledge": "Put prices, hours and policies in an agent's context; it reads them before every call.",
+      "health": "System settings shows the setup checks."
+    }
+  },
+  "usage": {
+    "description": "What you have used today and what the beta allows.",
+    "notBuiltTitle": "Limits are not shown yet",
+    "notBuiltBody": "Daily limits for calls, minutes and spending are still being built. The figures below are your recorded calls, not a limit.",
+    "activityTitle": "Your recorded activity",
+    "callsToday": "Calls today",
+    "calls7": "Calls, last 7 days",
+    "minutes7": "Minutes, last 7 days",
+    "cost7": "Cost, last 7 days",
+    "costNote": "Estimated provider cost. The beta does not charge you.",
+    "noCalls": "No calls in the last seven days. Figures appear after your first call.",
+    "paused": "All dialling is paused by the platform. Your limits are not the cause.",
+    "resets": "Limits reset at {time}.",
+    "trust": {
+      "sandbox": "Sandbox: calls to your own verified phone",
+      "approved": "Approved: calls to other people allowed",
+      "suspended": "Suspended"
+    },
+    "classes": {
+      "self": "Calls to your own phone",
+      "selfHint": "Reminders, wake-ups, call-me and self-demos",
+      "sandbox": "Trying things out",
+      "sandboxHint": "Browser calls, agent drafts and quality checks",
+      "third_party": "Calls to other people",
+      "third_partyHint": "Needs an approved workspace"
+    },
+    "meters": { "calls": "Calls", "minutes": "Minutes", "usd": "Spending" },
+    "of": "{used} of {limit}",
+    "noLimit": "{used}, no limit"
+  },
+  "pages": {
+    "calls": {
+      "title": "Calls",
+      "description": "Every call your agents made or answered, with transcript, cost and latency."
+    },
+    "contacts": {
+      "title": "Contacts",
+      "description": "Everyone who has called you or been called. Built automatically from your calls, nothing to import."
+    },
+    "campaigns": {
+      "title": "Campaigns",
+      "description": "Contact lists dialled at a controlled pace, with automatic retries for unanswered and busy numbers."
+    },
+    "agents": {
+      "title": "Agents",
+      "description": "Each agent has its own script, languages, voice and tools. Create one, then talk to it in your browser."
+    },
+    "voices": {
+      "title": "Voices",
+      "description": "Voices your agents can use. Assign one to an agent from its Voice tab."
+    },
+    "numbers": {
+      "title": "Numbers",
+      "description": "The phone numbers customers call, and which agent picks up."
+    },
+    "monitor": {
+      "title": "Live monitor",
+      "description": "Every call in progress, with streaming transcript, provider status and running cost."
+    },
+    "analytics": {
+      "title": "Analytics",
+      "description": "Volume, outcomes, cost and latency across all your calls."
+    },
+    "providers": {
+      "title": "Providers",
+      "description": "Every speech and language provider, whether it is healthy, and how much traffic it has served."
+    },
+    "credentials": {
+      "title": "Provider keys",
+      "description": "Provider API keys, encrypted at rest. A stored key is never shown again."
+    },
+    "logs": {
+      "title": "Logs",
+      "description": "Failed calls and provider incidents."
+    },
+    "settings": {
+      "title": "System settings",
+      "description": "Deployment status and the configuration this platform needs to place calls."
+    }
+  },
+  "providerTabs": { "label": "Providers and keys", "providers": "Providers", "credentials": "Keys" },
+  "auth": {
+    "signInTitle": "Sign in to Voxa AI",
+    "signInBody": "Use your Google account. New here? The same button creates your workspace.",
+    "about": "What is Voxa AI?",
+    "legal": "Terms and privacy"
+  },
+  "signupRefused": {
+    "closed": {
+      "title": "Sign-up is closed for now",
+      "body": "You are signed in, but new accounts need an invitation. Ask the team for one, then check again."
+    },
+    "limit": {
+      "title": "No more new accounts today",
+      "body": "Many people signed up in the last 24 hours. Nothing is wrong with your account. Please try again tomorrow."
+    },
+    "retry": "Check again",
+    "signOut": "Sign out"
+  },
+  "legal": {
+    "title": "Terms and privacy",
+    "status": "Not published yet",
+    "intro": "Voxa AI does not have published terms of use or a privacy policy yet. They will appear on this page when they are ready.",
+    "meanwhile": "Until then, please know:",
+    "points": {
+      "a": "This is a beta for trying the product. Do not enter confidential information or real customer data.",
+      "b": "You talk to an AI. Speech and text are processed by outside speech and language services.",
+      "c": "Transcripts are saved in your workspace. No audio is kept.",
+      "d": "An AI writes a summary of each call and picks out details the caller gives, such as a name or a reason for calling. Both are saved with the contact.",
+      "e": "Exporting your data and deleting your account yourself are not available yet."
+    },
+    "contactTitle": "Contact",
+    "contactBody": "An address for questions and requests about your data will be added here.",
+    "back": "Back to the start"
+  },
+  "errors": {
+    "notFoundTitle": "Page not found",
+    "notFoundBody": "The link may be old, or the address mistyped.",
+    "crashTitle": "Something went wrong on this page",
+    "crashBody": "Try again, or go back to the home page.",
+    "adminTitle": "For administrators",
+    "adminBody": "This page is for the people who run Voxa. Nothing here is needed to use your workspace."
+  }
+}

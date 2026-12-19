@@ -24,6 +24,7 @@ import type {
   ProviderInfo,
   SystemHealth,
   TimeseriesPoint,
+  Usage,
   VadConfig,
   VadOverview,
   VadPoint,
@@ -42,6 +43,12 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = "ApiError";
+  }
+
+  /** The API's machine-readable reason, e.g. `signup_closed`. */
+  get code(): string | null {
+    const code = (this.detail as { code?: unknown } | null)?.code;
+    return typeof code === "string" ? code : null;
   }
 }
 
@@ -75,7 +82,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // arrive as an array of field errors, which we flatten for display.
     const detail = (payload as { detail?: unknown })?.detail;
     let message = `Request failed (${response.status})`;
-    if (typeof detail === "string") {
+    if (response.status === 501) {
+      message = "This is not available in the beta yet.";
+    } else if (typeof detail === "string") {
       message = detail;
     } else if (Array.isArray(detail)) {
       message = detail
@@ -111,6 +120,9 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 export const api = {
   /** Who is signed in. `/admin` routes answer 403 unless `is_platform_admin`. */
   me: () => get<Me>("/me"),
+
+  /** 501 until F3 ships it. */
+  usage: { get: () => get<Usage>("/usage") },
 
   meta: {
     enums: () => get<Record<string, EnumOption[]>>("/meta/enums"),

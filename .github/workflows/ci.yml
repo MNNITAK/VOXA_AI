@@ -61,7 +61,7 @@ jobs:
           # For tests/test_import_contracts.py; same version as the lint job.
           pip install import-linter==2.18
       - name: pytest
-        run: pytest -q
+        run: bash .github/pytest.sh
 
   isolation:
     name: Isolation matrix
@@ -94,7 +94,7 @@ jobs:
         run: pip install -r requirements.txt
       - name: Isolation matrix
         # pytest exits 5, and so fails, when it collects no tests.
-        run: pytest -q tests/isolation
+        run: bash .github/pytest.sh tests/isolation
 
   benchmark:
     name: Engine latency benchmark (offline)
@@ -175,9 +175,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Lint
-        # Non-blocking until the two react-hooks/set-state-in-effect errors in
-        # components/agents/AgentEditor.tsx are fixed. Remove this line then.
-        continue-on-error: true
         run: npm run lint
       - name: Build
         run: npm run build

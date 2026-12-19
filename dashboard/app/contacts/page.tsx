@@ -2,13 +2,14 @@
 
 import { PhoneOff, Search, Users } from "lucide-react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Card, EmptyState, Input, Select, Skeleton } from "@/components/ui";
+import { Badge, Card, EmptyState, ErrorState, Input, Select, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { relativeTime, titleCase } from "@/lib/format";
-import { useAsync } from "@/lib/hooks";
+import { useAsync, useDebounced } from "@/lib/hooks";
 
 /** Pipeline order, which is also the order the tiles are shown in. */
 const STAGES = ["new", "contacted", "qualified", "booked", "won", "lost"] as const;
@@ -24,59 +25,71 @@ const STAGE_TONE: Record<string, "accent" | "info" | "ok" | "warn" | "danger" | 
 };
 
 export default function ContactsPage() {
+  const t = useTranslations("pages.contacts");
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState("");
   const [followUp, setFollowUp] = useState(false);
 
-  const { data, loading } = useAsync(
+  const query = useDebounced(search);
+  const { data, loading, error, reload } = useAsync(
     () =>
       api.contacts.list({
-        search: search.trim() || undefined,
+        search: query.trim() || undefined,
         stage: stage || undefined,
         needs_follow_up: followUp || undefined,
         limit: 100,
       }),
-    [search, stage, followUp],
+    [query, stage, followUp],
   );
-  const { data: pipeline } = useAsync(() => api.contacts.pipeline(), []);
+  const stages = useAsync(() => api.contacts.pipeline(), []);
+  const pipeline = stages.data;
 
   const contacts = data?.items ?? [];
 
   return (
     <>
       <PageHeader
-        title="Contacts"
-        description="Everyone who has called you or been called. Built automatically from your calls — nothing to import."
+        title={t("title")}
+        description={t("description")}
       />
 
       {/* Clicking a tile filters the list, so the pipeline doubles as
           navigation rather than being decoration above a table. */}
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
-        <button
-          onClick={() => {
-            setStage("");
-            setFollowUp(false);
-          }}
-          className={cardCx(!stage && !followUp)}
-        >
-          <span className="text-lg font-semibold">{pipeline?.total ?? "—"}</span>
-          <span className="text-[11px] text-[var(--text-muted)]">Everyone</span>
-        </button>
-
-        {STAGES.map((key) => (
+      {stages.error && !pipeline ? (
+        // One message is enough when the list below failed too.
+        data && (
+          <Card className="mb-4">
+            <ErrorState message={stages.error} onRetry={stages.reload} />
+          </Card>
+        )
+      ) : (
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
           <button
-            key={key}
             onClick={() => {
-              setStage(stage === key ? "" : key);
+              setStage("");
               setFollowUp(false);
             }}
-            className={cardCx(stage === key)}
+            className={cardCx(!stage && !followUp)}
           >
-            <span className="text-lg font-semibold">{pipeline?.stages?.[key] ?? 0}</span>
-            <span className="text-[11px] text-[var(--text-muted)]">{titleCase(key)}</span>
+            <span className="text-lg font-semibold">{pipeline?.total ?? "—"}</span>
+            <span className="text-[11px] text-[var(--text-muted)]">Everyone</span>
           </button>
-        ))}
-      </div>
+
+          {STAGES.map((key) => (
+            <button
+              key={key}
+              onClick={() => {
+                setStage(stage === key ? "" : key);
+                setFollowUp(false);
+              }}
+              className={cardCx(stage === key)}
+            >
+              <span className="text-lg font-semibold">{pipeline ? (pipeline.stages[key] ?? 0) : "—"}</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{titleCase(key)}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -122,13 +135,23 @@ export default function ContactsPage() {
             <Skeleton key={i} className="h-14" />
           ))}
         </div>
+      ) : error && !data ? (
+        <Card>
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              reload();
+              stages.reload();
+            }}
+          />
+        </Card>
       ) : !contacts.length ? (
         <Card>
           <EmptyState
             icon={<Users className="h-8 w-8" />}
-            title={search || stage ? "Nothing matches that" : "No contacts yet"}
+            title={search || stage || followUp ? "Nothing matches that" : "No contacts yet"}
             description={
-              search || stage
+              search || stage || followUp
                 ? "Try a different search or clear the filters."
                 : "Contacts appear here automatically the first time someone calls you, or you call them."
             }

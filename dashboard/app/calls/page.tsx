@@ -3,6 +3,7 @@
 import { PhoneCall, RotateCcw, Search } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { Suspense, useEffect, useState } from "react";
 
 import { CallLauncher } from "@/components/calls/CallLauncher";
@@ -10,8 +11,10 @@ import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   Select,
   Skeleton,
@@ -34,6 +37,7 @@ import type { Agent } from "@/lib/types";
 const PAGE_SIZE = 25;
 
 function CallsView() {
+  const t = useTranslations("pages.calls");
   const params = useSearchParams();
   const toast = useToast();
 
@@ -73,14 +77,15 @@ function CallsView() {
     }
   };
 
+  const filtered = Boolean(agentFilter || statusFilter || debouncedSearch);
   const total = calls.data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <>
       <PageHeader
-        title="Calls"
-        description="Every call the platform has placed or received, with transcript, cost and latency."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Button variant="primary" onClick={() => setLauncherOpen(true)}>
             <PhoneCall className="h-3.5 w-3.5" /> Launch calls
@@ -105,6 +110,7 @@ function CallsView() {
           </div>
           <div className="w-44">
             <Select
+              label="Agent"
               value={agentFilter}
               onChange={(v) => {
                 setAgentFilter(v);
@@ -118,6 +124,7 @@ function CallsView() {
           </div>
           <div className="w-40">
             <Select
+              label="Status"
               value={statusFilter}
               onChange={(v) => {
                 setStatusFilter(v);
@@ -148,11 +155,24 @@ function CallsView() {
               <Skeleton key={i} className="h-12" />
             ))}
           </div>
+        ) : calls.error && !calls.data ? (
+          <ErrorState message={calls.error} onRetry={calls.reload} />
         ) : !calls.data?.items.length ? (
           <EmptyState
             icon={<PhoneCall className="h-8 w-8" />}
-            title="No calls match these filters"
-            description="Launch a call, or run: python -m scripts.seed to load sample history."
+            title={filtered ? "No calls match these filters" : "No calls yet"}
+            description={
+              filtered
+                ? "Change or clear the filters above."
+                : "Talk to an agent in your browser, or launch a call to a phone. Each one is listed here with its transcript."
+            }
+            action={
+              !filtered && (
+                <ButtonLink href="/agents" variant="primary">
+                  Open your agents
+                </ButtonLink>
+              )
+            }
           />
         ) : (
           <div className="overflow-x-auto">
@@ -167,7 +187,9 @@ function CallsView() {
                   <th className="px-4 py-2.5 text-right font-medium">Latency</th>
                   <th className="px-4 py-2.5 text-right font-medium">Cost</th>
                   <th className="px-4 py-2.5 font-medium">Started</th>
-                  <th className="px-4 py-2.5" />
+                  <th className="relative px-4 py-2.5">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -181,7 +203,7 @@ function CallsView() {
                         href={`/calls/${call.id}`}
                         className="font-mono text-xs hover:text-[var(--accent)]"
                       >
-                        {call.phone_number ?? "—"}
+                        {call.phone_number ?? "Browser call"}
                       </Link>
                       {call.attempt > 1 && (
                         <span className="ml-1.5 text-[10px] text-[var(--text-dim)]">
@@ -225,6 +247,7 @@ function CallsView() {
                         <button
                           onClick={() => retry(call.id)}
                           title="Retry this call"
+                          aria-label="Retry this call"
                           className="rounded p-1 text-[var(--text-dim)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />

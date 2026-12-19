@@ -28,15 +28,16 @@
 
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, Sparkles, TriangleAlert } from "lucide-react";
 
+import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { FunnelPage } from "@/components/funnel/Steps";
-import { Badge, Button, Field, Input, Spinner, Textarea } from "@/components/ui";
+import { Badge, Button, ButtonLink, Field, Input, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { SessionProvider, useSession } from "@/lib/session";
 import type { Agent, AgentTemplate } from "@/lib/types";
 
 /**
@@ -63,7 +64,7 @@ function businessNameFromUrl(raw: string): string {
 
 export default function BuildPage() {
   const router = useRouter();
-  const { data: templates, loading, error: loadError } = useAsync(() => api.templates.list(), []);
+  const { data: templates, loading, error: loadError, code, reload } = useAsync(() => api.templates.list(), []);
 
   const [website, setWebsite] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -137,6 +138,8 @@ export default function BuildPage() {
     );
   }
 
+  if (isSignupRefusal(code)) return <SignupRefused code={code} onRetry={reload} />;
+
   if (loadError || !template) {
     return (
       <FunnelPage
@@ -144,52 +147,16 @@ export default function BuildPage() {
         title="Nothing to build from"
         lede={loadError ?? "No templates are available. The control plane may not be running."}
       >
-        <Link href="/start">
-          <Button>Back to the start</Button>
-        </Link>
+        <ButtonLink href="/start">Back to the start</ButtonLink>
       </FunnelPage>
     );
   }
 
-  // The agent exists but has no credential for one of its chains, so the demo
-  // would connect to silence. Say which, and let them carry on knowingly.
   if (notReady) {
     return (
-      <FunnelPage
-        step="build"
-        title={`${notReady.name} is built, but cannot speak yet`}
-        lede="It was created and saved. One part of the voice stack has no key configured, so a call would connect and then go quiet."
-      >
-        <div className="space-y-6">
-          <div className="rounded-xl border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-5">
-            <div className="flex items-center gap-2">
-              <TriangleAlert className="h-4 w-4 text-[var(--warn)]" />
-              <p className="text-sm font-medium text-[var(--text)]">Missing credentials</p>
-            </div>
-            <ul className="mt-3 space-y-1.5">
-              {Object.entries(notReady.missing_credentials).map(([modality, providers]) => (
-                <li key={modality} className="text-sm text-[var(--text-muted)]">
-                  <span className="uppercase tracking-wide text-[var(--text-dim)]">{modality}</span>
-                  {" — "}
-                  {providers.join(", ")}
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <Link href="/credentials">
-              <Button variant="primary">Add a key</Button>
-            </Link>
-            <Link href={`/start/demo?agent=${notReady.id}`}>
-              <Button variant="ghost">
-                Continue anyway
-                <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
-            </Link>
-          </div>
-        </div>
-      </FunnelPage>
+      <SessionProvider>
+        <NotReady agent={notReady} />
+      </SessionProvider>
     );
   }
 
@@ -292,6 +259,71 @@ export default function BuildPage() {
             Build my agent
             <ArrowRight className="ml-1.5 h-4 w-4" />
           </Button>
+        </div>
+      </div>
+    </FunnelPage>
+  );
+}
+
+/**
+ * The agent exists but has no credential for one of its chains, so the demo
+ * would connect to silence. Admins see which key is missing; the platform
+ * supplies the keys, so there is nothing for anyone else to fix.
+ */
+function NotReady({ agent }: { agent: Agent }) {
+  const { isAdmin, settled } = useSession();
+
+  if (!settled) {
+    return (
+      <FunnelPage step="build" title="Building your agent">
+        <Spinner className="mx-auto" />
+      </FunnelPage>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <FunnelPage
+        step="build"
+        title={`${agent.name} is built, but cannot speak yet`}
+        lede="It is saved in your workspace. A voice service we run is not connected, so a call would go quiet. This is on our side: you do not need to do anything, and you can try again later."
+      >
+        <ButtonLink href="/agents" variant="primary">
+          See your agent
+        </ButtonLink>
+      </FunnelPage>
+    );
+  }
+
+  return (
+    <FunnelPage
+      step="build"
+      title={`${agent.name} is built, but cannot speak yet`}
+      lede="It was created and saved. One part of the voice stack has no key configured, so a call would connect and then go quiet."
+    >
+      <div className="space-y-6">
+        <div className="rounded-xl border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-5">
+          <div className="flex items-center gap-2">
+            <TriangleAlert className="h-4 w-4 text-[var(--warn)]" />
+            <p className="text-sm font-medium text-[var(--text)]">Missing credentials</p>
+          </div>
+          <ul className="mt-3 space-y-1.5">
+            {Object.entries(agent.missing_credentials).map(([modality, providers]) => (
+              <li key={modality} className="text-sm text-[var(--text-muted)]">
+                <span className="uppercase tracking-wide text-[var(--text-dim)]">{modality}</span>
+                {" — "}
+                {providers.join(", ")}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <ButtonLink href="/credentials" variant="primary">Add a key</ButtonLink>
+          <ButtonLink href={`/start/demo?agent=${agent.id}`} variant="ghost">
+            Continue anyway
+            <ArrowRight className="ml-1.5 h-4 w-4" />
+          </ButtonLink>
         </div>
       </div>
     </FunnelPage>

@@ -1,0 +1,80 @@
+# The only public entry (ARCHITECTURE §9.1). tests/test_edge.py runs this file.
+# Placeholders with a default exist for those tests; production sets only
+# DOMAIN and ACME_EMAIL.
+{
+	email {$ACME_EMAIL}
+	admin {$CADDY_ADMIN:localhost:2019}
+	http_port {$CADDY_HTTP_PORT:80}
+	https_port {$CADDY_HTTPS_PORT:443}
+	skip_install_trust
+	servers {
+		# No HTTP/3: only TCP 80 and 443 are open.
+		protocols h1 h2
+	}
+}
+
+(upstream) {
+	# Overwritten, not appended to: whatever the client sent is gone.
+	header_up X-Forwarded-For {remote_host}
+	# Covers the few seconds a service needs to restart.
+	lb_try_duration 5s
+}
+
+{$DOMAIN} {
+	log {
+		output stdout
+		format filter {
+			# Query strings carry monitor tickets and OAuth codes.
+			request>uri regexp \?.* ?redacted
+			request>headers delete
+			resp_headers delete
+		}
+	}
+
+	encode zstd gzip
+	request_body {
+		max_size 25MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+		defer
+	}
+
+	route {
+		# Proof of identity between our own services, or a claim about the
+		# visitor's address. Never legitimate from outside.
+		request_header -X-Client-IP
+		request_header -X-Proxy-Auth
+		request_header -X-Service-Token
+		request_header -X-Call-Token
+		request_header -X-Real-IP
+		request_header -Forwarded
+		request_header -X-Middleware-Subrequest
+
+		# Worker routes hand out provider keys. Caddy compares the decoded and
+		# cleaned path, so /api/v1/../../internal does not get past this.
+		handle /internal* {
+			respond 404
+		}
+		handle /api/v1/* {
+			reverse_proxy {$CONTROL_PLANE_UPSTREAM:control-plane:8000} {
+				import upstream
+			}
+		}
+		handle /health {
+			reverse_proxy {$CONTROL_PLANE_UPSTREAM:control-plane:8000} {
+				import upstream
+			}
+		}
+		handle {
+			reverse_proxy {$DASHBOARD_UPSTREAM:dashboard:3000} {
+				import upstream
+			}
+		}
+	}
+}

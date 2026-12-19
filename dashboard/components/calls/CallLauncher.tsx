@@ -9,9 +9,11 @@
  * understood, and which were rejected and why, before numbers start ringing.
  */
 
-import { Clock, FileUp, PhoneCall, RotateCcw, Users } from "lucide-react";
+import { FileUp, PhoneCall, RotateCcw, Users } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
 import {
   Badge,
   Button,
@@ -25,6 +27,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useTimeZone, zoneLabel } from "@/lib/timezone";
 import type { Agent } from "@/lib/types";
 
 type Mode = "single" | "batch" | "csv" | "retry";
@@ -50,6 +53,9 @@ export function CallLauncher({
   defaultAgentId?: string;
 }) {
   const toast = useToast();
+  const beta = useTranslations("beta");
+  const times = useTranslations("time");
+  const zone = useTimeZone();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [mode, setMode] = useState<Mode>("single");
@@ -217,7 +223,7 @@ export function CallLauncher({
         rows={3}
         value={variablesText}
         onChange={setVariablesText}
-        placeholder={"contact_name=Li Wei\ncompany=Acme Logistics"}
+        placeholder={"contact_name=Priya Nair\ncompany=Acme Logistics"}
       />
     </Field>
   );
@@ -268,15 +274,17 @@ export function CallLauncher({
           ]}
         />
 
+        {mode !== "retry" && <BetaNumberNotice />}
+
         {mode === "single" && (
           <div className="space-y-4">
             {agentSelect}
-            <Field label="Phone number" required hint="E.164 format, including country code.">
-              <Input value={phone} onChange={setPhone} placeholder="+14155551234" />
+            <Field label="Phone number" required hint="With the country code." error={isForeign(phone) ? beta("numberWarning") : undefined}>
+              <Input value={phone} onChange={setPhone} placeholder="+919876543210" />
             </Field>
             <Field
               label="Schedule for later"
-              hint="Leave empty to dial immediately."
+              hint={`Leave empty to dial immediately.${zone ? ` ${times("shownIn", { zone: zoneLabel(zone) })}` : ""}`}
             >
               <Input type="datetime-local" value={scheduledAt} onChange={setScheduledAt} />
             </Field>
@@ -297,12 +305,12 @@ export function CallLauncher({
         {mode === "batch" && (
           <div className="space-y-4">
             {agentSelect}
-            <Field label="Phone numbers" required hint="One per line, or comma-separated.">
+            <Field label="Phone numbers" required hint="One per line, or comma-separated." error={isForeign(numbersText) ? beta("numberWarning") : undefined}>
               <Textarea
                 rows={6}
                 value={numbersText}
                 onChange={setNumbersText}
-                placeholder={"+14155551234\n+8613800138000\n+919876543210"}
+                placeholder={"+919876543210\n+918012345678"}
               />
             </Field>
             <Field
