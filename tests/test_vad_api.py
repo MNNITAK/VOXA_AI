@@ -21,7 +21,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
-os.environ.pop("API_KEY", None)
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -33,6 +32,8 @@ from core.engine.vad import EnergyVAD  # noqa: E402
 from core.telemetry.vad_trace import VADTraceRecorder  # noqa: E402
 
 API = "/api/v1"
+CALL_TOKEN = "test-call-token"
+WORKER = {"X-Service-Token": os.environ["SERVICE_TOKEN"], "X-Call-Token": CALL_TOKEN}
 _db_ready = False
 
 
@@ -64,6 +65,7 @@ async def _make_call(client: AsyncClient) -> str:
     # test is about telemetry, not telephony.
     from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call
     from control_plane.db.session import session_scope
+    from control_plane.security.calltoken import hash_call_token
 
     async with session_scope() as session:
         call = Call(
@@ -71,6 +73,7 @@ async def _make_call(client: AsyncClient) -> str:
             agent_id=agent.json()["id"],
             status="completed",
             direction="inbound",
+            call_token_hash=hash_call_token(CALL_TOKEN),
         )
         session.add(call)
         await session.flush()
@@ -97,7 +100,9 @@ def _trace(*, frames: int = 900, seed: int = 21):
 
 async def _upload(client: AsyncClient, call_id: str, rec: VADTraceRecorder) -> dict:
     body = {"header": rec.header(), "chunks": [c.to_wire() for c in rec.drain_chunks()]}
-    resp = await client.post(f"{API}/calls/{call_id}/vad/chunks", json=body)
+    resp = await client.post(
+        f"/internal/v1/calls/{call_id}/vad/chunks", json=body, headers=WORKER
+    )
     assert resp.status_code == 202, resp.text
     return resp.json()
 
@@ -196,23 +201,25 @@ async def test_repeated_upload_does_not_duplicate(client: AsyncClient) -> None:
     chunks = [c.to_wire() for c in rec.drain_chunks()]
     body = {"header": rec.header(), "chunks": chunks}
 
-    first = await client.post(f"{API}/calls/{call_id}/vad/chunks", json=body)
-    again = await client.post(f"{API}/calls/{call_id}/vad/chunks", json=body)
+    first = await client.post(
+        f"/internal/v1/calls/{call_id}/vad/chunks", json=body, headers=WORKER
+    )
+    again = await client.post(
+        f"/internal/v1/calls/{call_id}/vad/chunks", json=body, headers=WORKER
+    )
     assert first.status_code == again.status_code == 202
     assert first.json()["frames"] == again.json()["frames"]
 
 
-async def test_chunks_for_an_unknown_call_are_dropped_quietly(
-    client: AsyncClient,
-) -> None:
-    """A trace that outruns its call row is not a worker error."""
+async def test_chunks_for_an_unknown_call_are_refused(client: AsyncClient) -> None:
+    """Same answer as a wrong token, so call ids cannot be probed."""
     rec, _ = _trace(frames=100, seed=26)
     resp = await client.post(
-        f"{API}/calls/does-not-exist/vad/chunks",
+        "/internal/v1/calls/does-not-exist/vad/chunks",
+        headers=WORKER,
         json={"header": rec.header(), "chunks": [c.to_wire() for c in rec.drain_chunks()]},
     )
-    assert resp.status_code == 202
-    assert resp.json()["status"] == "unknown_call"
+    assert resp.status_code == 401
 
 
 async def test_call_without_a_trace_reports_unavailable(client: AsyncClient) -> None:

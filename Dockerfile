@@ -4,7 +4,10 @@
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim AS base
 
-ENV PYTHONUNBUFFERED=1 \
+# Production unless told otherwise, so a container started without an .env
+# refuses to serve instead of serving everyone.
+ENV ENVIRONMENT=production \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 

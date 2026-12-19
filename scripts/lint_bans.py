@@ -229,7 +229,9 @@ EXCEPTIONS: dict[Key, str] = {
         "delete_number",
     ),
     **_exceptions("session-get", "control_plane/api/providers.py", "W0-T", "delete_profile"),
-    **_exceptions("session-get", "control_plane/api/vad.py", "W0-T", "_require_call", "ingest"),
+    **_exceptions("session-get", "control_plane/api/vad.py", "W0-T", "_require_call"),
+    **_exceptions("session-get", "control_plane/api/deps.py", "W0-T", "require_call"),
+    **_exceptions("session-get", "control_plane/api/internal.py", "W0-T", "_handle_ingest"),
 }
 
 

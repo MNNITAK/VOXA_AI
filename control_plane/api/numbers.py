@@ -1,10 +1,6 @@
-"""Phone numbers and inbound answering.
+"""Phone numbers: mapping a DID to the agent that answers it.
 
-Two audiences in one router. The CRUD half is for an operator mapping a DID to
-the agent that answers it. :func:`resolve_inbound_call` is for the worker, and
-runs while a real caller is listening to ringback - so it does the minimum
-possible work and returns an explicit rejection rather than a generic 500 when
-a number is unroutable.
+The worker's side of inbound answering is ``api/internal.py``.
 """
 
 from __future__ import annotations
@@ -16,14 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.schemas import (
-    InboundResolveRequest,
     PhoneNumberIn,
     PhoneNumberOut,
     PhoneNumberUpdate,
 )
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, PhoneNumber
 from control_plane.db.session import get_session
-from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.telephony import TelephonyError, normalise_number, telephony
 
 logger = logging.getLogger(__name__)
@@ -100,29 +94,6 @@ async def delete_number(number_id: str, session: AsyncSession = Depends(get_sess
     if number is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"number {number_id} not found")
     await session.delete(number)
-
-
-@router.post("/inbound/resolve")
-async def resolve_inbound_call(
-    payload: InboundResolveRequest, session: AsyncSession = Depends(get_session)
-) -> dict:
-    """Tell the worker who answers this call. Called once, per inbound call.
-
-    A 409 here means "hang up" - the worker must not fall back to a default
-    agent, because answering an unassigned number with someone else's agent is
-    a data-leak between customers, not a graceful degradation.
-    """
-    try:
-        return await resolve_inbound(
-            session,
-            dialled=payload.dialled,
-            caller=payload.caller,
-            room_name=payload.room_name,
-            sip_call_id=payload.sip_call_id,
-        )
-    except InboundRejected as exc:
-        logger.warning("inbound rejected for %s: %s", payload.dialled, exc)
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
 @router.get("/telephony/inbound-status")
