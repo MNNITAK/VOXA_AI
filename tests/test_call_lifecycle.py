@@ -176,8 +176,13 @@ class Rooms:
     async def room_exists(self, room_name: str) -> bool | None:
         return self.exists
 
-    async def hangup(self, room_name: str) -> None:
+    async def hangup(self, room_name: str) -> bool:
         self.deleted.append(room_name)
+        return True
+
+    def deletions_for(self, call_id: str) -> int:
+        """The reconciler also deletes the rooms of other tests' cancelled calls."""
+        return self.deleted.count(f"call-{call_id[:12]}")
 
 
 # --------------------------------------------------------------------------- #
@@ -304,7 +309,7 @@ async def test_a_dialer_crash_never_rings_twice_and_always_ends_the_call(point, 
     # Unknown counts as an attempt; nothing dialled costs nothing.
     assert (await ledger(call_id)).get("calls", 0) == (state != "abandoned")
     if state != "ended":
-        assert rooms.deleted == [f"call-{call_id[:12]}"]
+        assert rooms.deletions_for(call_id) == 1
 
     # Only a person who was certainly not reached is called again.
     _, contact = await campaign_rows(campaign_id)
@@ -750,7 +755,8 @@ async def test_a_worker_that_still_beats_keeps_its_room(monkeypatch):
     for exists in (None, False):
         rooms = Rooms(exists=exists)
         await reconcile_once(rooms=rooms)
-        assert (await rows(call_id))[0].final_source == "none" and rooms.deleted == []
+        assert (await rows(call_id))[0].final_source == "none"
+        assert rooms.deletions_for(call_id) == 0
     await age(call_id, 100)
     await reconcile_once(rooms=Rooms(exists=None))
     assert (await rows(call_id))[0].ended_reason == "unknown_outcome"
