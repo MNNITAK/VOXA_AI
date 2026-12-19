@@ -1,13 +1,19 @@
 """The request/job scope: one ContextVar, the single source of truth (ARCHITECTURE §2.2, A1).
 
 * :class:`Scope` - a signed-in user acting in their workspace. Set by the
-  request dependency (W0-T); ``session.info`` is never consulted.
-* :class:`SystemScope` - scheduler loops, internal routes, migrations. It is
-  *not* a tenant: tenant statements still need :func:`with_scope` to re-enter
-  the row's workspace (every handler does this, A9).
+  request dependency; ``session.info`` is never consulted.
+* :class:`SystemScope` - scheduler loops, internal routes, sign-in, admin routes,
+  scripts. It is **unfiltered**: use it to find a row, then :func:`with_scope`
+  to re-enter that row's workspace before working on it (every handler does
+  this, A9). New modules that enter it are listed, with the reason, in
+  ``tests/isolation/test_guard.py``.
 
-The guard (:mod:`control_plane.tenancy.guard`, W0-T) reads :data:`current`
-on every ORM statement and fails closed with :class:`ScopeMissing`.
+A task started with ``asyncio.create_task`` copies the scope it was started in
+and keeps it. Start long-lived loops outside any request, and let them enter
+their own scope per row.
+
+The guard (:mod:`control_plane.tenancy.guard`) reads :data:`current` on every
+statement and fails closed with :class:`ScopeMissing`.
 """
 
 from __future__ import annotations
