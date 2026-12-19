@@ -121,6 +121,9 @@ async def compile_config(
     workspace = workspace or await _workspace(session, call)
     config = await runnable_config(session, workspace, config)
     config = with_call_rules(config) if call.phone_number else without_transfers(config)
+    # Voxa's info agent answers strangers: it looks up nothing and leaves no tasks.
+    if (call.call_metadata or {}).get("route") == "info":
+        connectors = False
     return await with_connector_tools(session, call, config) if connectors else config
 
 
