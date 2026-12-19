@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 import jwt
@@ -19,6 +22,9 @@ from control_plane.briefs import service
 from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
 from control_plane.db.session import get_session
 from control_plane.personal import notes, tasks
+from control_plane.personal.overnight import model as overnight_model
+from control_plane.personal.overnight import service as overnight
+from control_plane.personal.overnight.schemas import Allow, ListCreate, ListOut, ListStart
 from control_plane.personal.schemas import (
     NoteCreate,
     NoteList,
@@ -40,10 +46,10 @@ from control_plane.personal.schemas import (
     VerifyOut,
 )
 from control_plane.scheduler.dialer import fire_now
-from control_plane.security import pin
+from control_plane.security import pin, ratelimit
 from control_plane.services.bootstrap import valid_timezone
 from control_plane.services.telephony import TelephonyError, normalise_number
-from control_plane.tenancy.queries import NotFound, require_scoped
+from control_plane.tenancy.queries import NotFound, require_scoped, tenant_key
 from control_plane.verification import service as verification
 from core.config.languages import BY_CODE
 from core.config.settings import get_settings
@@ -393,6 +399,70 @@ async def update_task(task_id: str, payload: TaskUpdate, user_id: UserId, sessio
 @router.delete("/tasks/{task_id}", response_model=None, status_code=204)
 async def delete_task(task_id: str, user_id: UserId, session: Db) -> None:
     await session.delete(await tasks.get(session, task_id, user_id=user_id))
+
+
+# -- overnight ----------------------------------------------------------------
+
+
+@contextmanager
+def _conflicts() -> Iterator[None]:
+    try:
+        yield
+    except (overnight.Conflict, notes.LimitReached) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/overnight", response_model=list[ListOut])
+async def list_overnight(
+    user_id: UserId, session: Db, limit: int = Query(default=10, ge=1, le=50)
+) -> Any:
+    """What was left to the assistant, newest first: what is done, what needs the user, what failed."""
+    return await overnight.recent(session, user_id=user_id, limit=limit)
+
+
+@router.post("/overnight", response_model=ListOut, status_code=201)
+async def add_overnight(payload: ListCreate, user_id: UserId, session: Db) -> Any:
+    """Store a list and say what each item would do. Nothing runs before ``/start``."""
+    allowed = await ratelimit.hit(
+        session, tenant_key("overnight.lists"), limit=20, window_s=ratelimit.DAY_S, now=system_clock.now()
+    )
+    if not allowed:
+        raise HTTPException(429, "That is as many lists as you can make in a day.")
+    batch_id = str(uuid.uuid4())
+    await session.commit()  # the model may take half a minute
+    items = await overnight_model.suggest(batch_id, payload.items, user_id=user_id)
+    batch = await overnight.add(session, items, user_id=user_id, allowed=False, batch_id=batch_id)
+    return await overnight.view(session, batch)
+
+
+@router.post("/overnight/{list_id}/start", response_model=ListOut)
+async def start_overnight(list_id: str, payload: ListStart, user_id: UserId, session: Db) -> Any:
+    """Start it, with the user's yes to the actions they name. The others are held and asked about."""
+    with _conflicts():
+        return await overnight.view(
+            session, await overnight.start(session, list_id, payload.allow, user_id=user_id)
+        )
+
+
+@router.post("/overnight/{list_id}/stop", response_model=ListOut)
+async def stop_overnight(list_id: str, user_id: UserId, session: Db) -> Any:
+    with _conflicts():
+        return await overnight.view(session, await overnight.stop(session, list_id, user_id=user_id))
+
+
+@router.post("/overnight/items/{item_id}/allow", response_model=ListOut)
+async def allow_overnight(item_id: str, payload: Allow, user_id: UserId, session: Db) -> Any:
+    """Say yes to a held item. It runs now."""
+    with _conflicts():
+        return await overnight.view(
+            session, await overnight.allow(session, item_id, payload.action_hash, user_id=user_id)
+        )
+
+
+@router.post("/overnight/items/{item_id}/dismiss", response_model=ListOut)
+async def dismiss_overnight(item_id: str, user_id: UserId, session: Db) -> Any:
+    with _conflicts():
+        return await overnight.view(session, await overnight.dismiss(session, item_id, user_id=user_id))
 
 
 # -- calls --------------------------------------------------------------------

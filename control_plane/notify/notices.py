@@ -115,7 +115,12 @@ def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
 
 
 def _report(p: dict[str, Any], _tz: str | None) -> Notice:
-    return Notice("Your report is ready", "Your assistant has finished the tasks you left it. Open the dashboard.")
+    parts = []
+    for key, title in (("done", "Done"), ("needs_you", "Needs you"), ("failed", "Not done")):
+        if items := [str(item)[:120] for item in p.get(key) or []]:
+            parts.append("\n".join([f"{title}:", *(f"- {item}" for item in items)]))
+    parts.append("The answers, and anything that needs your yes, are on the Overnight page of the dashboard.")
+    return Notice("What your assistant did for you", "\n\n".join(parts))
 
 
 def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
