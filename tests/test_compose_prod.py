@@ -156,6 +156,7 @@ def test_limits_protect_the_worker(services) -> None:
     assert "cpus" not in services["worker"]
     assert all(0 < services[name]["cpus"] <= 1 for name in others)
     assert services["worker"]["oom_score_adj"] < 0
+    assert services["postgres"]["oom_score_adj"] < 0
     # A stop during a call must outlast the longest call (MAX_CALL_SECONDS).
     grace = re.fullmatch(r"(\d+)m0s", services["worker"]["stop_grace_period"])
     assert int(grace[1]) * 60 > Settings.model_fields["max_call_seconds"].default
@@ -179,6 +180,11 @@ def test_images_are_pinned_or_tagged_by_release(services) -> None:
         assert services[name]["image"] == "voxa-ai-app:unreleased"
     for name in ("caddy", "postgres"):
         assert re.search(r":\d+\.\d+\.\d+-", services[name]["image"]), name
+
+
+def test_postgres_is_healthy_only_once_it_listens_on_tcp(services) -> None:
+    """The temporary server that sets up a new volume answers on the socket."""
+    assert "-h 127.0.0.1" in services["postgres"]["healthcheck"]["test"][-1]
 
 
 def test_embedder_is_only_a_definition_until_b1(services) -> None:

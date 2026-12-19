@@ -598,3 +598,47 @@ def test_start_tells_a_failed_check_from_a_service_that_is_down(upgraded) -> Non
     assert "All services are running" in result.stderr
     result = upgraded.run("first_upgrade.sh", "start", FAKE_FAIL="180 worker")
     assert "Not every service started" in result.stderr
+
+
+# --------------------------------------------------------------------------- #
+#  Around the scripts
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("arrives", [True, False], ids=["in time", "never"])
+def test_smoke_waits_for_the_first_certificate(server, arrives) -> None:
+    shutil.copy(ROOT / "deploy" / "smoke.sh", server.root / "deploy")
+    server.tool("sleep", f'#!/bin/bash\necho "$1" >> "{server.fake}/slept"\n')
+    ready = 3 if arrives else 999
+    server.tool(
+        "curl",
+        f'#!/bin/bash\n[ "$(wc -l < "{server.fake}/slept" 2>/dev/null || echo 0)" -ge {ready} ] '
+        "&& echo -n 200 || { echo -n 000; exit 35; }\n",
+    )
+    result = server.run("smoke.sh")
+    slept = [int(line) for line in (server.fake / "slept").read_text().split()]
+    assert ("ok:   health" in result.stdout) is arrives
+    assert sum(slept) == (15 if arrives else 120)
+
+
+def test_systemd_runs_installed_copies() -> None:
+    """Units must survive a checkout without deploy/, and root must not run a user's file."""
+    units = list((ROOT / "deploy" / "systemd").glob("*.service"))
+    assert len(units) == 2
+    for unit in units:
+        (command,) = [x for x in unit.read_text().splitlines() if x.startswith("ExecStart=")]
+        assert command.startswith("ExecStart=/usr/local/"), unit
+
+
+def test_the_installed_backup_works_without_a_deploy_directory(server) -> None:
+    installed = server.root.parent / "installed"
+    (server.root / "deploy").rename(installed)
+    result = subprocess.run(
+        ["bash", str(installed / "backup.sh"), "daily"],
+        env={**server.env, "VOXA_ROOT": str(server.root)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(list(server.backups.glob("daily-*.dump"))) == 1
