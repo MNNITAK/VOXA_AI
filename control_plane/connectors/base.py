@@ -199,6 +199,10 @@ class ConnectorTool(ABC):
     #: text cannot act without the caller's yes. Set False only for tools whose
     #: every result is a fixed sentence.
     returns_content: bool = True
+    #: The assistant may use it for work that it does later, with nobody to ask
+    #: (§11.1 P4). Off unless a tool says so, and never for one that leads to a
+    #: phone call or a payment.
+    deferrable: bool = False
     #: Uses per workspace and day, for tools that spend platform credentials.
     daily_quota: int | None = None
     #: A limit that all workspaces share and that never resets:

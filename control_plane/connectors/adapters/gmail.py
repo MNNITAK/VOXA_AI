@@ -43,6 +43,7 @@ class SendEmail(ConnectorTool):
     name = "email.send"
     description = "Send an email from the account owner's Gmail address."
     tier = RiskTier.EXTERNAL_SEND
+    deferrable = True
     returns_content = False
     parameters = _MESSAGE
 
@@ -72,6 +73,7 @@ class DraftEmail(ConnectorTool):
     name = "email.draft"
     description = "Save an email as a draft in the account owner's Gmail, without sending it."
     tier = RiskTier.DRAFT
+    deferrable = True
     parameters = _MESSAGE
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
@@ -82,6 +84,7 @@ class EmailSummaries(ConnectorTool):
     name = "email.summaries"
     description = "Say who wrote to the account owner lately and what about."
     tier = RiskTier.READ
+    deferrable = True
     parameters = {
         "type": "object",
         "properties": {
