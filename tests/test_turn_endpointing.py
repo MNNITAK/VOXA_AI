@@ -527,3 +527,35 @@ def test_agent_activity_does_not_touch_endpointing_silence():
     before = det._last_speech_at
     det.mark_agent_active(time.monotonic() + 1.0)
     assert det._last_speech_at == before
+
+
+# --------------------------------------------------------------------------- #
+#  Voice without words
+# --------------------------------------------------------------------------- #
+
+
+def _under_noise(det: TurnDetector, text: str, *, interims: bool, for_ms: int) -> str | None:
+    """``text`` arrives, then bursts keep the VAD latched. The commit reason, if any."""
+    if interims:
+        det.on_transcript(Transcript(text=text, is_final=False))
+    det.on_transcript(Transcript(text=text, is_final=True, endpoint=True))
+    for _ in range(0, for_ms, 200):
+        advance(det, 200)
+        # A burst cancels the provider's endpoint: somebody is speaking.
+        det.on_vad(speech(consecutive_speech=5))
+        if (decision := det.evaluate()).should_commit:
+            return decision.reason
+    return None
+
+
+def test_noise_does_not_hold_a_finished_turn_open() -> None:
+    assert _under_noise(detector(), "Friday at four.", interims=True, for_ms=1_800) is None
+    assert _under_noise(detector(), "Friday at four.", interims=True, for_ms=2_400) == "wordless_voice"
+
+
+def test_without_interims_a_caller_who_goes_on_is_given_longer() -> None:
+    """Their next words come only when they pause."""
+    assert _under_noise(detector(), "Haan.", interims=False, for_ms=3_800) is None
+    assert _under_noise(detector(), "Haan.", interims=False, for_ms=4_400) == "wordless_voice"
+    long = "So what happened on Friday was this."
+    assert _under_noise(detector(), long, interims=False, for_ms=9_000) is None

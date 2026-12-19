@@ -95,6 +95,9 @@ class TurnDecision:
     #: The caller's last voiced frame → this commit, VAD hangover included.
     #: 0 when the VAD never heard the turn (a caller below its threshold).
     endpoint_ms: float = 0.0
+    #: When the first and the last word of :attr:`text` arrived.
+    first_word_at: float = 0.0
+    last_word_at: float = 0.0
 
 
 @dataclass
@@ -145,11 +148,25 @@ class TurnDetector:
     #: Last frame of this turn that sounded like speech. Unlike
     #: `_last_speech_at` it does not advance during the hangover.
     _last_voiced_at: float | None = None
+    _first_word_at: float = 0.0
+    _last_word_at: float = 0.0
+    #: This call's STT sends words while the caller is still speaking.
+    _streams_interims: bool = False
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
     #: the reverse case where background noise keeps VAD latched on.
     VAD_DISAGREEMENT_GRACE_MS: float = 400.0
+
+    #: Voice without new words for this long is not the caller going on, so it
+    #: does not keep their turn open. Otherwise bursts of noise, each of which
+    #: cancels the provider's endpoint, can hold it until ``max_turn_ms``.
+    WORDLESS_VOICE_MS: float = 2_000.0
+    #: The same for an STT that sends only finals: there, a whole sentence can be
+    #: on its way. Longer, and only after a few words, which somebody in the
+    #: middle of a long explanation has usually passed.
+    WORDLESS_VOICE_FINALS_ONLY_MS: float = 4_000.0
+    FEW_WORDS: int = 3
 
     #: After committing a turn, how long a provider endpoint alone is not
     #: trusted to commit another. Stops one continuous utterance being
@@ -225,6 +242,7 @@ class TurnDetector:
             self._begin_turn(time.monotonic())
             self.state = TurnState.USER_SPEAKING
 
+        words_before = len(self.current_text.split())
         if transcript.is_final:
             self._final_segments.append(transcript.text.strip())
             self._interim = ""
@@ -233,6 +251,11 @@ class TurnDetector:
                 self._endpoint_pending_since = time.monotonic()
         else:
             self._interim = transcript.text.strip()
+            self._streams_interims = True
+        if len(self.current_text.split()) > words_before:
+            self._last_word_at = time.monotonic()
+            if not words_before:
+                self._first_word_at = self._last_word_at
 
     def _begin_turn(self, now: float) -> None:
         self._final_segments.clear()
@@ -281,6 +304,18 @@ class TurnDetector:
 
         if not text:
             return TurnDecision()
+
+        if self._vad_speech:
+            wordless_ms = (now - self._last_word_at) * 1000
+            if self._streams_interims:
+                noise = wordless_ms >= max(self.WORDLESS_VOICE_MS, self._endpoint_floor_ms(text))
+            else:
+                noise = (
+                    wordless_ms >= self.WORDLESS_VOICE_FINALS_ONLY_MS
+                    and len(text.split()) <= self.FEW_WORDS
+                )
+            if noise:
+                return self._commit(text, "wordless_voice", duration_ms)
 
         # The provider reported end-of-utterance. It is faster than our own
         # timer and worth acting on - but it is *evidence*, not a verdict.
@@ -391,6 +426,8 @@ class TurnDetector:
             language=self._language,
             duration_ms=duration_ms,
             endpoint_ms=(self._last_commit_at - voiced_at) * 1000 if voiced_at is not None else 0.0,
+            first_word_at=self._first_word_at,
+            last_word_at=self._last_word_at,
         )
         self._final_segments.clear()
         self._interim = ""
