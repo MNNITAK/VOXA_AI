@@ -17,7 +17,7 @@ from core.engine.tools.builtins import confirm, pin
 from core.nlp.affirm import classify
 from core.providers.base import ToolCall
 from tests import fakes
-from tests.fakes import quiet
+from tests.fakes import quiet, speech
 from tests.test_connector_wiring import Room
 from tests.test_engine import CREDENTIALS, _clean_state, build_config, start_transport  # noqa: F401 - autouse
 from worker import connector_tools
@@ -89,8 +89,11 @@ class Line:
         """The caller speaks, and the model answers with a tool call."""
         if tool:
             fakes.FakeLLM.next_tool_calls = [ToolCall(id="x", name=tool, arguments=arguments or {})]
-        self.session.events.emit(EventType.USER_SPEECH_STARTED)
-        await asyncio.sleep(0.2)  # as a recogniser takes
+        # Real sound: the engine, too, goes by when the voice began.
+        sound = speech(600) + quiet(300)
+        for at in range(0, len(sound), 640):
+            await self.session.push_audio(sound[at : at + 640])
+            await asyncio.sleep(0.02)
         fakes.FakeSTT.last_stream.inject(words)
 
     @property
@@ -122,11 +125,16 @@ async def test_the_caller_hears_the_readback_and_their_answer_decides(reply, sen
             assert line.sends == 1
 
 
-async def test_a_yes_over_the_readback_is_asked_for_again():
+@pytest.mark.parametrize("early", ["yes, send it", "yes"])
+async def test_a_yes_over_the_readback_is_asked_for_again(early):
     async with Line() as line:
         await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
         await line.until(lambda: line.session._floor_held and line.session.playback.played_ms > 100)
-        await line.say("yes", "confirm_action")
+        await line.say(early, "confirm_action")
+        if early == "yes":
+            # The engine ignores a bare "yes" here, so the caller repeats it.
+            await line.until(lambda: line.delivered == 1)
+            await line.say("yes")
         await line.until(lambda: line.delivered == 2)  # spoken a second time
         assert line.paths == ["execute"]
         await line.say("yes", "confirm_action")
