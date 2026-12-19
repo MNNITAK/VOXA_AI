@@ -27,20 +27,30 @@ import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import { useSession } from "@/lib/session";
 import { useStored } from "@/lib/storage";
-import type { Agent } from "@/lib/types";
+import type { Agent, Call } from "@/lib/types";
+
+/** A browser call the agent joined. Phone calls do not count as trying it here. */
+const isBrowserCall = (call: Call) =>
+  call.direction === "web" && call.started_at !== null && call.status !== "failed";
 
 export default function HomePage() {
   const t = useTranslations("home");
-  const { me } = useSession();
+  const { me, settled, error: sessionError, reload: reloadSession } = useSession();
   const workspace = useAsync(async () => {
-    const [agents, calls] = await Promise.all([api.agents.list(), api.calls.list({ limit: 1 })]);
-    return { agents, calls: calls.total };
+    const [agents, calls] = await Promise.all([api.agents.list(), api.calls.list({ limit: 50 })]);
+    let talked = calls.items.some(isBrowserCall);
+    if (!talked && calls.total > calls.items.length) {
+      talked = (await api.calls.list({ limit: 500 })).items.some(isBrowserCall);
+    }
+    return { agents, calls: calls.total, talked };
   }, []);
   const [hidden, setHidden] = useStored("voxa:home:start-hidden");
 
   const firstName = me?.user?.name?.trim().split(/\s+/)[0];
-  const data = workspace.data;
-  const started = Boolean(data && data.agents.length > 0 && data.calls > 0);
+  const data = me ? workspace.data : null;
+  // Everyone starts with a personal assistant, which is not set up yet.
+  const agents = (data?.agents ?? []).filter((agent) => agent.id !== me?.personal_agent_id);
+  const started = Boolean(data?.talked && agents.length > 0);
 
   return (
     <>
@@ -50,17 +60,23 @@ export default function HomePage() {
       />
 
       <div className="space-y-5">
-        {workspace.loading && !data ? (
+        {(workspace.loading && !workspace.data) || !settled ? (
           <Skeleton className="h-56" />
         ) : !data ? (
           <Card>
-            <ErrorState message={workspace.error ?? ""} onRetry={workspace.reload} />
+            <ErrorState
+              message={sessionError ?? workspace.error ?? ""}
+              onRetry={() => {
+                reloadSession();
+                workspace.reload();
+              }}
+            />
           </Card>
         ) : (
           !(started && hidden) && (
             <GettingStarted
-              agents={data.agents}
-              talked={data.calls > 0}
+              agents={agents}
+              talked={data.talked}
               onHide={started ? () => setHidden("1") : undefined}
             />
           )

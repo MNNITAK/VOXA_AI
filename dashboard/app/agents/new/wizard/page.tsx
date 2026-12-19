@@ -11,6 +11,7 @@ import {
   ButtonLink,
   Card,
   CardHeader,
+  ErrorState,
   Field,
   Input,
   Skeleton,
@@ -30,7 +31,7 @@ import type { AgentTemplate } from "@/lib/types";
 export default function WizardPage() {
   const router = useRouter();
   const toast = useToast();
-  const { data: templates, loading } = useAsync(() => api.templates.list(), []);
+  const { data: templates, loading, error, reload } = useAsync(() => api.templates.list(), []);
 
   const [chosen, setChosen] = useState<AgentTemplate | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -58,7 +59,17 @@ export default function WizardPage() {
     }
   };
 
-  if (loading) return <Skeleton className="h-64" />;
+  if (loading && !templates) return <Skeleton className="h-64" />;
+  if (!templates) {
+    return (
+      <>
+        <PageHeader title="Create your agent" />
+        <Card>
+          <ErrorState message={error ?? ""} onRetry={reload} />
+        </Card>
+      </>
+    );
+  }
 
   // -- step 1: what kind of business ------------------------------------
   if (!chosen) {
@@ -73,7 +84,7 @@ export default function WizardPage() {
         />
 
         <div className="grid gap-3 md:grid-cols-2">
-          {(templates ?? []).map((template) => (
+          {templates.map((template) => (
             <Card key={template.id} className="flex flex-col">
               <div className="flex items-start gap-2">
                 <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />

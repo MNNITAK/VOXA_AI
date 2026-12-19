@@ -10,10 +10,12 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { SignInButton, Show, UserButton } from "@clerk/nextjs";
 
+import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { LanguageSwitch } from "@/components/layout/LanguageSwitch";
 import { NAV_ICONS } from "@/components/layout/nav-icons";
 import { Badge, ButtonLink, Card, Dot, ErrorState, Skeleton, cx } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useAsync } from "@/lib/hooks";
 import { activeItem, isAdminPath, visibleSections, type NavItem, type NavSection } from "@/lib/nav";
 import { SessionProvider, useSession } from "@/lib/session";
 import { useStored } from "@/lib/storage";
@@ -43,13 +45,17 @@ export function Shell({ children, signIn }: { children: ReactNode; signIn: boole
 function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
   const t = useTranslations("shell");
   const pathname = usePathname();
-  const liveCalls = useLiveCalls();
+  const { code, reload } = useSession();
+  const refused = isSignupRefusal(code);
+  const liveCalls = useLiveCalls(!refused);
 
   // Remembers where the menu was opened, so following a link closes it.
   const [menuPath, setMenuPath] = useState<string | null>(null);
   const menuOpen = menuPath === pathname;
   const closeMenu = () => setMenuPath(null);
   const drawer = useDialog<HTMLDivElement>(menuOpen, closeMenu);
+
+  if (refused) return <SignupRefused code={code} onRetry={reload} />;
 
   const menu = <SideMenu pathname={pathname} liveCalls={liveCalls} signIn={signIn} />;
 
@@ -170,10 +176,11 @@ function Brand() {
 }
 
 /** Polled so the count is right on every page, not just the monitor. */
-function useLiveCalls(): number {
+function useLiveCalls(enabled: boolean): number {
   const [count, setCount] = useState(0);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     const tick = () => {
       if (document.hidden) return;
@@ -188,7 +195,7 @@ function useLiveCalls(): number {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [enabled]);
 
   return count;
 }
@@ -350,7 +357,7 @@ function NavLink({
 
 function HealthSummary() {
   const t = useTranslations("shell");
-  const { health } = useSession();
+  const { data: health } = useAsync(() => api.meta.health(), []);
   if (!health) return null;
 
   return (

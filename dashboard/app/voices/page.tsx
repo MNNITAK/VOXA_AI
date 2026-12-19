@@ -12,23 +12,33 @@ import {
   ButtonLink,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   Select,
   Skeleton,
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useAsync } from "@/lib/hooks";
 import { useSession } from "@/lib/session";
-import type { Language, ProviderInfo, Voice } from "@/lib/types";
+import type { Voice } from "@/lib/types";
 
 export default function VoicesPage() {
   const t = useTranslations("pages.voices");
   const toast = useToast();
   const { isAdmin } = useSession();
 
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [languages, setLanguages] = useState<Language[]>([]);
-  const [provider, setProvider] = useState("");
+  const catalogue = useAsync(async () => {
+    const [providers, defaults] = await Promise.all([api.providers.list("tts"), api.meta.defaults()]);
+    const listable = providers.filter((p) => p.supports_voice_listing);
+    // The voice new agents get, so one the platform supplies.
+    const usual = defaults.tts.links[0]?.provider;
+    return { listable, first: (listable.find((p) => p.id === usual) ?? listable[0])?.id ?? "" };
+  }, []);
+  const languages = useAsync(() => api.meta.languages(), []).data ?? [];
+  const [chosen, setProvider] = useState("");
+  const providers = catalogue.data?.listable ?? [];
+  const provider = chosen || (catalogue.data?.first ?? "");
   const [language, setLanguage] = useState("");
   const [search, setSearch] = useState("");
 
@@ -38,21 +48,9 @@ export default function VoicesPage() {
     error: string | null;
   } | null>(null);
   const requested = `${provider}:${language}`;
-  const loading = Boolean(provider) && result?.key !== requested;
+  const loading = catalogue.loading || (Boolean(provider) && result?.key !== requested);
   const voices = result?.voices ?? [];
   const error = result?.error ?? null;
-
-  useEffect(() => {
-    api.providers
-      .list("tts")
-      .then((list) => {
-        const listable = list.filter((p) => p.supports_voice_listing);
-        setProviders(listable);
-        if (listable.length) setProvider(listable[0].id);
-      })
-      .catch(() => {});
-    api.meta.languages().then(setLanguages).catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!provider) return;
@@ -128,6 +126,10 @@ export default function VoicesPage() {
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
+      ) : catalogue.error ? (
+        <Card>
+          <ErrorState message={catalogue.error} onRetry={catalogue.reload} />
+        </Card>
       ) : error ? (
         <Card>
           <EmptyState

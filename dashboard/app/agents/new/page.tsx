@@ -2,28 +2,21 @@
 
 import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { AgentEditor } from "@/components/agents/AgentEditor";
 import { PageHeader } from "@/components/layout/Shell";
-import { ButtonLink, Skeleton, useToast } from "@/components/ui";
+import { ButtonLink, Card, ErrorState, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useAsync } from "@/lib/hooks";
 import type { AgentConfig } from "@/lib/types";
 
 export default function NewAgentPage() {
   const router = useRouter();
   const toast = useToast();
-  const [defaults, setDefaults] = useState<AgentConfig | null>(null);
-  const [saving, setSaving] = useState(false);
-
   // Seeded from the backend so the form always reflects the current schema.
-  useEffect(() => {
-    api.meta
-      .defaults()
-      .then(setDefaults)
-      .catch((err) => toast(err instanceof Error ? err.message : "Failed to load defaults", "danger"));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const { data: defaults, error, reload } = useAsync(() => api.meta.defaults(), []);
+  const [saving, setSaving] = useState(false);
 
   const save = async (name: string, description: string, config: AgentConfig) => {
     setSaving(true);
@@ -49,7 +42,11 @@ export default function NewAgentPage() {
         }
       />
 
-      {!defaults ? (
+      {!defaults && error ? (
+        <Card>
+          <ErrorState message={error} onRetry={reload} />
+        </Card>
+      ) : !defaults ? (
         <div className="space-y-4">
           <Skeleton className="h-32" />
           <Skeleton className="h-96" />

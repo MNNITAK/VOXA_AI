@@ -44,6 +44,12 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+
+  /** The API's machine-readable reason, e.g. `signup_closed`. */
+  get code(): string | null {
+    const code = (this.detail as { code?: unknown } | null)?.code;
+    return typeof code === "string" ? code : null;
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

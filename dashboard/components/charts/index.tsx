@@ -84,6 +84,17 @@ function useWidth(initial: number) {
   return [ref, width] as const;
 }
 
+/**
+ * Evenly spaced ticks whose labels are exact. Quarters of a small maximum round
+ * to the same label (0, 0, 1, 1, 1 calls) or to a wrong one.
+ */
+function niceTicks(max: number, format: (value: number) => string): number[] {
+  const exact = (value: number) =>
+    Math.abs(Number(format(value).replace(/[^\d.-]/g, "")) - value) < max / 1000;
+  const parts = [4, 5, 2].find((n) => exact(max / n) && exact((max / n) * (n - 1))) ?? 1;
+  return Array.from({ length: parts + 1 }, (_, i) => (i / parts) * max);
+}
+
 /** Room for one x label, and half the widest tooltip. */
 const LABEL_W = 52;
 const TOOLTIP_HALF = 80;
@@ -113,7 +124,7 @@ export function LineChart({
   const x = (i: number) => pad.left + (count === 1 ? plotW / 2 : (i / (count - 1)) * plotW);
   const y = (v: number) => pad.top + plotH - (v / max) * plotH;
 
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => t * max);
+  const ticks = niceTicks(max, format);
 
   if (!labels.length) {
     return <div className="py-10 text-center text-xs text-[var(--text-dim)]">No data yet</div>;

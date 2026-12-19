@@ -10,6 +10,8 @@ export interface AsyncState<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
+  /** The API's machine-readable reason for the error, when it gives one. */
+  code: string | null;
   /** The API answered 501: the feature is not built yet. Not a failure. */
   notBuilt: boolean;
   reload: () => void;
@@ -30,6 +32,7 @@ export function useAsync<T>(
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null);
   const [notBuilt, setNotBuilt] = useState(false);
   const [nonce, setNonce] = useState(0);
 
@@ -49,11 +52,13 @@ export function useAsync<T>(
         if (!cancelled) {
           setData(result);
           setError(null);
+          setCode(null);
           setNotBuilt(false);
         }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
+          setCode(err instanceof ApiError ? err.code : null);
           setNotBuilt(err instanceof ApiError && err.status === 501);
         }
       } finally {
@@ -81,7 +86,7 @@ export function useAsync<T>(
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
-  return { data, loading, error, notBuilt, reload };
+  return { data, loading, error, code, notBuilt, reload };
 }
 
 /** Debounce a rapidly-changing value (search inputs). */

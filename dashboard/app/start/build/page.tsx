@@ -32,6 +32,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, Sparkles, TriangleAlert } from "lucide-react";
 
+import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { FunnelPage } from "@/components/funnel/Steps";
 import { Badge, Button, ButtonLink, Field, Input, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -63,7 +64,7 @@ function businessNameFromUrl(raw: string): string {
 
 export default function BuildPage() {
   const router = useRouter();
-  const { data: templates, loading, error: loadError } = useAsync(() => api.templates.list(), []);
+  const { data: templates, loading, error: loadError, code, reload } = useAsync(() => api.templates.list(), []);
 
   const [website, setWebsite] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -136,6 +137,8 @@ export default function BuildPage() {
       </FunnelPage>
     );
   }
+
+  if (isSignupRefusal(code)) return <SignupRefused code={code} onRetry={reload} />;
 
   if (loadError || !template) {
     return (

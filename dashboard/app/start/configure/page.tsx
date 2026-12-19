@@ -15,7 +15,7 @@ import { Suspense, useEffect, useState } from "react";
 import { ArrowRight, Check, Upload } from "lucide-react";
 
 import { FunnelPage } from "@/components/funnel/Steps";
-import { Button, ButtonLink, Field, Spinner, Textarea } from "@/components/ui";
+import { Button, ButtonLink, ErrorState, Field, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Agent, AgentConfig } from "@/lib/types";
 
@@ -113,6 +113,8 @@ function ConfigureInner() {
             </ButtonLink>
           </div>
         </div>
+      ) : error ? (
+        <ErrorState message={error} onRetry={() => window.location.reload()} />
       ) : (
         <Spinner className="mx-auto" />
       )}

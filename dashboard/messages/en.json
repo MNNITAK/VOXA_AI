@@ -244,6 +244,18 @@
     "about": "What is Voxa AI?",
     "legal": "Terms and privacy"
   },
+  "signupRefused": {
+    "closed": {
+      "title": "Sign-up is closed for now",
+      "body": "You are signed in, but new accounts need an invitation. Ask the team for one, then check again."
+    },
+    "limit": {
+      "title": "No more new accounts today",
+      "body": "Many people signed up in the last 24 hours. Nothing is wrong with your account. Please try again tomorrow."
+    },
+    "retry": "Check again",
+    "signOut": "Sign out"
+  },
   "legal": {
     "title": "Terms and privacy",
     "status": "Not published yet",
@@ -252,9 +264,12 @@
     "points": {
       "a": "This is a beta for trying the product. Do not enter confidential information or real customer data.",
       "b": "You talk to an AI. Speech and text are processed by outside speech and language services.",
-      "c": "Calls and their transcripts are saved in your workspace.",
-      "d": "Exporting your data and deleting your account yourself are not available yet."
+      "c": "Transcripts are saved in your workspace. No audio is kept.",
+      "d": "An AI writes a summary of each call and picks out details the caller gives, such as a name or a reason for calling. Both are saved with the contact.",
+      "e": "Exporting your data and deleting your account yourself are not available yet."
     },
+    "contactTitle": "Contact",
+    "contactBody": "An address for questions and requests about your data will be added here.",
     "back": "Back to the start"
   },
   "errors": {

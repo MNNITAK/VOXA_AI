@@ -10,28 +10,35 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useState } from "react";
 import { ArrowRight } from "lucide-react";
 
 import { FunnelPage } from "@/components/funnel/Steps";
 import { CallPanel } from "@/components/voice/CallPanel";
-import { ButtonLink, Spinner } from "@/components/ui";
+import { ButtonLink, ErrorState, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
-import type { Agent } from "@/lib/types";
+import { useAsync } from "@/lib/hooks";
 
 function DemoInner() {
   const agentId = useSearchParams().get("agent");
-  const [agent, setAgent] = useState<Agent | null>(null);
+  const { data: agent, error, reload } = useAsync(
+    async () => (agentId ? api.agents.get(agentId) : null),
+    [agentId],
+  );
   const [hasCalled, setHasCalled] = useState(false);
-
-  useEffect(() => {
-    if (agentId) api.agents.get(agentId).then(setAgent).catch(() => {});
-  }, [agentId]);
 
   if (!agentId) {
     return (
       <FunnelPage step="demo" title="No agent yet">
         <ButtonLink href="/start/build">Build one first</ButtonLink>
+      </FunnelPage>
+    );
+  }
+
+  if (!agent && error) {
+    return (
+      <FunnelPage step="demo" title="Say hello">
+        <ErrorState message={error} onRetry={reload} />
       </FunnelPage>
     );
   }

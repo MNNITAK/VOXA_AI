@@ -41,7 +41,8 @@ export default function ContactsPage() {
       }),
     [query, stage, followUp],
   );
-  const { data: pipeline } = useAsync(() => api.contacts.pipeline(), []);
+  const stages = useAsync(() => api.contacts.pipeline(), []);
+  const pipeline = stages.data;
 
   const contacts = data?.items ?? [];
 
@@ -54,32 +55,41 @@ export default function ContactsPage() {
 
       {/* Clicking a tile filters the list, so the pipeline doubles as
           navigation rather than being decoration above a table. */}
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
-        <button
-          onClick={() => {
-            setStage("");
-            setFollowUp(false);
-          }}
-          className={cardCx(!stage && !followUp)}
-        >
-          <span className="text-lg font-semibold">{pipeline?.total ?? "—"}</span>
-          <span className="text-[11px] text-[var(--text-muted)]">Everyone</span>
-        </button>
-
-        {STAGES.map((key) => (
+      {stages.error && !pipeline ? (
+        // One message is enough when the list below failed too.
+        data && (
+          <Card className="mb-4">
+            <ErrorState message={stages.error} onRetry={stages.reload} />
+          </Card>
+        )
+      ) : (
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7">
           <button
-            key={key}
             onClick={() => {
-              setStage(stage === key ? "" : key);
+              setStage("");
               setFollowUp(false);
             }}
-            className={cardCx(stage === key)}
+            className={cardCx(!stage && !followUp)}
           >
-            <span className="text-lg font-semibold">{pipeline?.stages?.[key] ?? 0}</span>
-            <span className="text-[11px] text-[var(--text-muted)]">{titleCase(key)}</span>
+            <span className="text-lg font-semibold">{pipeline?.total ?? "—"}</span>
+            <span className="text-[11px] text-[var(--text-muted)]">Everyone</span>
           </button>
-        ))}
-      </div>
+
+          {STAGES.map((key) => (
+            <button
+              key={key}
+              onClick={() => {
+                setStage(stage === key ? "" : key);
+                setFollowUp(false);
+              }}
+              className={cardCx(stage === key)}
+            >
+              <span className="text-lg font-semibold">{pipeline ? (pipeline.stages[key] ?? 0) : "—"}</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{titleCase(key)}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -127,7 +137,13 @@ export default function ContactsPage() {
         </div>
       ) : error && !data ? (
         <Card>
-          <ErrorState message={error} onRetry={reload} />
+          <ErrorState
+            message={error}
+            onRetry={() => {
+              reload();
+              stages.reload();
+            }}
+          />
         </Card>
       ) : !contacts.length ? (
         <Card>
