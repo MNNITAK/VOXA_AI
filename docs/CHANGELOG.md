@@ -4,6 +4,14 @@ Newest first.
 
 ## Unreleased
 
+### Added (F4c, F4d Google)
+- connectors: Google Calendar (list, free/busy, add), Google Contacts (find by name)
+  and Gmail sending. Reading mail and drafts stay off (`GMAIL_READ`). Tested against a
+  fake Google only; setup steps are in docs/HUMAN_TODO.md.
+- api: one "Connect Google" sign-in for several services,
+  `GET /connectors/google/oauth/start?service=…`. `/connectors/oauth/complete` also
+  answers `connected` and `declined`, and `/connectors` a `group`.
+
 ### Added (C2 contracts for wave 2)
 - Migrations 0017–0019: leads with score history, follow-up runs and policies;
   knowledge sources, passages and fact sheets; quality-check runs. Contacts that

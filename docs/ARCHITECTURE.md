@@ -658,6 +658,8 @@ Adding a connector takes one file and one registry line.
 - The browser goes to the provider with `redirect_uri=https://$DOMAIN/connectors/callback`, a **dashboard page behind Clerk**.
 - The page POSTs `/api/v1/connectors/oauth/complete {state, code}` with the user's JWT and the cookie. The backend requires `state.user_id == scope.user_id`, `hash(cookie) == cookie_nonce_hash`, an unconsumed state and TTL ≤ 10 min. Any mismatch → 400 and an audit entry.
 - No unauthenticated OAuth callback exists.
+- **Connect Google** is one sign-in for several services: `GET /connectors/google/oauth/start?service=gcal&service=gmail` asks for exactly the permissions of those named. Each service becomes an account of its own with its own copy of the tokens, so each is removed and reconnected by itself. A permission left unticked leaves only its service out; `/oauth/complete` answers `connected` and `declined`. `ConnectorOut.group` is `google` for the services this works with.
+- Removing a Google account here does not revoke the grant at Google, which would end the other services too. When the user revokes it there, each service notices at its next use and reports as below.
 
 **Refresh.** A refresh that has started is finished even if the tool call that needed it times out: the provider may already have replaced the refresh token.
 
@@ -708,13 +710,20 @@ Per-user accounts unless noted.
 | W1-5 | `webhook` | Per-endpoint secret | tier per config; HMAC; pinned-IP SSRF guard | none |
 | W1-6 | `sheets` | Google OAuth `drive.file` | `sheets.append_row` (write), `sheets.read_range` (read); one spreadsheet, made on connecting | Shared Google app |
 | W1-7 | `spotify` | OAuth; flag `CONNECTOR_SPOTIFY=false` | play/queue/pause (write) | Spotify app + extended quota |
-| W2-8..11 | `gcal`, `gmail` (`email.send`; `email.draft` and `email.summaries` behind `GMAIL_READ=false`, as both need restricted scopes), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
+| W2-8..11 | `gcal`, `gmail` (`email.send`; `email.draft` and `email.summaries` behind `GMAIL_READ=false`, as both need restricted scopes), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` (not built) | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
 | W2-12 | `rail` | Platform RapidAPI | read, graceful failure | RapidAPI |
 | W2-13 | `notion` | User token | read/write | none |
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
 | int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
 | int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1); booking and payment links (B7) | — |
+
+**Google tools**
+- **`calendar.create_event`**: the event's id is a hash of title, start and end, and Google refuses a second event with the same id. So a retry after a lost answer, or the same request in a later call, adds nothing. An event deleted or moved in Google can be added again. For somebody other than the owner the id also holds the call, and a time that is taken is refused.
+- **`calendar.free_busy`** reads events instead of asking `freebusy.query`, which would need a wider permission, and answers with times only, never titles. Times carry their UTC offset; answers are on the clock of the question.
+- **`contact.resolve`** gives one match, asks about two or three, and asks for a surname above that.
+- **`email.send`** takes one address and at most 1,200 characters, because the caller hears all of it. Gmail has no way to refuse a repeat: one confirmation sends once, and a lost answer is reported as "may have gone through".
+- `ConnectorTool.problem(args, now)` refuses arguments that fit the schema but make no sense, before anything is read back.
 
 ---
 

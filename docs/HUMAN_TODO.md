@@ -114,21 +114,42 @@ connector shows as "not set up" and nothing else is affected.
 - [ ] **Public address.** Set `PUBLIC_BASE_URL=https://<domain>`. Google and Spotify
       send people back to `https://<domain>/connectors/callback`, so this must be the
       dashboard's address.
-- [ ] **Google (Sheets now; Calendar, Gmail, Contacts, Tasks later).**
-      1. console.cloud.google.com → new project → enable **Google Sheets API**.
-      2. Google Auth Platform → Branding: app name, support email, privacy policy link.
-         Audience: **External**. Data access: add only
-         `https://www.googleapis.com/auth/drive.file`.
-      3. Clients → Create → **Web application**. Authorised redirect URI, exactly:
-         `https://<domain>/connectors/callback`
-         (for local work also `http://127.0.0.1:3000/connectors/callback`).
-      4. Audience → **Publish app** ("In production"). In "Testing", connections stop
-         working after 7 days.
-      5. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
-      6. When Calendar, Contacts and Gmail are built: enable **Google Calendar API**,
-         **People API** and **Gmail API**, and add the scopes `calendar.events`,
-         `contacts.readonly` and `gmail.send` under Data access. Leave out
-         `gmail.compose` and `gmail.readonly`: they need a security assessment.
+- [ ] **Google: Calendar, Contacts, Gmail sending and Sheets.** About 15 minutes, in the
+      project **VOXA AI** that already serves Clerk sign-in. Add a **second** client for
+      this; do not touch or reuse the one Clerk uses.
+      1. console.cloud.google.com → choose **VOXA AI** at the top → APIs & Services →
+         Library. Enable these four: **Google Calendar API**, **People API**,
+         **Gmail API**, **Google Sheets API**.
+      2. Google Auth Platform → **Branding**: home page `https://voxa.voidcraft.work`, a
+         link to your privacy policy, authorised domain `voidcraft.work`.
+      3. Google Auth Platform → **Data access** → Add or remove scopes → paste these under
+         "Manually add scopes", then Add to table, Update and **Save**:
+         `https://www.googleapis.com/auth/calendar.events`
+         `https://www.googleapis.com/auth/contacts.readonly`
+         `https://www.googleapis.com/auth/gmail.send`
+         `https://www.googleapis.com/auth/drive.file`
+         Add no other Gmail scope: reading and drafts need a yearly security assessment.
+      4. Google Auth Platform → **Clients** → Create client → **Web application**, name
+         `Voxa connectors`. Leave "Authorised JavaScript origins" empty. Under
+         "Authorised redirect URIs" add exactly
+         `https://voxa.voidcraft.work/connectors/callback`
+         and for local work also `http://127.0.0.1:3000/connectors/callback`.
+         Create, then copy the client ID and the secret: the secret is shown only now.
+      5. Google Auth Platform → **Audience**: user type External, status **In
+         production** (Publish app if it says Testing). In Testing, every connection
+         stops after 7 days.
+      6. On the server set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in
+         `.env` and deploy. `DOMAIN` must be `voxa.voidcraft.work`. Leave `GMAIL_READ=false`.
+      7. Try it. There is no Connectors page yet, so while signed in to the dashboard open
+         `https://voxa.voidcraft.work/api/proxy/connectors/google/oauth/start?service=gcal&service=gcontacts&service=gmail`
+         and then, in the same browser within 10 minutes, the `authorization_url` it
+         shows. Google warns that the app is not verified: Advanced → Go to VOXA AI. Tick
+         **every** box. The page you return to lists what is connected.
+      8. **Before about 80 people have connected Google**, press Submit for verification
+         in the Verification Center. Until Google approves the scopes, at most 100 people
+         can ever accept them in this project. That number never resets, and reaching it
+         could also disturb sign-in, as it is the same project. Google will ask for a
+         short video of the consent screen and of each permission in use.
 - [ ] **Telegram bot.**
       1. In Telegram, message @BotFather: `/newbot`. Set `TELEGRAM_BOT_TOKEN` and
          `TELEGRAM_BOT_USERNAME` (without `@`).
