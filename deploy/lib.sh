@@ -40,6 +40,10 @@ DB_NAME=voiceos
 shield() {
   trap '' HUP INT TERM PIPE
   set +e
+  if [ -n "${STOPPING:-}" ] && kill -0 "$STOPPING" 2>/dev/null; then
+    tell "Interrupted while a service was stopping. Waiting for that to end: the worker lets running calls end first, up to 16 minutes."
+    wait "$STOPPING"
+  fi
 }
 # Says it on the terminal and, because that may be gone, in a file too.
 REPORT="$BACKUP_DIR/last-failure.log"
@@ -282,15 +286,29 @@ prune_releases() {
 
 # --- starting and stopping ---------------------------------------------------
 
+# unbroken COMMAND: a docker stop, in its own process group, so that a Ctrl-C
+# reaches this script but not the stop; `shield` then waits for it. Docker
+# finishes a stop that nobody waits for. Meanwhile the container counts as
+# running, `compose up` leaves it alone, and it is gone moments later. And a
+# second stop would make the worker quit at once, in the middle of its calls.
+unbroken() {
+  set -m
+  "$@" </dev/null &
+  STOPPING=$!
+  set +m
+  wait "$STOPPING"
+  STOPPING=""
+}
+
 # The order matters: the worker asks the control plane for every call's plan, so
-# it starts after it and stops before it. The file says that calls are down: a
-# container that is still waiting for its calls to end looks like a running one.
+# it starts after it and stops before it. The file says that calls are down:
+# a container that is still waiting for its calls to end looks like a running one.
 DOWN="$BACKUP_DIR/.calls-are-down"
 stop_apps() {
   touch "$DOWN"
   say "Stopping the worker (waits up to 16 minutes for running calls to end)"
-  compose stop worker </dev/null
-  compose stop control-plane dashboard </dev/null
+  unbroken compose stop worker
+  unbroken compose stop control-plane dashboard
 }
 
 start_apps() {

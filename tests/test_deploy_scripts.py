@@ -28,12 +28,18 @@ pg="$(cat "$FAKE/pg_volume" 2>/dev/null)"
 new=voxa_ai_voxa-pgdata
 # FAKE_SIGNAL="INT regex": like Ctrl-C, reaches the script and what it runs.
 group() { ps -o pgid= -p $$ | tr -d ' '; }
+[ -e "$FAKE/group" ] || group > "$FAKE/group" # the script's own: its first call is `docker info`
 if [ -e "$FAKE/signalled" ]; then
   [ "$(cat "$FAKE/signalled")" != "$(group)" ] || echo "$*" >> "$FAKE/exposed"
 elif [ -n "$FAKE_SIGNAL" ] && grep -qE -- "${FAKE_SIGNAL#* }" <<< "$*"; then
-  group > "$FAKE/signalled"
-  kill -s "${FAKE_SIGNAL%% *}" 0
-  sleep 1
+  cat "$FAKE/group" > "$FAKE/signalled"
+  # The real daemon finishes a stop that its client no longer waits for. Until
+  # then the container counts as running, and `up` leaves it alone.
+  case "$*" in *" stop worker")
+    (trap '' INT HUP TERM; sleep 3; rm -f "$FAKE/up/worker") </dev/null >/dev/null 2>&1 & ;;
+  esac
+  kill -s "${FAKE_SIGNAL%% *}" -- "-$(cat "$FAKE/group")"
+  case "$*" in *" stop worker") sleep 4 ;; *) sleep 1 ;; esac
 fi
 fails() { [ -n "$FAKE_FAIL" ] && grep -qE -- "$FAKE_FAIL" <<< "$1"; }
 if fails "$*"; then echo "$FAKE_ERROR" >&2; exit 1; fi
@@ -249,6 +255,7 @@ class Server:
         ).stdout.strip()
 
     def run(self, *command: str, answers: str = "", **env: str) -> subprocess.CompletedProcess[str]:
+        (self.fake / "group").unlink(missing_ok=True)
         return subprocess.run(
             ["bash", f"deploy/{command[0]}", *command[1:]],
             cwd=self.root,
@@ -565,6 +572,7 @@ def test_an_interrupted_deploy_brings_the_running_release_back(server, signal, m
     result = server.deploy(FAKE_SIGNAL=f"{signal} {moment}")
     assert result.returncode == SIGNALS[signal]
     assert "CALLS ARE DOWN" in result.stderr and "was started again" in result.stderr
+    time.sleep(3)  # longer than an abandoned stop takes
     for service in ("control-plane", "worker", "dashboard", "caddy"):
         assert (server.fake / "up" / service).read_text().strip() == first
     # A second Ctrl-C would reach every process in the script's own group.
@@ -601,6 +609,23 @@ def test_an_interrupted_script_says_what_state_things_are_in(server, signal, com
     )
     assert result.returncode == SIGNALS[signal]
     assert says in result.stderr and advice in result.stderr.splitlines()[-1]
+
+
+@pytest.mark.parametrize("command", ["deploy.sh", "rollback.sh"])
+def test_an_interrupt_never_stops_the_worker_twice(server, command) -> None:
+    """A second SIGTERM makes livekit-agents quit at once, and cuts the running calls."""
+    assert server.deploy().returncode == 0
+    server.commit()
+    assert server.deploy().returncode == 0
+    server.forget_calls()
+    answer = command.removesuffix(".sh") + "\n"
+    result = server.run(command, answers=answer, FAKE_SIGNAL="INT stop worker")
+    assert result.returncode == 130
+    assert "lets running calls end" in result.stderr
+    assert len([call for call in server.calls() if call.endswith(" stop worker")]) == 1
+    # The advice comes when it is safe to follow: the stop is over.
+    if command == "rollback.sh":
+        assert not (server.fake / "up" / "worker").exists()
 
 
 def test_a_rollback_interrupted_in_its_restore_knows_whether_calls_are_down(server) -> None:
