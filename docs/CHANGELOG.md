@@ -16,6 +16,16 @@ Newest first.
 - tests: isolation matrix over every mounted route; a new route fails it until
   registered in `tests/isolation/registry.py`.
 
+### Security (W0-T tenancy)
+- Guard: an `OR` in a raw SQL fragment cancelled the workspace filter. Raw
+  fragments, word operators, `FULL JOIN` and writes inside a SELECT are refused
+  in a tenant scope, and every query block needs its own filter.
+- Guard: links are checked in upserts, `execute(update(...), params)` and
+  relationships without a backref. A flushed attribute cannot be a subquery.
+- Guard: a tenant scope cannot change its own admin flag or trust level, read
+  `platform_dnc`, or use a job key another workspace could guess.
+- An unexpected duplicate answers 409 without the database's message.
+
 ### Changed (W0-T tenancy)
 - **Breaking:** `/credentials*`, `/providers/health*`, `/providers/test-chain`,
   `/providers/profiles*`, `POST` and `DELETE /numbers` and

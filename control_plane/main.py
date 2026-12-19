@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
 from control_plane.api.registry import mount_routers
 from control_plane.auth import get_auth_provider
@@ -121,6 +122,22 @@ async def foreign_reference(_: Request, exc: CrossTenantReference) -> JSONRespon
     have looked the id up with ``require_scoped``, so it is logged as a bug."""
     logger.error("unchecked reference refused: %s", exc)
     return JSONResponse({"detail": "not found"}, status_code=404)
+
+
+@app.exception_handler(IntegrityError)
+async def conflict(_: Request, exc: IntegrityError) -> JSONResponse:
+    """A duplicate, or a row something else still needs, that no route expected.
+
+    The database's message names the value and its row, possibly another
+    workspace's: neither it nor the parameters are answered or logged.
+    """
+    state = getattr(exc.orig, "sqlstate", None)
+    cause = getattr(exc.orig, "__cause__", None)
+    name = getattr(cause, "constraint_name", None)
+    logger.error("constraint %s violated (%s)", name, state)
+    if state in ("23505", "23503"):  # unique, foreign key
+        return JSONResponse({"detail": "That conflicts with existing data."}, status_code=409)
+    return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
 
 
 @app.get("/health", tags=["meta"])

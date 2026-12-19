@@ -154,6 +154,11 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 **Guard (`tenancy/guard.py`)**, two layers: the ORM hooks below make statements correct, and `before_cursor_execute` on the engine reads the final SQL and refuses any statement naming a tenant table without its workspace filter. Core tables, raw SQL and bulk helpers therefore fail in a tenant scope.
 - `workspaces` and `users` are confined too: a tenant sees its own one row of each.
 - Links are checked: a flushed or updated column that holds a tenant row's id (foreign key, or listed in `SOFT_REFERENCES`) must name a row of the same workspace, else `CrossTenantReference` (404). A test fails on an `*_id` column nobody classified.
+- The SQL layer reads each query block (SELECT, UPDATE, DELETE) by itself: every tenant table in it needs its own filter as a whole `AND` condition of that block's `WHERE` or `JOIN ... ON`. A filter in an `OR`, a `NOT` or another block does not count.
+- Refused in a tenant scope because they could cancel a filter that is there: raw fragments (`text()`, `literal_column()`), word operators such as `.op("OR")`, `FULL JOIN`, a write inside a SELECT or CTE, and a subquery as an attribute value in a flush. Run the query first, or write it with column expressions; `func.timezone()` replaces `AT TIME ZONE`.
+- A tenant scope cannot set the columns that decide what it may do (`users.is_platform_admin`, `workspaces.trust_level`, …: `_PLATFORM_OWNED`).
+- `jobs.idempotency_key` is unique across workspaces: in a tenant scope it must come from `tenancy.queries.tenant_key()`.
+- Never `yield` from an async generator inside `system_scope`: the consumer's code runs in it too.
 - Refused even though harmless, to stay simple: `UPDATE … FROM` / `DELETE … USING` a second tenant table (use an `IN` subquery), `INSERT … SELECT`, `select(exists())` at top level.
 - Known ways around, all explicit: `system_scope`, `platform_read`, a second engine or `make_transient*` (both banned by test), the database driver itself.
 - `do_orm_execute`:
@@ -167,6 +172,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - Every table carries exactly one marker (test), except `workspaces` and `users`.
 - `PlatformMixin` marks platform tables: `credentials`, `provider_profiles`, `platform_dnc`, `dnd_registry`, `system_flags`, `rate_limits`, `usage_ledger_global` view, `webhook_receipts`.
 - Platform tables are writable only in `system_scope`, which `/admin/*` routes run in. A tenant request that has to write one (rate limits, platform DNC) enters `system_scope` around just that write.
+- A tenant scope may read platform tables, except `platform_dnc`, which tells one tenant about another: `platform_read()` only (`_CROSS_TENANT`).
 - Raw `text()` SQL on tenant tables is banned except in `scheduler/claim.py` and migrations (AST test). `compliance/` uses the ORM plus `platform_read()`.
 - Child tables gain `workspace_id`: `campaign_contacts`, `vad_chunks`, `vad_sessions` (exists), `brief_attempts`, `webhook_deliveries`, `lead_score_history`, `knowledge_chunks`, `deferred_task_runs`, `sim_results`.
 

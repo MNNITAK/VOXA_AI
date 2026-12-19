@@ -55,6 +55,14 @@ async def require_scoped(
     return row
 
 
+def tenant_key(key: str) -> str:
+    """``key`` made the current workspace's own, for a column that is unique across
+    the platform (``jobs.idempotency_key``). The guard refuses one without it."""
+    scope = get_scope()
+    owner = "platform" if isinstance(scope, SystemScope) else scope.workspace_id
+    return f"{owner}:{key}"
+
+
 async def locate(session: AsyncSession, model: type[AnyModel], obj_id: str) -> AnyModel | None:
     """A row of any workspace, for system code that knows only its id.
 

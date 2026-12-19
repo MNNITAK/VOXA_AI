@@ -12,6 +12,13 @@ A task started with ``asyncio.create_task`` copies the scope it was started in
 and keeps it. Start long-lived loops outside any request, and let them enter
 their own scope per row.
 
+Do not ``yield`` from an async generator inside ``with system_scope(...)`` (or
+``with_scope``): the generator shares its consumer's context, so the consumer's
+loop body runs in that scope too, and keeps it after a ``break``. Collect the
+rows first, leave the scope, then yield. A pytest fixture or FastAPI dependency
+that yields has the same problem; request scopes are reset by
+``tenancy.middleware``.
+
 The guard (:mod:`control_plane.tenancy.guard`) reads :data:`current` on every
 statement and fails closed with :class:`ScopeMissing`.
 """
@@ -34,7 +41,8 @@ class Scope:
 
 @dataclass(frozen=True)
 class SystemScope:
-    #: Why this code runs unscoped, e.g. ``scheduler.dial_loop``; logged and audited.
+    #: Why this code runs unscoped, e.g. ``scheduler.dial_loop``. For the reader and for
+    #: error messages; nothing logs or audits it.
     reason: str
 
 
@@ -64,7 +72,12 @@ def require_tenant_scope() -> Scope:
 
 @contextmanager
 def with_scope(workspace_id: str, *, user_id: str | None = None, is_admin: bool = False) -> Iterator[Scope]:
-    """Enter a tenant scope (used by jobs to re-enter the scope of the row they process)."""
+    """Enter a tenant scope (used by jobs to re-enter the scope of the row they process).
+
+    ``user_id`` is not looked up here. The guard compares it with the workspace's
+    owner on use: a user who does not own the workspace reads no ``users`` row and
+    cannot be written into a ``user_id`` column.
+    """
     scope = Scope(workspace_id=workspace_id, user_id=user_id, is_admin=is_admin)
     token = current.set(scope)
     try:

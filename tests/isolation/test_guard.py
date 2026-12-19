@@ -12,9 +12,10 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, func, insert, select, text, union_all, update
+from sqlalchemy import delete, false, func, insert, literal_column, select, text, true, union_all, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import aliased, joinedload, selectinload
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased, joinedload, load_only, relationship, selectinload
 
 from control_plane.db.models import (
     Agent,
@@ -26,12 +27,15 @@ from control_plane.db.models import (
     Credential,
     Event,
     Job,
+    Note,
     PhoneNumber,
+    PlatformDnc,
     SystemFlag,
     User,
     Workspace,
 )
 from control_plane.db.session import engine, session_scope
+from control_plane.main import conflict
 from control_plane.tenancy import current, system_scope, with_scope
 from control_plane.tenancy.guard import (
     _FILTER_COLUMN,
@@ -41,7 +45,7 @@ from control_plane.tenancy.guard import (
     UnguardedStatement,
 )
 from control_plane.tenancy.platform import platform_read
-from control_plane.tenancy.queries import NotFound, get_scoped, locate, require_scoped
+from control_plane.tenancy.queries import NotFound, get_scoped, locate, require_scoped, tenant_key
 from control_plane.tenancy.scope import ScopeMissing
 from tests.db import system_session
 from tests.isolation.registry import phone
@@ -56,7 +60,8 @@ class Side:
         self.ws, self.user = str(uuid.uuid4()), str(uuid.uuid4())
         async with system_session() as s:
             s.add_all([
-                Workspace(id=self.ws, name=self.ws), User(id=self.user, external_id=self.user),
+                User(id=self.user, external_id=self.user),
+                Workspace(id=self.ws, name=self.ws, owner_user_id=self.user),
             ])
             await s.flush()
             self.agent = await self._add(s, Agent(name="x", config={}))
@@ -222,6 +227,94 @@ async def test_sql_the_orm_cannot_filter_is_refused(mine, statement):
                 await (await session.connection()).execute(select(Agent.__table__))
 
 
+T, C = Agent.__table__, Call.__table__
+_raw = text("is_active OR name = 'nope'")
+_mine = Agent.workspace_id  # compared with the caller's own workspace below
+
+#: Constructs that could make a filter that is there mean nothing. Built from
+#: ``(mine, theirs)``.
+REFUSED = {
+    "text or": lambda m, t: select(Agent.id).where(_raw),
+    "text or beside the filter": lambda m, t: select(Agent.id).where(_mine == m.ws).where(_raw),
+    "text in parentheses": lambda m, t: select(Agent.id).where(text("(is_active OR true)")),
+    "text in a join": lambda m, t: select(Agent.id).join(Call, text("true OR calls.id = ''")),
+    "text in order by": lambda m, t: select(Agent.id).order_by(text("(SELECT 1)")),
+    "literal_column": lambda m, t: select(Agent.id).where(literal_column("true OR is_active")),
+    "op('OR')": lambda m, t: select(Agent.id).where((Agent.name == "x").op("OR")(true())),
+    "comment operator": lambda m, t: select(Agent.id).where((Agent.name == "x").op("= ''--")("")),
+    "text in update": lambda m, t: update(Agent).where(_raw).values(name="hit"),
+    "text in delete": lambda m, t: delete(CampaignContact).where(text("status = '' OR true")),
+    "text in an upsert": lambda m, t: pg_insert(Agent)
+    .values(id=t.agent, name="x", config={}, workspace_id=m.ws)
+    .on_conflict_do_update(index_elements=["id"], set_={"name": "hit"}, where=text("true OR true")),
+    "full join": lambda m, t: select(Agent.id).select_from(Credential).join(Agent, false(), full=True),
+    "insert in a cte": lambda m, t: select(
+        insert(Contact).values(id="c", phone_number=phone(), workspace_id=t.ws)
+        .returning(Contact.id).cte("w").c.id
+    ),
+    "update as, in a cte": lambda m, t: select(
+        update(aliased(Contact)).values(name="hit").returning(Contact.id).cte("w").c.id
+    ),
+    # The outer query's own filter must not vouch for the Core table's.
+    "core table in a cte": lambda m, t: select(Agent.id, (c := select(T.c.workspace_id).cte()).c[0])
+    .join(c, true()).where(_mine == m.ws),
+    "core alias in a subquery": lambda m, t: select(
+        Agent.id, select(func.max(T.alias("agents").c.id)).scalar_subquery()
+    ).where(_mine == m.ws),
+    "core table, filter in an or": lambda m, t: select(
+        Agent.id, select(func.max(C.c.id)).where((C.c.workspace_id == m.ws) | true()).scalar_subquery()
+    ),
+    "core table, filter negated": lambda m, t: select(
+        Agent.id, select(func.max(C.c.id)).where(~(C.c.workspace_id == m.ws).self_group()).scalar_subquery()
+    ),
+    "core table, filter on an outer join": lambda m, t: select(
+        Agent.id,
+        select(func.max(C.c.id))
+        .select_from(C.outerjoin(Credential.__table__, C.c.workspace_id == m.ws)).scalar_subquery(),
+    ),
+    "database-qualified name": lambda m, t: text(f"SELECT * FROM {engine.url.database}.public.agents"),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+async def test_constructs_that_could_defeat_the_filter_are_refused(mine, theirs, name):
+    with mine.scope():
+        with pytest.raises((UnguardedStatement, CrossTenantWrite)):
+            async with session_scope() as session:
+                await session.execute(REFUSED[name](mine, theirs))
+    async with system_session() as session:
+        assert (await session.get(Agent, theirs.agent)).name == "x"
+        assert await session.get(CampaignContact, theirs.member) is not None
+
+
+async def test_a_database_qualified_name_is_recognised(mine):
+    with mine.scope():
+        async with engine.connect() as connection:
+            with pytest.raises(UnguardedStatement):
+                await connection.exec_driver_sql(
+                    f"SELECT * FROM {engine.url.database}.public.agents"
+                )
+
+
+async def test_a_user_who_does_not_own_the_workspace_is_not_its_user(mine, theirs):
+    with with_scope(mine.ws, user_id=theirs.user):
+        async with session_scope() as session:
+            assert (await session.execute(select(User.id))).scalars().all() == []
+    for scope in (with_scope(mine.ws, user_id=theirs.user), with_scope(mine.ws)):
+        with scope, pytest.raises(CrossTenantReference):
+            async with session_scope() as session:
+                session.add(Note(body="x", user_id=theirs.user))
+
+
+async def test_the_platform_do_not_call_list_needs_platform_read(mine):
+    with mine.scope():
+        async with session_scope() as session:
+            with platform_read():
+                await session.execute(select(PlatformDnc))
+            with pytest.raises(CrossTenantWrite):
+                await session.execute(select(PlatformDnc))
+
+
 # --------------------------------------------------------------------------- #
 #  Writes
 # --------------------------------------------------------------------------- #
@@ -339,6 +432,127 @@ async def test_references_to_another_workspace_are_refused(mine, theirs):
                     await session.execute(statement)
 
 
+async def test_references_are_checked_however_they_are_set(mine, theirs):
+    async with system_session() as session:
+        e164 = (await session.get(PhoneNumber, mine.number)).e164
+    row = {"id": str(uuid.uuid4()), "e164": e164, "workspace_id": mine.ws, "agent_id": mine.agent}
+    upsert = pg_insert(PhoneNumber).values(**row)
+    foreign = {"agent_id": theirs.agent}
+    with mine.scope():
+        for statement, params in (
+            (update(PhoneNumber), foreign),
+            (update(PhoneNumber).ordered_values((PhoneNumber.agent_id, theirs.agent)), None),
+            (upsert.on_conflict_do_update(index_elements=["e164"], set_=foreign), None),
+            (upsert.on_conflict_do_update(index_elements=["e164"], set_={PhoneNumber.agent_id: theirs.agent}), None),
+        ):
+            with pytest.raises(CrossTenantReference):
+                async with session_scope() as session:
+                    await session.execute(statement, params)
+        async with session_scope() as session:  # ``excluded`` repeats a checked value
+            await session.execute(upsert.on_conflict_do_update(
+                index_elements=["e164"], set_={"agent_id": upsert.excluded.agent_id}
+            ))
+    async with system_session() as session:
+        assert (await session.get(PhoneNumber, mine.number)).agent_id == mine.agent
+
+
+async def test_a_link_filled_in_by_the_flush_is_checked(mine, theirs):
+    """A relationship sets its column after ``before_flush``, and without a
+    backref the other row is not touched."""
+    Call.other_agent = relationship(Agent, foreign_keys=[Call.agent_id], overlaps="agent,calls")
+    try:
+        with system_scope("test"):
+            for new in (True, False):
+                async with session_scope() as session:
+                    agent = await locate(session, Agent, theirs.agent)
+                    call = Call(direction="web") if new else await locate(session, Call, mine.call)
+                    if not new:
+                        await session.refresh(call, ["other_agent"])
+                    with mine.scope():
+                        call.other_agent = agent
+                        session.add(call)
+                        with pytest.raises(CrossTenantReference):
+                            await session.flush()
+                    await session.rollback()
+    finally:
+        del Call.__mapper__._props["other_agent"]
+        type.__delattr__(Call, "other_agent")
+
+
+async def test_an_attribute_cannot_be_a_query(mine, theirs):
+    """A flush writes by primary key and gets no criteria."""
+    for value in (
+        select(func.max(Contact.call_count) + 1).scalar_subquery(),
+        select(func.count(T.c.id)).scalar_subquery(),
+    ):
+        with mine.scope(), pytest.raises(UnguardedStatement):
+            async with session_scope() as session:
+                session.add(Contact(phone_number=phone(), call_count=value))
+    with mine.scope():  # arithmetic on the row itself is fine
+        async with session_scope() as session:
+            contact = await require_scoped(session, Contact, mine.contact)
+            contact.call_count = Contact.call_count + 1
+
+
+async def test_workspace_id_is_compared_with_the_stored_one(mine, theirs):
+    """Not loaded, or expired, must not read as unchanged."""
+    with system_scope("test"):
+        for options in ([load_only(Agent.name)], []):
+            async with session_scope() as session:
+                stmt = select(Agent).where(Agent.id == theirs.agent).options(*options)
+                agent = (await session.execute(stmt)).scalar_one()
+                if not options:
+                    session.expire(agent)
+                with mine.scope():
+                    agent.workspace_id = mine.ws
+                    with pytest.raises(CrossTenantWrite):
+                        await session.flush()
+                await session.rollback()
+
+
+async def test_a_tenant_cannot_promote_itself(mine):
+    with mine.scope():
+        for model, obj_id, field, value in (
+            (User, mine.user, "is_platform_admin", True),
+            (Workspace, mine.ws, "trust_level", "approved"),
+        ):
+            async with session_scope() as session:
+                setattr(await session.get(model, obj_id), field, value)
+                with pytest.raises(CrossTenantWrite):
+                    await session.flush()
+                await session.rollback()
+            with pytest.raises(CrossTenantWrite):
+                async with session_scope() as session:
+                    await session.execute(update(model).values(**{field: value}))
+
+
+async def test_job_keys_belong_to_a_workspace(mine, theirs):
+    """The column is unique across the platform: a bare key could block or
+    probe for another workspace's job."""
+    for side in (mine, theirs):
+        with side.scope():
+            async with session_scope() as session:
+                session.add(Job(kind="x", idempotency_key=tenant_key("same")))
+            async with session_scope() as session:
+                assert (await session.execute(select(func.count(Job.id)))).scalar_one() == 1
+            with pytest.raises(CrossTenantWrite):
+                async with session_scope() as session:
+                    session.add(Job(kind="x", idempotency_key="bare"))
+            with pytest.raises(CrossTenantWrite):
+                async with session_scope() as session:
+                    await session.execute(
+                        insert(Job).values(kind="x", workspace_id=side.ws, idempotency_key="bare")
+                    )
+
+
+async def test_an_unexpected_duplicate_answers_409_without_details():
+    cause = Exception("Key (idempotency_key)=(secret) already exists")
+    cause.sqlstate = "23505"
+    answer = await conflict(None, IntegrityError("INSERT", {"k": "secret"}, cause))
+    assert answer.status_code == 409
+    assert b"secret" not in answer.body
+
+
 # --------------------------------------------------------------------------- #
 #  System scope and platform_read
 # --------------------------------------------------------------------------- #
@@ -356,6 +570,21 @@ async def test_platform_read_reads_everything_and_writes_nothing(mine, theirs):
             assert found == {mine.ws}
     with pytest.raises(ScopeMissing), platform_read():
         pass
+
+
+async def test_pending_rows_are_saved_as_the_tenants_inside_platform_read(mine, theirs):
+    """The read flushes what is pending; that write is not the platform's."""
+    for agent, fails in ((mine.agent, False), (theirs.agent, True)):
+        with mine.scope():
+            async with session_scope() as session:
+                session.add(PhoneNumber(e164=phone(), agent_id=agent))
+                with platform_read():
+                    if fails:
+                        with pytest.raises(CrossTenantReference):
+                            await session.execute(select(Call.id))
+                        session.expunge_all()
+                    else:
+                        assert len((await session.execute(select(Call.id))).all()) > 1
 
 
 async def test_scoped_lookups_need_a_tenant_and_locate_needs_the_system(mine):
