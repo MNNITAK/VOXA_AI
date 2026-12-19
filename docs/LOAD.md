@@ -61,18 +61,23 @@ one per vCPU (at most 4) and starts a replacement whenever a call begins.
 
 **Estimate for the VM. Not measured there.** An e2 vCPU is a shared hyperthread; we assume it does a
 fifth of the work of an M5 core (the plausible range is a quarter to a seventh). A call then needs
-about half a vCPU. The worker stops taking calls at 70% of all vCPUs (livekit-agents' default), and a
-call dispatched after that rings with no agent.
+about half a vCPU. The other services (control plane, scheduler, Postgres, dashboard, Caddy) get half a
+vCPU in this budget, also an assumption: their `cpus` limits allow short bursts far above it, which
+`cpu_shares` settle in the worker's favour. Of the rest, 70% is for calls.
 
 | | e2-standard-2 | e2-standard-4 |
 |---|---|---|
-| CPU for calls (70%) | 1.4 vCPU | 2.8 vCPU |
-| **`MAX_CONCURRENT_CALLS`** | **2** | **5** |
-| Worker memory at that load: calls, warm processes, main process | about 0.9 GB | about 1.6 GB |
+| vCPUs, less the other services | 2 - 0.5 = 1.5 | 4 - 0.5 = 3.5 |
+| 70% of that for calls | 1.05 | 2.45 |
+| **`MAX_CONCURRENT_CALLS`** | **2** | **4** |
+| Worker memory at that load: calls, warm processes, main process | about 0.9 GB | about 1.5 GB |
 | **Worker `mem_limit`** | **2 GB** (leaves 1 GB for the scheduler) | **3 GB**, as now |
 
-Memory is not the limit; CPU is. Keep the worker without a `cpus` cap and with the highest
-`cpu_shares`. Before raising either number, run on the VM with no call in progress:
+`MAX_CONCURRENT_CALLS` is enforced by the compliance gate (F3, `control_plane/compliance/costguard.py`)
+for every call, browser and inbound ones included; until F3 is merged nothing reads it. Set it in `.env`:
+its default there is 5. livekit-agents has a limit of its own: a worker above 70% CPU takes no
+more calls, and one dispatched then rings with no agent. Memory is not the limit; CPU is. Keep the
+worker without a `cpus` cap. Before raising either number, run on the VM with no call in progress:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --no-deps \
