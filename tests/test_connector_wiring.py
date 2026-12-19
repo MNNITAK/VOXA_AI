@@ -14,7 +14,7 @@ from control_plane.db.models import Call
 from tests.db import system_session
 from control_plane.security.pin import hash_pin
 from core.briefs.plan import CallPlan
-from core.config.schemas import AgentConfig
+from core.config.schemas import AgentConfig, ToolConfig
 from core.engine.events import EventBus, EventType
 from core.engine.session import SessionState
 from core.engine.tools import ToolExecutionContext, ToolRegistry
@@ -96,6 +96,25 @@ async def test_the_stored_plan_carries_connector_tools():
     assert len(schemas) >= 2
 
 
+async def test_connector_tools_are_added_to_the_config_that_will_run(monkeypatch):
+    """After ``runnable_config``, which drops webhook tools the workspace may not run."""
+    from control_plane.services import plans
+
+    seen = []
+
+    async def add(session, call, config):
+        seen.append([t.name for t in config.tools])
+        return config
+
+    monkeypatch.setattr(plans, "with_connector_tools", add)
+    person = await new_person()
+    call_id, _ = await new_call(person)
+    config = AgentConfig(name="A", tools=[ToolConfig(kind="webhook", name="crm", url="https://x.example")])
+    async with system_session() as session:
+        await plans.attach_plan(session, await session.get(Call, call_id), config)
+    assert seen == [[]]
+
+
 # --------------------------------------------------------------------------- #
 #  The worker
 # --------------------------------------------------------------------------- #
@@ -117,15 +136,11 @@ class FakeSession:
     def __init__(self):
         self.state = SessionState.THINKING
         self.playback = SimpleNamespace(is_draining=False)
-        self.awake = 0
-        self.turn_detector = SimpleNamespace(has_pending_text=False, mark_agent_active=self._mark)
+        self.turn_detector = SimpleNamespace(has_pending_text=False)
         self.events = EventBus("c1")
         self.tools = ToolRegistry([], ToolExecutionContext(call_id="c1"))
         self.captures, self.notes, self.spoken = [], [], []
         self.plays = True
-
-    def _mark(self):
-        self.awake += 1
 
     def set_pin_capture(self, enabled):
         self.captures.append(enabled)
@@ -275,17 +290,6 @@ async def test_a_readback_that_never_played_is_spoken_again(monkeypatch):
     session.caller_heard("yes")
     assert "Nothing is waiting" in await _confirm(session)
     assert len(plane.bodies) == 1 and session.notes
-
-
-async def test_typing_a_pin_keeps_the_call_awake(monkeypatch):
-    monkeypatch.setattr("core.engine.tools.bridge.KEEP_ALIVE_S", 0.01)
-    session, _, collector = _install(ControlPlane(), pin_required=True)
-    await asyncio.sleep(0.1)
-    assert session.awake > 3
-    await collector.aclose()
-    seen = session.awake
-    await asyncio.sleep(0.05)
-    assert session.awake == seen
 
 
 async def test_nothing_is_spoken_after_the_call():

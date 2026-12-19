@@ -181,7 +181,6 @@ def install(
         set_pin_capture=session.set_pin_capture,
         say=speaker.say,
         add_system_note=session.add_system_note,
-        keep_alive=session.turn_detector.mark_agent_active,
     )
     bridge = speaker.bridge = ConnectorBridge(
         backend, speak=speaker.readback, request_pin=collector.begin, note=session.add_system_note

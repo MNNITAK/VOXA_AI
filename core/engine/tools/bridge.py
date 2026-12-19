@@ -329,7 +329,6 @@ class ConnectorBridge:
 PIN_MAX_DIGITS = 8
 #: Without a key press for this long, give up and return to the conversation.
 PIN_TIMEOUT_S = 30.0
-KEEP_ALIVE_S = 1.0
 
 PIN_PROMPT = "Please enter your PIN on the phone keypad, then press hash. Please do not say it aloud."
 PIN_TIMED_OUT = "I did not get a PIN. We can try again whenever you like."
@@ -342,7 +341,8 @@ class PinCollector:
     From :meth:`begin` until it ends, speech is not transcribed
     (``set_pin_capture``). Digits live only in this object and only until they
     are sent; they are never logged, and keys pressed at any other time are
-    ignored.
+    ignored. While capturing, the engine neither prompts nor hangs up a silent
+    caller, so this must end: after ``timeout_s`` without a key.
     """
 
     def __init__(
@@ -352,12 +352,8 @@ class PinCollector:
         set_pin_capture: Callable[[bool], None],
         say: Callable[[str], Awaitable[None]],
         add_system_note: Callable[[str], None],
-        keep_alive: Callable[[], None] = lambda: None,
         timeout_s: float = PIN_TIMEOUT_S,
     ) -> None:
-        """``keep_alive`` restarts the call's silence clock: somebody who is
-        typing says nothing, and must not be hung up on."""
-        self._keep_alive = keep_alive
         self._submit = submit
         self._set_capture = set_pin_capture
         self._say = say
@@ -381,7 +377,6 @@ class PinCollector:
         self._digits = ""
         self._set_capture(True)
         self._restart_timer()
-        self._spawn(self._stay_awake())
         if prompt:
             self._spawn(self._say(PIN_PROMPT))
 
@@ -430,12 +425,6 @@ class PinCollector:
         self._digits = ""
         self._stop_timer()
         self._set_capture(False)
-
-    async def _stay_awake(self) -> None:
-        # Bounded by the timer: without keys, capture itself ends.
-        while self._active:
-            self._keep_alive()
-            await asyncio.sleep(KEEP_ALIVE_S)
 
     def _timed_out(self) -> None:
         if self._active and not self._checking:
