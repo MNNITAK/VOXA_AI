@@ -595,16 +595,20 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 - `ConnectorContext` carries `workspace_id`, `user_id`, `principal`, `call_id` / `run_id`, the account, http and clock;
 - `Connector.tools(account=None)` returns the tools of one connected account, or the fixed catalog without one. A tool's name, tier and parameters are per instance, so they may come from the account's settings;
 - `exchange_code(ctx, …)` and `refresh(ctx, credentials)` take an `OAuthContext` (http, clock).
+- Added by F4a, all with defaults: `ConnectorTool.personal`, `.returns_content`, `.daily_quota`; `Connector.description`, `.connect_schema`, `.hidden_settings`, `.max_accounts`, `.configured()`, `.connect()`, `.on_connected()`, `.on_removed()`; `ConnectorContext.counterpart_phone`; `Connection`; `ProviderUnauthorized`.
+
+An account row is what enables a connector, also for those that need no credentials. Its status is `connected`, `pending` (Telegram before Start is pressed) or `error`.
 
 Credential homes:
-- **App-level credentials** (env): Google OAuth client, Spotify client, Telegram bot token, platform RapidAPI and Razorpay **test** keys.
+- **App-level credentials** (env): Google OAuth client, Spotify client id (PKCE, so no secret), Telegram bot token, platform RapidAPI and Razorpay **test** keys.
 - **Per-user tokens and keys** live in `connector_accounts`.
 
 Adding a connector takes one file and one registry line.
 
 **OAuth (finding 9)**
-- `GET /api/v1/connectors/{id}/oauth/start` (user JWT) creates `oauth_states` and sets an HttpOnly SameSite=Lax cookie `voxa_oauth_nonce`. Only its hash is stored.
-- Redirect to the provider with `redirect_uri=https://$DOMAIN/connectors/callback`, a **dashboard page behind Clerk**.
+- `GET /api/v1/connectors/{id}/oauth/start` (user JWT) returns `{authorization_url}`, creates `oauth_states` and sets an HttpOnly SameSite=Lax cookie `voxa_oauth_nonce`. Only its hash is stored.
+- The dashboard proxy passes this one cookie, on the two OAuth routes only.
+- The browser goes to the provider with `redirect_uri=https://$DOMAIN/connectors/callback`, a **dashboard page behind Clerk**.
 - The page POSTs `/api/v1/connectors/oauth/complete {state, code}` with the user's JWT and the cookie. The backend requires `state.user_id == scope.user_id`, `hash(cookie) == cookie_nonce_hash`, an unconsumed state and TTL ≤ 10 min. Any mismatch → 400 and an audit entry.
 - No unauthenticated OAuth callback exists.
 
@@ -614,16 +618,21 @@ Adding a connector takes one file and one registry line.
 - `kind="connector"` tools are compiled per workspace. The worker installs a dispatcher with `ToolRegistry.set_connector_dispatcher()`; without one the tool fails and never falls back to a builtin.
 - The worker calls `POST /internal/v1/tools/execute` with `X-Call-Token` (finding 23).
 - The executor requires `call.status ∈ {dialing, in_progress}`, a token-hash match, and enters `with_scope(call.workspace_id)`. It loads only that workspace's accounts.
+- The decision, and a spent confirmation, are committed before the provider is contacted: a crash can lose an action, never repeat one.
 
 ### 7.3 Policy, confirmation, PIN (finding 8)
 1. **Principal.** Personal tools require `principal == 'user'` and `principal_user_id == account.user_id`. For inbound user calls, **every tier including read** needs `pin_verified_at` when `require_pin_inbound` is set (default on).
-2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn.
+2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn. Defaults: read and draft `auto`, the rest `confirm`.
+   - The control plane writes the sentence; the engine speaks it word for word. The model sees neither the sentence nor the token.
+   - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. It counts only if the read-back was the agent's last turn and was not cut off. A token is for one call, tool and set of arguments, once, within 3 minutes.
+   - Once a tool that returns other people's text has answered in a call, `auto` becomes `confirm` for `write` and above, so injected text cannot act.
+   - Known limit: a "yes" said while the read-back is still playing counts.
 3. **PIN is DTMF only.**
    - The engine enters `pin_capture` (STT text is dropped from transcript, LLM and monitor).
    - The worker collects `sip_dtmf_received` digits until `#` or 8 digits, then posts them to `/internal/v1/calls/{id}/pin`. The control plane verifies with argon2id.
    - The digits never appear in tool arguments, transcripts, events, webhooks or analysis.
    - A spoken PIN is rejected: "Please use the keypad."
-4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. A hard stop after 20 failures per user per day requires a dashboard PIN reset. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN, so a spoofer cannot lock the real owner out of their assistant. With 6+ digits and 20 tries per day, brute force is infeasible.
+4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. A hard stop after 20 failures per user in 24 h requires a dashboard PIN reset. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN, so a spoofer cannot lock the real owner out of their assistant. With 6+ digits and 20 tries per day, brute force is infeasible.
 5. **Pre-PIN.** The neutral greeting is "Namaste, yeh Voxa assistant hai. Apna PIN keypad par daaliye." There is no name and no personal facts. The briefing hydrator does not run. After success, the control plane returns the personal context and the engine calls `add_system_note()`.
 6. **Money** always needs confirmation, plus PIN if one is set.
 7. Every decision is written to `tool_audit`. Tool results are treated as untrusted data.
@@ -634,11 +643,11 @@ Per-user accounts unless noted.
 | # | Adapter | Auth | Tools (tier) | Setup |
 |---|---|---|---|---|
 | W1-1 | `razorpay_links` | Platform **test** keys by default (per-user rate limit 10 links/day; webhook dedupe via `webhook_receipts`); user's own keys optional | `payment_link.create` (external_send) | Platform Razorpay test account |
-| W1-2 | `telegram` | Platform bot; per-user chat via start code | `telegram.send_message` (external_send; own linked chats) | BotFather |
-| W1-3 | `weather` | none (Open-Meteo) | read | none |
-| W1-4 | `flight` | Platform RapidAPI (AeroDataBox); per-user 20/day | read | RapidAPI |
+| W1-2 | `telegram` | Platform bot; per-user chat via start code | `telegram.send_message` (external_send; own linked chat, no recipient argument) | BotFather |
+| W1-3 | `weather` | none (Open-Meteo) | `weather.forecast` (read) | none |
+| W1-4 | `flight` | Platform RapidAPI (AeroDataBox); per-user 20/day | `flight.status` (read) | RapidAPI |
 | W1-5 | `webhook` | Per-endpoint secret | tier per config; HMAC; pinned-IP SSRF guard | none |
-| W1-6 | `sheets` | Google OAuth `drive.file` | append (write), read (read) | Shared Google app |
+| W1-6 | `sheets` | Google OAuth `drive.file` | `sheets.append_row` (write), `sheets.read_range` (read); one spreadsheet, made on connecting | Shared Google app |
 | W1-7 | `spotify` | OAuth | play/queue/pause (write) | Spotify app + extended quota |
 | W2-8..11 | `gcal`, `gmail` (draft/send; `email.summaries` behind `GMAIL_READ=false`), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
 | W2-12 | `rail` | Platform RapidAPI | read, graceful failure | RapidAPI |
@@ -672,8 +681,8 @@ Per-user accounts unless noted.
   - 10 s timeout, 1 MB response cap.
 
 **Inbound hooks.**
-- `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`.
-- `/hooks/telegram`: secret header checked, dedupe on `update_id`.
+- `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`. `hook_id` is `platform`, or the account id for a user's own keys, which can only speak for that user's workspace. Answers 503 until `emit()` exists, so that Razorpay retries.
+- `/hooks/telegram`: secret header checked, dedupe on `update_id`. `/start <code>` links a private chat, `/stop` unlinks it.
 
 **Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs`.
 
@@ -880,7 +889,7 @@ All routes are under `/api/v1` except `/internal`.
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|ended\|disclosure-completed` S†; `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|ended\|disclosure-completed` S†; `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 

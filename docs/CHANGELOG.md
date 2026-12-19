@@ -4,6 +4,20 @@ Newest first.
 
 ## Unreleased
 
+### Added (F4 connectors)
+- connectors: framework (accounts, policies, confirmation, audit) and the first
+  seven: Razorpay payment links, Telegram, weather, flight status, webhook,
+  Google Sheets, Spotify. Tested against fakes of the documented APIs only.
+- api: `/connectors…`, `/tool-policies`, `/tool-audit`, `/hooks/razorpay/{id}`,
+  `/hooks/telegram`; worker only: `/tools/execute`, `/tools/confirm`,
+  `/calls/{id}/pin`.
+- security: OAuth bound to the user, the browser and one use; keypad PIN with
+  lockout; signed outbound requests to public, pinned addresses only.
+- engine: read-backs are spoken by the engine and answered by the caller, never
+  by the model. Connector tools reach calls once W0-4 is merged.
+- dashboard: `/connectors/callback`; the proxy passes the `voxa_oauth_nonce`
+  cookie on the OAuth routes.
+
 ### Changed (W0-2 secure access)
 - **Breaking, deploy together:** the control plane and the worker must be the
   same version. LiveKit job metadata is now only `{call_id, call_token}`; the
