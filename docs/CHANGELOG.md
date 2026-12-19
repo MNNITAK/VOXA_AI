@@ -29,6 +29,24 @@ Newest first.
   before the worker.
 - A failed look at the calendar, or a failed song search, no longer "may have gone
   through".
+### Added (B1 business knowledge)
+- Agents answer from PDF, Word, text and Markdown files, public web pages and
+  questions with answers. Reading happens in the scheduler's slow job runner, in a
+  process without secrets: 5 MB, 200 pages, 5,000 passages; 20 sources and 10
+  waiting jobs per workspace.
+- `knowledge.search` and `callback.request` on every call. Without an answer in the
+  documents the agent offers a call back, which becomes a task and
+  `callback.requested`. Hindi, Hinglish and English questions find either language.
+- A passage without the noun the question is about ("hostel fee") is unsure, not an answer.
+- One click adds a sample brochure of a fictional coaching institute, in English and Hindi.
+- The approved fact sheet is in the prompt of every call, scheduled briefs included
+  (`plans.facts_for`); on calls that ask for a PIN first it stays out. Drafts keep only lines whose numbers
+  are in the sources.
+- api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
+  `knowledge.failed`, `callback.requested`.
+- Optional `embedder` service (`COMPOSE_PROFILES=embedder`): search by meaning with
+  multilingual-e5-small. Everything works by words without it.
+- `python -m bench.knowledge_latency`. New packages: `pypdf`, `sentencepiece`.
 
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how

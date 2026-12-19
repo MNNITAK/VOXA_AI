@@ -1206,7 +1206,7 @@ The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DE
 | postgres | 1.0 | 1024 | 1 GB | pgvector, pinned Debian release; `voxa_owner` / `voxa_app` roles |
 | dashboard | 0.75 | 512 | 512 MB | |
 | caddy | 0.5 | 512 | 256 MB | the only published ports: 80, 443 |
-| embedder | 1.0 | 256 | 768 MB | **definition only**, behind the `embedder` profile until B1 adds its code |
+| embedder | 1.0 | 256 | 768 MB | optional, behind the `embedder` profile: search by meaning. Without it, by words alone |
 | migrate | 0.5 | 256 | 512 MB | one-shot, `migrate` profile; runs as `voxa_owner`; the only service with `MIGRATE_DATABASE_URL` |
 | scheduler | 0.75 | 512 | 512 MB | places every call; stops first, and lets ringing phones finish (60 s) |
 

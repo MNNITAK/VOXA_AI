@@ -32,6 +32,10 @@ class FaqSource(_In):
     agent_id: str | None = None
 
 
+class SampleSource(_In):
+    agent_id: str | None = None
+
+
 class SourceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

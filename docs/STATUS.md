@@ -24,4 +24,6 @@ merged (to `integration`), blocked.
 | F3 compliance gate | `feat/f3-compliance-gate` | merged | spending limits on every call; $0.03 a minute still to be checked against a Vobiz bill |
 | F5 briefs and events | `feat/f5-briefs-events`, `fix/f5-followups` | merged | 1914 tests; fair job queue, dead-event replay and action caps done; no dashboard pages for briefs, webhooks or notices yet |
 | F8 inbound routing | `feat/f8-inbound-routing` | merged | inbound reaches the live server since 2026-12-19; restrict the trunk to carrier IPs |
+| B1 business knowledge | `feat/b1-knowledge` | merged | documents, web pages, fact sheet, sample brochure; search by meaning is optional (embedder profile) |
+| B7 business actions | `feat/b7-actions` | merged | booking, owner notice, payment links, all off by default; later: Google Sheets, transfers |
 | Vobiz inbound | — | works | calls reach the worker since 2026-12-19; outage guide in scripts/diagnose_inbound.md |

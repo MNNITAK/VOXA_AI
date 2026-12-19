@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, update
 
 from control_plane.connectors import executor
-from control_plane.db.models import Agent, Call, CallBrief, Note, Task, ToolPolicy, UserPhone, UserProfile
+from control_plane.db.models import PLATFORM_WORKSPACE_ID, Agent, Call, CallBrief, Note, Task, ToolPolicy, UserPhone, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.personal import reminders
 from control_plane.scheduler.dialer import Dialer
@@ -18,6 +18,7 @@ from core.utils.clock import FakeClock
 from tests.calls import park_other_dials
 from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
 from tests.db import system_session
+from tests.gate import SHARED_DID, open_the_gate, registered_number
 from tests.isolation.registry import phone
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -282,8 +283,10 @@ async def test_a_stranger_gets_none_of_it():
                 assert (await run(client, call, tool, args))["status"] == "denied"
 
 
-async def test_a_wakeup_asked_for_in_a_call_rings_the_phone():
+async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(monkeypatch):
     """P-6: from the caller's words to the scheduler's dial, on the simulated line."""
+    await open_the_gate(monkeypatch)
+    await registered_number(PLATFORM_WORKSPACE_ID, SHARED_DID)
     person = await ready_person()
     async with http_client() as client:
         call = await call_of(person, HINDI)
