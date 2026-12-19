@@ -26,6 +26,7 @@ RUN pip install -r requirements.txt
 COPY core/ ./core/
 COPY control_plane/ ./control_plane/
 COPY worker/ ./worker/
+COPY embedder/ ./embedder/
 COPY scripts/ ./scripts/
 # The control plane checks the schema revision at boot, and the `migrate` service
 # upgrades it, so both processes need the migration chain.

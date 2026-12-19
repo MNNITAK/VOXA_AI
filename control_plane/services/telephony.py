@@ -19,7 +19,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -31,13 +30,12 @@ from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
+from core.utils.phone import to_e164
 
 logger = logging.getLogger(__name__)
 
 #: Re-exported: the worker registers under this name (defined in core, §1.2).
 AGENT_NAME = _AGENT_NAME
-
-_E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 
 
 class TelephonyError(Exception):
@@ -65,21 +63,14 @@ class DispatchResult:
 
 
 def normalise_number(raw: str) -> str:
-    """Coerce user input into E.164, or explain why it cannot be.
-
-    Operators paste numbers with spaces, dashes and brackets; a demo that
-    rejects "+91 98765 43210" looks broken.
-    """
-    cleaned = re.sub(r"[\s\-().]", "", (raw or "").strip())
-    if cleaned.startswith("00"):
-        cleaned = "+" + cleaned[2:]
-    if not cleaned.startswith("+"):
+    """Coerce user input into E.164 (:mod:`core.utils.phone`), or explain why it cannot be."""
+    number = to_e164(raw)
+    if number is None:
         raise TelephonyError(
-            f"'{raw}' is missing a country code. Use E.164 format, e.g. +14155551234."
+            f"'{raw}' is not a phone number we can read. Give ten digits for an Indian number, "
+            "or the country code for another one, e.g. +14155551234."
         )
-    if not _E164.fullmatch(cleaned):
-        raise TelephonyError(f"'{raw}' is not a valid E.164 phone number.")
-    return cleaned
+    return number
 
 
 def build_room_name(call_id: str) -> str:
@@ -248,7 +239,13 @@ class TelephonyClient:
         rules = await client.sip.list_sip_dispatch_rule(api.ListSIPDispatchRuleRequest())
         return {
             "trunks": [
-                {"id": t.sip_trunk_id, "name": t.name, "numbers": list(t.numbers)}
+                {
+                    "id": t.sip_trunk_id,
+                    "name": t.name,
+                    "numbers": list(t.numbers),
+                    "allowed_addresses": list(t.allowed_addresses),
+                    "auth": bool(t.auth_username),
+                }
                 for t in trunks.items
             ],
             "rules": [
@@ -256,10 +253,24 @@ class TelephonyClient:
                     "id": r.sip_dispatch_rule_id,
                     "name": r.name,
                     "trunk_ids": list(r.trunk_ids),
+                    "agents": [a.agent_name for a in r.room_config.agents],
                 }
                 for r in rules.items
             ],
         }
+
+    async def allow_addresses(self, trunk_id: str, addresses: list[str]) -> list[str]:
+        """Let only these addresses send calls to an inbound trunk. Returns what is set now."""
+        from livekit.protocol.models import ListUpdate
+        from livekit.protocol.sip import SIPInboundTrunkUpdate, UpdateSIPInboundTrunkRequest
+
+        trunk = await self._client().sip.update_sip_inbound_trunk(
+            UpdateSIPInboundTrunkRequest(
+                sip_trunk_id=trunk_id,
+                update=SIPInboundTrunkUpdate(allowed_addresses=ListUpdate(set=addresses)),
+            )
+        )
+        return list(trunk.allowed_addresses)
 
     async def hangup(self, room_name: str) -> bool:
         """Force a call to end by deleting its room. Never raises.
@@ -395,6 +406,8 @@ class LiveKitDialBackend:
         trunk_id = plan.outbound_trunk_id or settings.sip_trunk_id
         if not trunk_id:
             raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
+        if not plan.caller_id_e164:
+            raise TelephonyError("the plan names no number to call from")
         if not plan.call_token:
             raise TelephonyError("the plan has no call token, so no worker could fetch it")
         client = telephony.dial_client()
@@ -467,6 +480,8 @@ class LiveKitDialBackend:
         request = api.CreateSIPParticipantRequest(
             sip_trunk_id=trunk_id,
             sip_call_to=plan.phone,
+            # Named, or LiveKit picks any number of the trunk.
+            sip_number=plan.caller_id_e164,
             room_name=room,
             participant_identity=f"caller-{plan.call_id[:8]}",
             participant_name="Caller",
@@ -546,7 +561,7 @@ async def place_call(
 
     The only caller is the dialer (``scheduler``) and ``sim/`` (§6.8 AST test).
     The permit is verified here (signature, expiry ≤ 120 s, bound to this
-    call and phone) before the backend runs the journal steps; single use is
+    call, phone and caller ID) before the backend runs the journal steps; single use is
     the journal's atomic consume. Raises
     :class:`~control_plane.compliance.permit.PermitInvalid` without touching
     the network when the permit does not hold.
@@ -554,7 +569,9 @@ async def place_call(
     ``clock`` must be the one the gate issued the permit with (``DialRequest.now``);
     the sim harness passes its ``FakeClock`` to both.
     """
-    verify_permit(permit, call_id=plan.call_id, phone=plan.phone, now=clock.now())
+    verify_permit(
+        permit, call_id=plan.call_id, phone=plan.phone, caller_id=plan.caller_id_e164, now=clock.now()
+    )
     return await get_dial_backend().place_call(permit, plan, journal)
 
 

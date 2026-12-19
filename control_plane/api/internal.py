@@ -26,18 +26,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.api.deps import WorkerCall, require_service_token
 from control_plane.api.schemas import InboundResolveRequest
 from control_plane.briefs import lifecycle
+from control_plane.compliance import suppression
 from control_plane.db.models import Call
 from control_plane.db.session import get_session, session_scope
 from control_plane.security.calltoken import call_token_matches
 from control_plane.services import credentials as credential_service
+from control_plane.services import selftest
 from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
 from control_plane.tenancy import require_tenant_scope, system_scope, with_scope
-from control_plane.tenancy.queries import locate
+from control_plane.tenancy.queries import locate, require_scoped
+from control_plane.verification import service as verification
 from core.briefs.outcome import call_status_for_disconnect
 from core.briefs.plan import CallPlan
+from core.briefs.script import STOP_KEY
 from core.config.enums import CallStatus, FinalSource
+from core.utils.clock import system_clock
 from core.utils.jsonsafe import json_safe
 
 logger = logging.getLogger(__name__)
@@ -98,6 +103,8 @@ class CallNotAnswered(BaseModel):
     reason: str = Field(default="", max_length=64)
     error: str | None = Field(default=None, max_length=2000)
     ended_at: float | None = None
+    #: The worker saw the phone ring.
+    rang: bool = False
 
 
 class Acknowledged(BaseModel):
@@ -139,6 +146,7 @@ async def call_not_answered(call: WorkerCall, report: CallNotAnswered) -> dict[s
             "ended_reason": outcome,
             "error": report.error,
             "ended_at": report.ended_at,
+            "rang": report.rang,
         },
     )
 
@@ -196,11 +204,23 @@ async def resolve_inbound_call(
         )
     except InboundRejected as exc:
         logger.warning("inbound rejected for %s: %s", payload.dialled, exc)
+        await session.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # The worker uses the call token as soon as it has this response, which can
     # be before the session dependency commits.
     await session.commit()
     return assignment
+
+
+class Heartbeat(BaseModel):
+    #: Whether the worker is registered with LiveKit; null when it cannot tell.
+    registered: bool | None = None
+
+
+@router.post("/worker/heartbeat", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+async def worker_heartbeat(payload: Heartbeat, session: AsyncSession = Depends(get_session)) -> None:
+    """Sent every 15 s by each worker's main process. The number self-test reads it."""
+    await selftest.record_heartbeat(session, registered=payload.registered, now=system_clock.now())
 
 
 # --------------------------------------------------------------------------- #
@@ -292,6 +312,7 @@ async def _find_call(call_id: str) -> Call | None:
 
 #: What a worker may put in its report, and the type it has to have.
 _REPORT_FIELDS: dict[str, type] = {
+    "rang": bool,
     "transcript": list,
     "events": list,
     "metrics": dict,
@@ -314,6 +335,18 @@ def _when(epoch: Any) -> datetime | None:
     if not 0 < epoch:
         return None
     return now if epoch >= now.timestamp() else datetime.fromtimestamp(epoch, timezone.utc)
+
+
+async def _stop_calls(call_id: str) -> None:
+    """They pressed the key that a verification call offers to end all calls (§11.1)."""
+    now = system_clock.now()
+    async with session_scope() as session:
+        call = await require_scoped(session, Call, call_id)
+        if not call.redacted or call.answered_at is None:
+            logger.error("call %s: a key to stop calls that it never offered; ignored", call_id)
+            return
+        await verification.forget_code(session, call)
+    await suppression.opt_out_by_key(call_id, key=STOP_KEY, now=now)
 
 
 async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
@@ -343,6 +376,10 @@ async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
                 ended_at=_when(result.get("ended_at")),
                 **fields,
             )
+        if result.get("stop_calls") is True:
+            await _stop_calls(call_id)
+        elif fields.get("transcript"):
+            await suppression.settle_transcript(call_id, now=system_clock.now())
     finally:
         await hub.end_call(
             call_id, fields.get("metrics"), workspace_id=require_tenant_scope().workspace_id

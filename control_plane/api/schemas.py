@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from core.config.enums import RoutingStrategy, UnknownCallerPolicy
 from core.config.schemas import AgentConfig, ProviderChain
 
 
@@ -19,6 +20,10 @@ class AgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = ""
     config: AgentConfig
+    #: False: saved, but taking no calls until it is switched on.
+    is_active: bool = True
+    #: Any string of the client's. The same one again answers with the agent it made.
+    request_key: str | None = Field(default=None, min_length=8, max_length=100)
 
 
 class AgentUpdate(BaseModel):
@@ -43,6 +48,9 @@ class AgentOut(BaseModel):
     #: agent would connect a call and then sit in silence.
     ready: bool = True
     missing_credentials: dict[str, list[str]] = Field(default_factory=dict)
+    #: For admins: the agent works, but something it relies on has no backup.
+    #: ``{code, provider, language}``; the dashboard has the words.
+    warnings: list[dict[str, str]] = Field(default_factory=list)
 
 
 class CredentialIn(BaseModel):
@@ -105,11 +113,36 @@ class PhoneNumberOut(BaseModel):
     sip_trunk_id: str | None
     monthly_cost_usd: float
     is_active: bool
+    #: ``fixed_agent``: ``agent_id`` answers. ``by_caller_id``: the shared number, where a
+    #: user reaches their own assistant after their PIN. Set by an admin.
+    routing_strategy: RoutingStrategy
+    #: Who answers people we do not know, with ``by_caller_id``.
+    unknown_caller_policy: UnknownCallerPolicy
     created_at: datetime
 
 
 class AdminPhoneNumberOut(PhoneNumberOut):
     workspace_id: str
+    is_shared: bool
+    outbound_trunk_id: str | None
+    registered_at: datetime | None
+    registration_ref: str | None
+
+
+class AdminPhoneNumberUpdate(BaseModel):
+    """What lets a workspace call other people from its number (§6.2, check 5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: LiveKit outbound trunk that presents this number. Empty: none.
+    outbound_trunk_id: str | None = Field(default=None, max_length=64)
+    #: True once the number is registered with the operator (DLT/header); false takes it back.
+    registered: bool | None = None
+    registration_ref: str | None = Field(default=None, max_length=255)
+    #: ``by_caller_id`` makes it the shared number: it then only calls users
+    #: themselves, and no longer third parties.
+    routing_strategy: RoutingStrategy | None = None
+    unknown_caller_policy: UnknownCallerPolicy | None = None
 
 
 class InboundResolveRequest(BaseModel):

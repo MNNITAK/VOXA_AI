@@ -516,6 +516,25 @@ def indian_stt_chain() -> ProviderChain:
     )
 
 
+def with_stt_backup(config: AgentConfig) -> AgentConfig:
+    """``config`` with Deepgram behind its only STT provider.
+
+    Agents saved without a backup get one this way as soon as the platform has a
+    Deepgram key; without one the link is ignored (``registry.build_chain``). A
+    chain that already mentions Deepgram, even switched off, is left alone, and
+    so is a language it does not hear.
+    """
+    backup = indian_stt_chain().links[-1]
+    if len({link.provider for link in config.stt.enabled_links()}) != 1:
+        return config
+    if any(link.provider == backup.provider for link in config.stt.links):
+        return config
+    if backup.provider not in languages.get(config.language.input_language).provider_codes:
+        return config
+    stt = config.stt.model_copy(update={"links": [*config.stt.links, backup]})
+    return config.model_copy(update={"stt": stt})
+
+
 def default_llm_chain() -> ProviderChain:
     """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
 
@@ -547,6 +566,40 @@ def indian_tts_chain() -> ProviderChain:
             ProviderLink(provider=TTSProviderId.SARVAM, model="bulbul:v4-flash", timeout_ms=6_000),
         ]
     )
+
+
+class CallerActionsConfig(_Base):
+    """Limits on what an agent may do for callers (ARCHITECTURE §11.2, B7).
+
+    Which tools it may use at all is ``AgentConfig.third_party_tools``.
+    """
+
+    #: Days on which appointments may be booked: 0 is Monday.
+    booking_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5], min_length=1, max_length=7)
+    #: In the workspace's time zone.
+    booking_opens: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    booking_closes: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    booking_minutes: int = Field(default=30, ge=10, le=240)
+    #: Appointments this agent may book in a day, for all callers together.
+    bookings_per_day: int = Field(default=20, ge=1, le=200)
+    #: What a payment link says it is for. Callers have no say in it. Empty: a plain sentence.
+    payment_description: str = Field(default="", max_length=100)
+    #: The most one payment link may ask for. None: callers get no payment links.
+    payment_limit_rupees: int | None = Field(default=None, ge=1, le=100_000)
+
+    @field_validator("booking_days")
+    @classmethod
+    def _weekdays(cls, value: list[int]) -> list[int]:
+        if not set(value) <= set(range(7)):
+            raise ValueError("days are numbered 0 (Monday) to 6 (Sunday)")
+        return sorted(set(value))
+
+    @model_validator(mode="after")
+    def _open_long_enough(self) -> CallerActionsConfig:
+        opens, closes = (int(t[:2]) * 60 + int(t[3:]) for t in (self.booking_opens, self.booking_closes))
+        if closes - opens < self.booking_minutes:
+            raise ValueError("the closing time must leave room for at least one appointment after the opening time")
+        return self
 
 
 class AgentConfig(_Base):
@@ -602,8 +655,9 @@ class AgentConfig(_Base):
     tools: list[ToolConfig] = Field(default_factory=list)
     #: Connector tools this agent may use while talking to somebody other than
     #: the account's owner, for tools that need that permission
-    #: (``sheets.append_row``).
+    #: (``appointment.book``). Empty: none of them.
     third_party_tools: list[str] = Field(default_factory=list, max_length=50)
+    caller_actions: CallerActionsConfig = Field(default_factory=CallerActionsConfig)
     max_call_duration_s: int = Field(default=600, ge=30, le=7_200)
     #: Number dialled by the ``transfer_call`` tool when none is specified.
     transfer_number: str | None = None

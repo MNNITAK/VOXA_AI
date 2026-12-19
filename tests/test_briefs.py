@@ -45,6 +45,7 @@ from core.briefs.contract import BriefCreate  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from tests.events import Tenant, make_tenant, quiet  # noqa: E402, F401
+from tests.gate import allow  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("quiet")
 API = "/api/v1/briefs"
@@ -93,7 +94,8 @@ async def types(me, *skip) -> list[str]:
 # -- create ------------------------------------------------------------------------
 
 
-async def test_only_run_now_dials_and_once(client, me, body):
+async def test_only_run_now_dials_and_once(client, me, body, monkeypatch):
+    monkeypatch.setattr("control_plane.scheduler.dialer.can_dial", allow)
     with fake_telephony() as fake:
         draft = await client.post(API, json=body())
         assert draft.status_code == 201, draft.text

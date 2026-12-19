@@ -37,6 +37,7 @@ from core.config.enums import CallStatus, Modality
 from core.config.prompt import build_first_message, build_system_prompt
 from core.config.schemas import AgentConfig
 from core.engine.answers import STT_LAG_S, Question, Reply, Verdict, closing_question, judge
+from core.engine.apology import cannot_hear
 from core.engine.audio import PlaybackBuffer, convert
 from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
@@ -103,7 +104,27 @@ STT_BACKLOG_CHUNK = 8_000
 #: A stream that ends sooner than this after opening was not merely idle: the
 #: next provider in the chain is tried, and reconnecting backs off.
 STT_MIN_LIFE_S = 5.0
-STT_MAX_RETRY_S = 15.0
+STT_MAX_RETRY_S = 2.0
+STT_FIRST_RETRY_S = 0.5
+#: The first attempt to connect, over the whole chain: long enough for the first
+#: provider to time out (5 s) and the next to answer.
+STT_FIRST_ATTEMPT_S = 8.0
+#: Any later one, shared among the providers so that each gets a turn. It ends early
+#: when giving up is due, to make way for the attempt that decides.
+STT_ATTEMPT_S = 5.0
+#: A stream that takes no audio for this long is dead.
+STT_SEND_S = 3.0
+#: Giving up is due after this much caller audio with no stream to take it, or this
+#: much of their voice into streams that then broke, without one word transcribed.
+#: Audio, not time: a line on hold loses nothing, and neither does a silent caller.
+#: The agent then apologises and hangs up, but only once it has finished speaking
+#: and one more attempt has failed.
+STT_GIVE_UP_S = 8.0
+STT_FLAPPING_VOICE_S = 10.0
+#: A stream that stays open this long works, even if nothing was transcribed.
+STT_PROVEN_S = 10.0
+#: One that stays open this long has transcribed the audio kept for it, if any could be.
+STT_DELIVERED_S = 2.0
 
 #: PIN capture ends by itself this long after it began or after the last key.
 #: Only a backstop against a caller left unheard: the keypad collector gives up
@@ -155,6 +176,7 @@ class VoiceSession:
         self.call_id = call_id
         #: ``outbound``/``inbound``/``web`` when known; shapes the prompt.
         self.direction = direction
+        self._extra_context = extra_context
         self.config = config
         self.phone_number = phone_number
         self.metadata = metadata or {}
@@ -256,6 +278,13 @@ class VoiceSession:
         self._stt_retry_at = 0.0
         #: Connections in a row that failed or did not last.
         self._stt_failures = 0
+        #: A stream broke, and no word has been transcribed since.
+        self._stt_in_doubt = False
+        #: Since then, in seconds: caller audio without a stream, and voice into one.
+        self._stt_deaf_s = 0.0
+        self._stt_lost_voice_s = 0.0
+        #: The attempt that decides whether to hang up has been started.
+        self._stt_last_try = False
         #: Dead streams being closed, off the audio path.
         self._stt_closing: set[asyncio.Task[None]] = set()
         self._response_task: asyncio.Task[None] | None = None
@@ -410,15 +439,20 @@ class VoiceSession:
     async def _open_first_stt(self, greet_task: asyncio.Task[None] | None) -> bool:
         """Open transcription. Without it there is no conversation: end the call."""
         try:
-            await self._open_stt()
+            try:
+                await self._open_stt(STT_FIRST_ATTEMPT_S)
+            except AllProvidersFailed as exc:
+                # Often there is no other provider, and one refused connection
+                # should not cost the call.
+                logger.warning("call %s: STT did not open, trying again: %s", self.call_id, exc)
+                await asyncio.sleep(STT_FIRST_RETRY_S)
+                await self._open_stt(STT_ATTEMPT_S, last_resort=True)
         except AllProvidersFailed as exc:
             if greet_task:
                 greet_task.cancel()
                 await asyncio.gather(greet_task, return_exceptions=True)
-            logger.error("call %s: no STT provider available: %s", self.call_id, exc)
-            self.events.emit(EventType.SESSION_ERROR, error=str(exc), fatal=True)
-            self.status = CallStatus.FAILED
-            await self.aclose()
+            await self._wait_for_media()
+            await self._end_unheard(str(exc))
             return False
         finally:
             self._stt_started = True
@@ -489,6 +523,22 @@ class VoiceSession:
     def pin_capture(self) -> bool:
         return self._pin_capture
 
+    def take_over(self, config: AgentConfig) -> None:
+        """Another agent goes on with this call, once the caller has been verified.
+
+        It brings its instructions, tools and time limit. What the call sounds like
+        and how it listens was set up at the start and stays, so ``config`` must have
+        the same providers and voice. What was said so far stays too.
+        """
+        self.config = config
+        self.context.system_prompt = build_system_prompt(
+            config, direction=self.direction, extra_context=self._extra_context
+        )
+        self.tools.set_tools(config.tools)
+        context = self.tools.context
+        context.agent_name, context.variables = config.name, config.variables
+        context.transfer_number = config.transfer_number
+
     def set_pin_capture(self, enabled: bool) -> None:
         """Keep a spoken PIN out of everything while digits are keyed in.
 
@@ -534,16 +584,7 @@ class VoiceSession:
         """
         if self._await_answer:
             await self._answered.wait()
-        deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
-        while not self._media_ready and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-
-        if not self._media_ready:
-            logger.warning(
-                "call %s: no inbound audio after %.1fs - greeting anyway",
-                self.call_id,
-                MEDIA_READY_TIMEOUT_S,
-            )
+        await self._wait_for_media()
         if not self._await_answer:
             self.mark_answered()
         if self.first_message_interruptible:
@@ -551,6 +592,17 @@ class VoiceSession:
         else:
             await self.say(
                 greeting, interruptible=False, delivered_event=EventType.DISCLOSURE_COMPLETED
+            )
+
+    async def _wait_for_media(self) -> None:
+        deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
+        while not self._media_ready and not self._closed and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if not self._media_ready:
+            logger.warning(
+                "call %s: no inbound audio after %.1fs - speaking anyway",
+                self.call_id,
+                MEDIA_READY_TIMEOUT_S,
             )
 
     def _unconfigured_modalities(self) -> dict[str, list[str]]:
@@ -659,6 +711,7 @@ class VoiceSession:
 
     async def _process_frame(self, frame: bytes) -> None:
         vad_result = self.vad.process(frame)
+        self._count_unheard(vad_result.is_speech)
 
         # Observe the decision that was just made, before anything acts on it.
         # `agent_audible` is the same condition barge-in uses for "the caller
@@ -716,7 +769,7 @@ class VoiceSession:
             try:
                 await self._send_to_stt(stream, heard)
             except ProviderError as exc:
-                self._on_stt_lost(stream, str(exc))
+                self._on_stt_lost(stream, str(exc), took_audio=False)
                 self._hold_for_stt(heard)
 
         if self._floor_held:
@@ -729,6 +782,10 @@ class VoiceSession:
                     "call %s: stt lag %.0f ms (%s, %s)",
                     self.call_id, decision.stt_lag_ms, self.stt_chain.active_provider, decision.reason,
                 )
+            if decision.reason == "lone_backchannel":
+                # Noise kept the turn open. No words here.
+                self.metrics.lone_backchannels += 1
+                logger.info("call %s: lone_backchannel commit", self.call_id)
             backchannel = self.barge_in.is_backchannel(decision.text)
             if backchannel and self._agent_audible:
                 # "Haan" while the agent talks means "go on", so it is not a
@@ -833,15 +890,21 @@ class VoiceSession:
     #  STT
     # ------------------------------------------------------------------ #
 
-    async def _open_stt(self) -> None:
+    async def _open_stt(self, within_s: float, *, last_resort: bool = False) -> None:
+        attempt_by = time.monotonic() + within_s
         lang = self.config.language
         result = await self.stt_chain.execute(
             lambda provider, link: provider.start_stream(
-                language=lang.input_language,
+                # After a reconnection, the language they turned out to speak.
+                language=(self.context.active_language if lang.auto_detect else None)
+                or lang.input_language,
                 sample_rate=self.input_format.sample_rate,
                 detect_language=lang.auto_detect,
                 candidates=lang.detect_candidates,
-            )
+            ),
+            budget_ms=within_s * 1000,
+            max_retries=0,
+            last_resort=last_resort,
         )
         stream = result.value
         # Streaming STT is billed by the audio sent, speech or not.
@@ -856,15 +919,18 @@ class VoiceSession:
             held_s = self.input_format.duration_ms(len(self._stt_backlog)) / 1000
             self._stt_backlog_from = self._stt_opened_at - held_s
             self._stt_caught_up_at = self._stt_opened_at
+        send_by = min(self._stt_opened_at + STT_SEND_S, max(self._stt_opened_at + 0.5, attempt_by))
         while self._stt_backlog:
             chunk = bytes(self._stt_backlog[:STT_BACKLOG_CHUNK])
             del self._stt_backlog[: len(chunk)]
             try:
-                await self._send_to_stt(stream, chunk)
-            except ProviderError as exc:
+                await asyncio.wait_for(
+                    self._send_to_stt(stream, chunk), max(0.0, send_by - time.monotonic())
+                )
+            except (ProviderError, TimeoutError) as exc:
                 self._stt_backlog[:0] = chunk
                 self._stt_stream = stream
-                self._on_stt_lost(stream, str(exc))
+                self._on_stt_lost(stream, str(exc) or "took no audio", took_audio=False)
                 return
             except asyncio.CancelledError:
                 self._stt_stream = stream  # for aclose() to close
@@ -880,28 +946,77 @@ class VoiceSession:
         logger.info("call %s: STT open on %s", self.call_id, result.provider)
 
     async def _send_to_stt(self, stream: STTStream, data: bytes) -> None:
-        await stream.push_audio(data)
+        try:
+            async with asyncio.timeout(STT_SEND_S):
+                await stream.push_audio(data)
+        except TimeoutError:
+            raise ProviderError("took no audio", provider=self.stt_chain.active_provider) from None
         self.metrics.add_stt_cost(self.input_format.duration_ms(len(data)) / 1000, self._stt_pricing)
 
     def _hold_for_stt(self, frame: bytes) -> None:
-        """Keep a frame that has no stream to go to, and get one if need be.
-
-        Reconnecting waits for audio, so a line that carries none (on hold, or a
-        microphone not yet allowed) does not reopen a socket every few seconds
-        only to have it closed for idleness again.
-        """
+        """Keep a frame that has no stream to go to, and get one if need be."""
         self._stt_backlog.extend(frame)
         limit = int(STT_BACKLOG_S * self.input_format.bytes_per_second)
         if len(self._stt_backlog) > limit:
             del self._stt_backlog[: len(self._stt_backlog) - limit]
-        if (
-            self._stt_started
-            and (self._stt_task is None or self._stt_task.done())
-            and time.monotonic() >= self._stt_retry_at
-        ):
-            self._stt_task = asyncio.create_task(
-                self._reopen_stt(), name=f"stt-reopen-{self.call_id}"
-            )
+        self._reconnect_stt()
+
+    def _reconnect_stt(self) -> None:
+        """Start the next attempt, if it is due.
+
+        Called for every frame without a stream, and by the monitor after a
+        failure. Not by the monitor when a long-lived stream ends: a line without
+        audio (on hold) would reopen a socket every few seconds only to have it
+        closed for idleness again.
+        """
+        if not self._stt_started or self._stt_connecting:
+            return
+        if self._stt_giving_up and self._stt_last_try:
+            return  # it failed; the monitor ends the call
+        # Past the deaf limit it is due now: hang up only on an attempt made now.
+        due = self._stt_giving_up and self._stt_deaf_s >= STT_GIVE_UP_S
+        self._stt_last_try = False
+        if not due and time.monotonic() < self._stt_retry_at:
+            return
+        self._stt_last_try = self._stt_giving_up
+        self._stt_task = asyncio.create_task(self._reopen_stt(), name=f"stt-reopen-{self.call_id}")
+
+    @property
+    def _stt_connecting(self) -> bool:
+        return self._stt_task is not None and not self._stt_task.done()
+
+    @property
+    def _stt_limit_passed(self) -> bool:
+        return self._stt_deaf_s >= STT_GIVE_UP_S or self._stt_lost_voice_s >= STT_FLAPPING_VOICE_S
+
+    @property
+    def _stt_giving_up(self) -> bool:
+        """The limit is passed, and nothing else is going on."""
+        # What the agent is saying may finish: a cut-off sentence helps nobody.
+        return (
+            self._stt_limit_passed
+            and not self._pin_capture
+            and not self.transferred
+            and self.state is SessionState.LISTENING
+            and not self.playback.is_draining
+        )
+
+    def _count_unheard(self, voice: bool) -> None:
+        """One more frame of caller audio while transcription is in doubt."""
+        # What is said during PIN entry is not transcribed anyway.
+        if not self._stt_in_doubt or self._pin_capture:
+            return
+        if self._stt_stream is None:
+            self._stt_deaf_s += FRAME_MS / 1000
+        elif time.monotonic() - self._stt_opened_at >= STT_PROVEN_S:
+            self._stt_works()
+        elif voice:
+            self._stt_lost_voice_s += FRAME_MS / 1000
+
+    def _stt_works(self) -> None:
+        self._stt_in_doubt = False
+        self._stt_deaf_s = self._stt_lost_voice_s = 0.0
+        self._stt_last_try = False
 
     async def _reopen_stt(self) -> None:
         """Replace the STT stream after a failure, without dropping the call."""
@@ -911,14 +1026,24 @@ class VoiceSession:
             if self._stt_stream is not None:
                 self._discard_stt(self._stt_stream)
             try:
-                await self._open_stt()
+                within_s = STT_ATTEMPT_S
+                if not self._stt_limit_passed:
+                    within_s = min(within_s, STT_GIVE_UP_S - self._stt_deaf_s)
+                await self._open_stt(within_s, last_resort=True)
             except AllProvidersFailed as exc:
                 logger.error("call %s: STT recovery failed: %s", self.call_id, exc)
                 if not self._stt_failures:
                     self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                # Not only the provider that failed last: the primary may be back.
+                self.stt_chain.reset_stickiness()
                 self._back_off_stt()
+            if self._stt_stream is None and self._stt_deaf_s < STT_GIVE_UP_S:
+                # Past the voice limit only: what decides is whether a new stream
+                # breaks again. One that did not open is an outage, with its own limit.
+                self._stt_last_try = False
 
     def _back_off_stt(self) -> None:
+        self._stt_in_doubt = True
         self._stt_failures += 1
         delay = min(STT_MAX_RETRY_S, 0.5 * 2 ** (self._stt_failures - 1))
         self._stt_retry_at = time.monotonic() + delay
@@ -934,7 +1059,7 @@ class VoiceSession:
         self._stt_closing.add(task)
         task.add_done_callback(self._stt_closing.discard)
 
-    def _on_stt_lost(self, stream: STTStream, why: str) -> None:
+    def _on_stt_lost(self, stream: STTStream, why: str, *, took_audio: bool = True) -> None:
         """The provider dropped a stream we did not close: get another one.
 
         The next caller frame reconnects (:meth:`_hold_for_stt`). Safe from any
@@ -951,6 +1076,14 @@ class VoiceSession:
             EventType.PROVIDER_STREAM_BROKEN, modality=str(Modality.STT), provider=provider, error=why
         )
         self._discard_stt(stream)
+        if lived_s >= STT_PROVEN_S:
+            self._stt_works()
+        elif took_audio and lived_s >= STT_DELIVERED_S:
+            self._stt_deaf_s = 0.0
+            if self._stt_lost_voice_s - lived_s < STT_FLAPPING_VOICE_S:
+                # It was opened for the deaf limit, and has met it.
+                self._stt_last_try = False
+        self._stt_in_doubt = True
         if lived_s >= STT_MIN_LIFE_S:
             self._stt_failures = 0
         else:
@@ -974,6 +1107,8 @@ class VoiceSession:
         self._on_stt_lost(stream, why)
 
     def _on_transcript(self, transcript: Transcript) -> None:
+        if not transcript.is_empty:
+            self._stt_works()
         if self._pin_capture:
             return
         if transcript.is_empty:
@@ -1847,6 +1982,9 @@ class VoiceSession:
         if self.answered_at is None:
             return False
 
+        if await self._check_hearing():
+            return True
+
         if self._pin_capture:
             if time.monotonic() - self._pin_active_at >= PIN_CAPTURE_LIMIT_S:
                 logger.warning("call %s: PIN capture was never ended; ending it", self.call_id)
@@ -1892,6 +2030,28 @@ class VoiceSession:
         await self._say_unless_superseded(prompt)
         return False
 
+    async def _check_hearing(self) -> bool:
+        """End a call nobody can transcribe any more. True once it has ended."""
+        if self._stt_stream is not None or self._stt_connecting or self.transferred:
+            return False
+        if not (self._stt_giving_up and self._stt_last_try):
+            if self._stt_failures or self._stt_limit_passed:
+                self._reconnect_stt()
+            return False
+        await self._end_unheard(
+            f"no words; {self._stt_deaf_s:.0f} s without a stream, {self._stt_lost_voice_s:.0f} s of voice into broken ones"
+        )
+        return True
+
+    async def _end_unheard(self, why: str) -> None:
+        """Tell the caller that they cannot be heard, and end the call as failed."""
+        if self.state is SessionState.ENDING or self._closed:
+            return
+        logger.error("call %s: the caller cannot be heard, hanging up: %s", self.call_id, why)
+        self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {why}", fatal=True)
+        language = self.context.active_language or self.config.language.output_language
+        await self._hang_up("stt_unavailable", cannot_hear(language), CallStatus.FAILED)
+
     async def _say_unless_superseded(self, text: str, *, interruptible: bool = True) -> None:
         """:meth:`say`, for a caller that must outlive the line.
 
@@ -1909,13 +2069,16 @@ class VoiceSession:
         """Speak the closing message (if any), then hang up."""
         if self.state is SessionState.ENDING or self._closed:
             return
+        await self._hang_up(reason, self.config.end_call_message, CallStatus.COMPLETED)
+
+    async def _hang_up(self, reason: str, message: str, status: CallStatus) -> None:
         self.state = SessionState.ENDING
         if not self.transferred:
-            self.status = CallStatus.COMPLETED
+            self.status = status
 
-        if self.config.end_call_message:
+        if message:
             with contextlib.suppress(Exception):
-                await self._say_unless_superseded(self.config.end_call_message, interruptible=False)
+                await self._say_unless_superseded(message, interruptible=False)
                 await self._drain_playback()
 
         self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason=reason)

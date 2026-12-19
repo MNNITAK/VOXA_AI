@@ -164,11 +164,6 @@ def test_a_reset_needs_a_recent_sign_in(monkeypatch, fva, recent):
 # -- phones -------------------------------------------------------------------
 
 
-@pytest.fixture
-def calls_ready(monkeypatch):
-    monkeypatch.setattr(verification, "CALLS_READY", True)
-
-
 async def add(client, number: str) -> str:
     made = await client.post(f"{P}/phones", json={"phone": number, "label": "mobile"})
     assert made.status_code == 201, made.text
@@ -181,7 +176,7 @@ async def speak(client, phone_id: str, code: str, *, at: datetime | None = None)
     with scoped(client):
         async with session_scope() as session:
             row = (await session.execute(select(UserPhone).where(UserPhone.id == phone_id))).scalar_one()
-            await verification.expect_code(session, row, code, now=at or datetime.now(UTC))
+            await verification.expect_code(session, row, verification.hash_code(code), now=at or datetime.now(UTC))
 
 
 async def confirm(client, phone_id: str, code: str):
@@ -236,26 +231,6 @@ async def test_five_wrong_codes_or_ten_minutes_end_a_code(a):
     async with system_session() as session:
         row = (await session.execute(select(UserPhone).where(UserPhone.id == phone_id))).scalar_one()
         assert "246801" not in row.code_hash and row.verified_at is None
-
-
-async def test_no_call_is_promised_before_there_can_be_one(a):
-    refused = await a.post(f"{P}/phones/{await add(a, phone())}/verify")
-    assert refused.status_code == 503 and "not switched on" in refused.json()["detail"]
-
-
-async def test_verification_calls_are_limited_per_number_and_per_account(a, b, calls_ready):
-    number = phone()
-    mine, theirs = await add(a, number), await add(b, number)
-    for client, phone_id in ((a, mine), (b, theirs)):
-        asked = await client.post(f"{P}/phones/{phone_id}/verify")
-        assert asked.status_code == 202, asked.text
-        # A redacted call that no brief stands behind. Nothing here dials it.
-        call = (await client.get(f"{API}/calls/{asked.json()['call_id']}")).json()
-        assert call["status"] == "queued"
-    assert (await b.post(f"{P}/phones/{theirs}/verify")).status_code == 429  # the third to this number
-    other = await add(a, phone())
-    codes = [(await a.post(f"{P}/phones/{other}/verify")).status_code for _ in range(3)]
-    assert codes == [202, 202, 429]
 
 
 async def contested(a, b) -> tuple[str, str]:

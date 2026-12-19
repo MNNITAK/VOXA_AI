@@ -49,12 +49,16 @@ class ToolRegistry:
         context: ToolExecutionContext,
     ) -> None:
         self.context = context
+        self.set_tools(tools)
+        self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
+        self._connector_dispatcher: ConnectorDispatcher | None = None
+
+    def set_tools(self, tools: list[ToolConfig]) -> None:
+        """Offer these instead. Handlers registered for the call stay."""
         self._configs = {t.name: t for t in tools if t.enabled}
         #: The model sees and calls the LLM-safe names; everything else (events,
         #: webhook payloads, the connector executor) uses the configured ones.
         self._names = ToolNameMap(self._configs)
-        self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
-        self._connector_dispatcher: ConnectorDispatcher | None = None
 
     # -- registration ------------------------------------------------------
 

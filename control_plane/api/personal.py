@@ -6,13 +6,18 @@ import asyncio
 from typing import Annotated, Any
 
 import jwt
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import status as http
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.briefs import BriefDetail
 from control_plane.api.deps import Scope
 from control_plane.api.unbuilt import todo, unbuilt
-from control_plane.db.models import UserPhone, UserProfile, Workspace
+from control_plane.briefs import service
+from control_plane.compliance.gate import ReasonCode
+from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
 from control_plane.db.session import get_session
 from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import (
@@ -35,6 +40,7 @@ from control_plane.personal.schemas import (
     TelegramLinkOut,
     VerifyOut,
 )
+from control_plane.scheduler.dialer import fire_now, fire_verification
 from control_plane.security import pin
 from control_plane.services.bootstrap import valid_timezone
 from control_plane.services.telephony import TelephonyError, normalise_number
@@ -138,10 +144,8 @@ async def list_phones(user_id: UserId, session: Db) -> Any:
 @router.post("/phones", response_model=PhoneOut, status_code=201)
 async def add_phone(payload: PhoneCreate, user_id: UserId, session: Db) -> Any:
     """Add a number. It is not verified until its code is confirmed."""
-    raw = payload.phone
     try:
-        # Ten digits are how people write an Indian number.
-        e164 = normalise_number(f"+91{raw}" if len(raw) == 10 and raw.isascii() and raw.isdigit() else raw)
+        e164 = normalise_number(payload.phone)
     except TelephonyError as exc:
         raise HTTPException(400, str(exc)) from exc
     indian = e164.startswith("+91")
@@ -183,19 +187,37 @@ async def update_phone(phone_id: str, payload: PhoneUpdate, user_id: UserId, ses
     return await _phone_out(session, phone)
 
 
+_TOMORROW = "No more verification calls today. Try again tomorrow."
+_NOT_NOW = (503, "We cannot make verification calls at the moment. Please try again later.")
+#: Why there was no call, for the user. The first that applies; anything else is :data:`_NOT_NOW`.
+_NOT_CALLED = {
+    ReasonCode.ON_DNC: (409, "Someone at this number asked Voxa not to call it. Call our number from that phone to allow it again."),
+    ReasonCode.VERIFY_CAP: (429, "No more verification calls for now. Try again tomorrow, or in a week."),
+    ReasonCode.OUTSIDE_HOURS: (409, "We make these calls between 9 in the morning and 9 at night. Try again then."),
+    ReasonCode.FREQ_CAP_IN_FLIGHT: (409, "This number is on a call already. Try again in two minutes."),
+    ReasonCode.CONCURRENCY: (429, "All our lines are busy. Please try again in a minute."),
+    **dict.fromkeys(
+        (ReasonCode.USER_CAP_CALLS, ReasonCode.USER_CAP_MINUTES, ReasonCode.USER_CAP_USD), (429, _TOMORROW)
+    ),
+}
+
+
 @router.post("/phones/{phone_id}/verify", response_model=VerifyOut, status_code=202)
 async def verify_phone(phone_id: str, user_id: UserId, session: Db) -> Any:
-    """Call it and speak a code. 429 when the number or the account has had its calls."""
-    phone = await _phone(session, phone_id, user_id)
-    if phone.verified_at is not None or phone.pending_claim_until is not None:
-        raise HTTPException(409, "You have already proved that this number is yours.")
+    """Call it and speak a code. 429 when the number or the account has had its calls,
+    409 when it cannot be called (now), 503 when no such calls are made."""
+    await _phone(session, phone_id, user_id)
+    if not (verification.CALLS_READY and get_settings().service_token):
+        raise HTTPException(503, "Verification calls are not switched on yet. Your number is saved.")
+    await session.commit()  # the dialer takes its own locks
     now = system_clock.now()
-    try:
-        call = await verification.request(session, phone, now=now)
-    except verification.VerificationRefused as exc:
-        await session.commit()  # the tries count
-        raise HTTPException(503 if exc.reason == "NOT_AVAILABLE" else 429, str(exc)) from exc
-    return VerifyOut(call_id=call.id, expires_at=now + verification.CODE_TTL)
+    claim = await fire_verification(phone_id, user_id=user_id)
+    if claim.status == "skipped":
+        raise HTTPException(409, "You have already proved that this number is yours.")
+    if claim.status != "dialing":
+        status, text = next((v for k, v in _NOT_CALLED.items() if k in claim.reasons), _NOT_NOW)
+        raise HTTPException(status, text)
+    return VerifyOut(call_id=claim.call_id, expires_at=now + verification.CODE_TTL)
 
 
 @router.post("/phones/{phone_id}/confirm", response_model=PhoneOut)
@@ -388,3 +410,38 @@ async def update_task(task_id: str, payload: TaskUpdate, user_id: UserId, sessio
 @router.delete("/tasks/{task_id}", response_model=None, status_code=204)
 async def delete_task(task_id: str, user_id: UserId, session: Db) -> None:
     await session.delete(await tasks.get(session, task_id, user_id=user_id))
+
+
+# -- calls --------------------------------------------------------------------
+
+
+class CallMeIn(BaseModel):
+    """No number: the assistant only rings a phone that the user has verified."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One of the user's verified phones. Their primary one unless given.
+    phone_id: str | None = Field(default=None, max_length=36)
+
+
+@router.post("/call-me", response_model=BriefDetail, status_code=http.HTTP_201_CREATED)
+async def call_me(
+    scope: Scope, response: Response, payload: CallMeIn | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> CallBrief:
+    """The user's assistant calls them now. 200 with the same brief while such a call is
+    under way. The compliance gate decides, like for any call; the brief says how it went."""
+    try:
+        brief, created = await service.call_me(
+            session, user_id=scope.user_id, phone_id=payload.phone_id if payload else None
+        )
+    except service.NotFound as exc:
+        raise HTTPException(http.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except (service.Conflict, service.Invalid) as exc:
+        raise HTTPException(http.HTTP_409_CONFLICT, str(exc)) from exc
+    if not created:
+        response.status_code = http.HTTP_200_OK
+    await session.commit()
+    await fire_now(brief.id)
+    await session.refresh(brief)
+    return brief

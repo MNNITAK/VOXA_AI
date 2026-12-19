@@ -52,6 +52,9 @@ from core.utils.clock import FakeClock  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
+#: These tests are about what happens once a call may be made.
+pytestmark = pytest.mark.usefixtures("gate_open")
+
 API = "/api/v1"
 INTERNAL = "/internal/v1"
 WS = DEFAULT_WORKSPACE_ID
@@ -380,7 +383,7 @@ async def test_a_call_that_is_over_is_not_dialled(step, by, monkeypatch):
     assert call.final_source != FinalSource.NONE and call.ended_at is not None
     if by == "worker":
         assert call.error == "no credentials"
-    assert await ledger(call_id) == {}
+    assert not any((await ledger(call_id)).values())  # the gate's booking is undone
 
 
 async def test_the_phone_stops_ringing_when_the_call_is_cancelled(monkeypatch):
@@ -523,7 +526,8 @@ async def test_a_late_report_upgrades_a_reconciled_call_without_counting_twice()
     )
     assert call.transcript == TRANSCRIPT and attempt.state == "ended"
     assert (call.analysis_rev, call.analysis_status) == (1, "pending")
-    assert await ledger(call_id) == {"calls": 1, "seconds": Decimal("42.5"), "usd": Decimal("0.0314")}
+    # Nobody knows how long the line stayed open, so what was kept for it stands.
+    assert await ledger(call_id) == {"calls": 1, "seconds": 300, "usd": Decimal("0.15")}
     campaign, contact = await campaign_rows(campaign_id)
     assert (contact.attempts, contact.status, campaign.completed_contacts) == (1, "completed", 1)
     async with system_session() as session:
@@ -728,6 +732,43 @@ async def live_call(**values) -> str:
         )
         session.add(call)
     return call.id
+
+
+@pytest.mark.parametrize("took_s,worker,refused", [
+    (1, None, True), (1, "fails first", True), (25, None, False), (-2, None, False),
+    (1, "saw it ring first", False), (1, "saw it ring later", False),
+])
+async def test_whether_the_carrier_refused_a_dial_is_decided_once(client, took_s, worker, refused):
+    """By our clock, never the worker's, and any sign of ringing decides against it."""
+    call_id = await launch()
+    with fake_telephony():
+        await dial(call_id)
+    async with system_session() as session:
+        call = await session.get(Call, call_id)
+        call.status, call.answered_at, call.sip_status_code = "dialing", None, None
+        attempt = await session.get(BriefAttempt, call.attempt_id)
+        attempt.state, attempt.answered_at, attempt.sip_status_code = "sip_requested", None, None
+        attempt.sip_requested_at = now()
+        (await session.get(CallBrief, call.brief_id)).status = "dialing"
+        asked = attempt.sip_requested_at
+        of = {"workspace_id": call.workspace_id, "attempt_id": attempt.id, "owner": attempt.lease_owner or "me"}
+
+    async def report():
+        body = {"reason": "SIP_TRUNK_FAILURE", "ended_at": asked.timestamp() + 1, "rang": "ring" in worker}
+        answer = await client.post(
+            f"{INTERNAL}/calls/{call_id}/not-answered", json=body, headers=await with_token(call_id)
+        )
+        assert answer.status_code == 200
+
+    if worker and "first" in worker:
+        await report()
+    journal = DatabaseJournal(call_id=call_id, clock=FakeClock(asked + timedelta(seconds=took_s)), **of)
+    await journal.record_sip_outcome(answered=False, sip_call_id=None, call_status="failed", sip_status_code=503)
+    if worker and "later" in worker:
+        assert (await rows(call_id))[1].refused_at is not None
+        await report()
+    _, attempt, _ = await rows(call_id)
+    assert (attempt.refused_at is not None) is refused
 
 
 async def test_a_lost_worker_is_noticed_by_its_heartbeat():

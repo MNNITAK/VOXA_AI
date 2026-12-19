@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from core.briefs.plan import CallPlan
+from core.config.schemas import AgentConfig, merge_variables
 from core.engine.events import Event, EventType
 from core.engine.session import SessionState, VoiceSession
 from core.engine.tools.bridge import ConnectorBridge, PinCollector
@@ -45,8 +46,10 @@ class CallTools:
             "/tools/execute", self._call_token, body, timeout_s=TOOL_TIMEOUT_S
         )
 
-    async def confirm_tool(self, confirmation_token: str, reply: str) -> str:
+    async def confirm_tool(self, confirmation_token: str, reply: str, waited_s: float | None = None) -> str:
         body = {"call_id": self._call_id, "confirmation_token": confirmation_token, "reply": reply}
+        if waited_s is not None:
+            body["waited_s"] = waited_s
         return (await self._client.post_private("/tools/confirm", self._call_token, body))["answer"]
 
     async def submit_pin(self, digits: str) -> dict[str, Any]:
@@ -159,6 +162,17 @@ class CallerSpeech:
         return began
 
 
+def config_of(plan: CallPlan) -> AgentConfig:
+    """The agent as this plan wants it."""
+    config = AgentConfig.model_validate(plan.agent_config)
+    if plan.variables:
+        config.variables = merge_variables(config.variables, plan.variables)
+    config.max_call_duration_s = min(config.max_call_duration_s, plan.max_duration_s)
+    if plan.first_message is not None:
+        config.first_message = plan.first_message
+    return config
+
+
 def install(
     session: VoiceSession,
     room: Any,
@@ -174,8 +188,17 @@ def install(
 
     backend = CallTools(client, plan.call_id, call_token)
     speaker = Speaker(session)
+
+    async def submit_pin(digits: str) -> dict[str, Any]:
+        result = await backend.submit_pin(digits)
+        if result.get("ok") and (unlocked := result.get("plan")):
+            opened = CallPlan.from_wire(unlocked)
+            session.take_over(config_of(opened))
+            session.metadata["timezone"] = opened.timezone  # for the time tool
+        return result
+
     collector = PinCollector(
-        backend.submit_pin,
+        submit_pin,
         set_pin_capture=session.set_pin_capture,
         say=speaker.say,
         add_system_note=session.add_system_note,

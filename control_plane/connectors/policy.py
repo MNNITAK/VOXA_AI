@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from control_plane.connectors.base import ConnectorTool, PolicyMode, RiskTier
+from control_plane.connectors.base import AgentSetup, ConnectorTool, PolicyMode, RiskTier
 from control_plane.db.models import Call, ConnectorAccount, ToolPolicy, UserProfile
 from core.config.enums import CallDirection, Principal
+from core.config.schemas import AgentConfig
+from core.config.settings import get_settings
 
 TIER_ORDER = {tier: rank for rank, tier in enumerate(RiskTier)}
 
@@ -70,14 +72,34 @@ def third_party_tools(agent_config: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(agent_config.get("third_party_tools") or ())
 
 
+def is_owner(account: ConnectorAccount, call: Call) -> bool:
+    return call.principal == Principal.USER and call.principal_user_id == account.user_id
+
+
+def for_agent(
+    tool: ConnectorTool, account: ConnectorAccount, call: Call, config: AgentConfig, timezone: str | None
+) -> ConnectorTool | None:
+    """The tool within the limits its owner set for this agent. None: not set up."""
+    return tool.for_agent(
+        AgentSetup(
+            owner=is_owner(account, call),
+            allowed=frozenset(config.third_party_tools),
+            actions=config.caller_actions,
+            timezone=timezone or get_settings().default_timezone,
+            workspace_id=call.workspace_id,
+            agent_id=call.agent_id,
+            phone=call.phone_number,
+        )
+    )
+
+
 def principal_denial(
     tool: ConnectorTool, account: ConnectorAccount, call: Call, allowed: Collection[str]
 ) -> str | None:
     """Why whoever is on this call may not use the tool at all, or None."""
-    is_user = call.principal == Principal.USER
-    if is_user and not call.principal_user_id:
+    if call.principal == Principal.USER and not call.principal_user_id:
         return "principal_unknown"
-    owner = is_user and call.principal_user_id == account.user_id
+    owner = is_owner(account, call)
     if tool.personal and not owner:
         return "not_owner"
     if tool.tier is RiskTier.MONEY and not owner:
@@ -108,7 +130,9 @@ def decide(
         # Caller ID can be forged, so an inbound "user" proves it with the PIN
         # before anything, reads included. No profile means the safe default.
         inbound_user = call.principal == Principal.USER and call.direction == CallDirection.INBOUND
-        if inbound_user and (profile is None or profile.require_pin_inbound):
+        # On the shared number only a caller ID says who it is, so the user cannot switch this off.
+        always = (call.call_metadata or {}).get("route") == "personal"
+        if inbound_user and (always or profile is None or profile.require_pin_inbound):
             return Decision(Verdict.PIN, "pin_inbound") if has_pin else Decision(Verdict.DENY, "pin_not_set")
         if tool.tier is RiskTier.MONEY and has_pin:
             return Decision(Verdict.PIN, "pin_money")
@@ -117,6 +141,9 @@ def decide(
         return Decision(Verdict.CONFIRM, "money")
     if mode is PolicyMode.CONFIRM:
         return Decision(Verdict.CONFIRM, "policy_confirm")
+    if tool.tier.requires_readback and not is_owner(account, call):
+        # "Without asking" is the owner's word about their own calls.
+        return Decision(Verdict.CONFIRM, "not_owner_confirms")
     if tainted and tool.tier.requires_readback:
         return Decision(Verdict.CONFIRM, "external_content_in_call")
     return Decision(Verdict.ALLOW, "policy_auto")

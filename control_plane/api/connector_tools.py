@@ -19,6 +19,7 @@ from control_plane.connectors import executor
 from control_plane.db.models import Call, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.security.pin import MAX_DIGITS, caller_key, check_pin
+from control_plane.services.inbound import unlock
 from control_plane.tenancy import with_scope
 from core.config.enums import Principal
 from core.utils.clock import system_clock
@@ -63,6 +64,8 @@ class ToolConfirmRequest(BaseModel):
     confirmation_token: str = Field(max_length=200)
     #: The caller's words right after the read-back, from the transcript.
     reply: str = Field(max_length=2_000)
+    #: Seconds since the read-back had played to its end.
+    waited_s: float | None = Field(default=None, ge=0)
 
 
 class ToolConfirmResponse(BaseModel):
@@ -84,6 +87,8 @@ class PinResponse(BaseModel):
     message: str
     #: Trusted context for the model, only after success.
     context: str | None = None
+    #: The plan that replaces a ``pin_required`` one: the user's own assistant.
+    plan: dict[str, Any] | None = None
 
 
 M = TypeVar("M", bound=BaseModel)
@@ -153,7 +158,9 @@ async def confirm_tool(request: Request, x_call_token: CallToken = None) -> dict
     """Judge the caller's reply to a read-back. Only a clear yes opens the action."""
     body = await _read(request, ToolConfirmRequest)
     try:
-        answer = await executor.confirm(body.call_id, x_call_token, body.confirmation_token, body.reply)
+        answer = await executor.confirm(
+            body.call_id, x_call_token, body.confirmation_token, body.reply, waited_s=body.waited_s
+        )
     except executor.CallRefused as exc:
         raise _refuse(exc) from None
     return {"answer": answer.value}
@@ -219,11 +226,22 @@ async def submit_pin(call_id: str, request: Request, x_call_token: CallToken = N
                     )
                 )
             ).scalar_one()
-            return {
+            answer = {
                 "ok": True,
                 "message": "Thank you, you are verified. How can I help?",
                 "context": personal_context(profile),
             }
+    if (call.call_metadata or {}).get("route") == "personal":
+        try:
+            plan = await unlock(call, now=now)
+        except Exception as exc:  # noqa: BLE001 - the message could quote the plan
+            logger.error("call %s: verified, but not unlocked: %s", call.id, type(exc).__name__)
+            plan = None
+        if plan is None:
+            answer["message"] = "Thank you, you are verified, but your assistant is not available. Please try again later."
+        else:
+            answer["plan"] = plan.model_dump(mode="json")
+    return answer
 
 
 def personal_context(profile: UserProfile) -> str:

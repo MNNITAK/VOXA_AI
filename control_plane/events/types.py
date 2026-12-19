@@ -54,6 +54,7 @@ class EventType(StrEnum):
     TASK_COMPLETED = "task.completed"
     #: An agent had no answer and promised one. Payload: ``question``, ``call_id``, ``contact_id``.
     CALLBACK_REQUESTED = "callback.requested"
+    #: Payload: ``start``, ``end``, ``caller_name``, ``purpose``, ``phone_number``, ``call_id``.
     APPOINTMENT_BOOKED = "appointment.booked"
     KNOWLEDGE_INGESTED = "knowledge.ingested"
     #: Payload: ``title`` and ``error``, a sentence for the owner.
@@ -65,6 +66,8 @@ class EventType(StrEnum):
     SYSTEM_EVENT_DEAD = "system.event_dead"
     SYSTEM_DIALING_PAUSED = "system.dialing_paused"
     SYSTEM_SPIKE_BREAKER = "system.spike_breaker"
+    #: 50 % or 80 % of the platform's lifetime budget is spent.
+    SYSTEM_BUDGET_WARNING = "system.budget_warning"
     SYSTEM_WORKER_LOST = "system.worker_lost"
 
     @property
@@ -88,7 +91,6 @@ RESERVED: frozenset[EventType] = frozenset({
     EventType.NOTE_CREATED,
     EventType.TASK_COMPLETED,
     EventType.CALLBACK_REQUESTED,
-    EventType.APPOINTMENT_BOOKED,
     EventType.KNOWLEDGE_INGESTED,
     EventType.KNOWLEDGE_FAILED,
     EventType.QUALITY_CHECK_COMPLETED,

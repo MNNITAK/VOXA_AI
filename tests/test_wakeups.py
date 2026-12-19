@@ -31,13 +31,18 @@ from tests.calls import park_other_dials
 from tests.connector_kit import SERVICE, http_client, new_call, scoped
 from tests.db import system_session
 from tests.test_scheduler import attempts_of, brief_of, report, status_of
-from tests.test_voxa_personal import ready_person
+from tests.test_voxa_personal import open_line, ready_person  # noqa: F401
 from worker.bridge import ControlPlaneClient
 from worker.reminders import handlers
 
 SEVEN = datetime(2027, 3, 1, 1, 30, tzinfo=UTC)  # seven in the morning in India
 ASLEEP = [{"speaker": "agent", "text": "Are you awake?"}, {"speaker": "user", "text": "hmm"}]
 AWAKE = [{"speaker": "agent", "text": "Are you awake?"}, {"speaker": "user", "text": "haan, uth gaya"}]
+
+
+@pytest.fixture(autouse=True)
+def _line(open_line):  # noqa: F811
+    """Every call here goes through the real gate."""
 
 
 @pytest.fixture

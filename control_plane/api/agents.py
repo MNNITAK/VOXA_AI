@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -15,7 +16,7 @@ from control_plane.db.models import Agent, Call
 from control_plane.db.session import get_session
 from control_plane.services import credentials as credential_service
 from control_plane.tenancy import require_tenant_scope
-from control_plane.tenancy.queries import require_scoped
+from control_plane.tenancy.queries import get_scoped, require_scoped
 from core.config.prompt import build_first_message, build_system_prompt, missing_variables
 from core.config.schemas import AgentConfig
 
@@ -47,6 +48,7 @@ async def _with_readiness(session: AsyncSession, agent: Agent) -> AgentOut:
     # Which provider keys the platform holds is the admin's business (§2.2).
     if require_tenant_scope().is_admin:
         out.missing_credentials = readiness["missing_credentials"]
+        out.warnings = readiness["warnings"]
     return out
 
 
@@ -74,7 +76,16 @@ async def create_agent(
     data = config.model_dump(mode="json")
     _check_tools(scope, data)
 
+    # The id is made from the key and the workspace, so a key says nothing about anybody else's.
+    agent_id = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{scope.workspace_id}:{payload.request_key}"))
+    if payload.request_key is None:
+        agent_id = str(uuid.uuid4())
+    elif made := await get_scoped(session, Agent, agent_id):
+        return await _with_readiness(session, made)
+
     agent = Agent(
+        id=agent_id,
+        is_active=payload.is_active,
         workspace_id=scope.workspace_id,
         name=payload.name,
         description=payload.description,

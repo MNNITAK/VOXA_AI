@@ -89,7 +89,7 @@ class DncEntry(Base, TimestampMixin, WorkspaceMixin):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
-    #: opt_out_unconfirmed / manual / import.
+    #: opt_out_unconfirmed / opt_out_confirmed / manual / import.
     source: Mapped[str] = mapped_column(String(24), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     call_id: Mapped[str | None] = mapped_column(String(36))

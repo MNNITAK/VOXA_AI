@@ -154,6 +154,8 @@ SCHEDULER_IMPORTS = tuple(
         "leads",
         "knowledge",
         "builder",
+        # The rows and the script of a verification call, which the dialer places.
+        "verification",
     )
 )
 SQL_CLOCK = re.compile(
@@ -194,8 +196,6 @@ EXCEPTIONS: dict[Key, str] = {
     ),
     **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "F5", "start_campaign"),
     **_exceptions("legacy-dial", "scripts/make_test_agent.py", "F5", "run"),
-    **_exceptions("provider-chain", "control_plane/api/providers.py", "F3", "list_voices", "test_chain"),
-    **_exceptions("provider-chain", "control_plane/services/credentials.py", "F3", "_probe"),
 }
 
 

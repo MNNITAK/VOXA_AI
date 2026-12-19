@@ -162,6 +162,16 @@ def _callback(p: dict[str, Any], _tz: str | None) -> Notice:
     )
 
 
+def _appointment(p: dict[str, Any], tz: str | None) -> Notice:
+    when = _when(p.get("start"), tz)
+    phone = f", {p['phone_number']}" if p.get("phone_number") else ""
+    return Notice(
+        f"New appointment{f': {when}' if when else ''}",
+        f"{p.get('caller_name') or 'A caller'}{phone}. For: {p.get('purpose') or 'not said'}. "
+        "Your agent booked it on a call, and it is in your calendar.",
+    )
+
+
 def _quality_check(p: dict[str, Any], _tz: str | None) -> Notice:
     return Notice(
         "Your quality check is done",
@@ -191,6 +201,7 @@ _BUILDERS: dict[str, Callable[[dict[str, Any], str | None], Notice | None]] = {
     EventType.PHONE_CLAIM_REQUESTED: _claim,
     EventType.KNOWLEDGE_FAILED: _knowledge_failed,
     EventType.CALLBACK_REQUESTED: _callback,
+    EventType.APPOINTMENT_BOOKED: _appointment,
     EventType.QUALITY_CHECK_COMPLETED: _quality_check,
     EventType.NOTIFICATION_CREATED: _custom,
 }

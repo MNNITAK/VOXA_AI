@@ -249,7 +249,9 @@ async def retry_all_failed(
     without anybody knowing, and calls that were retried before: running this
     twice calls nobody twice.
     """
-    query = select(Call).where(*retryable_calls(), Call.direction == CallDirection.OUTBOUND)
+    query = select(Call).where(
+        *retryable_calls(), Call.direction == CallDirection.OUTBOUND, Call.redacted.is_(False)
+    )
     if agent_id:
         query = query.where(Call.agent_id == agent_id)
 

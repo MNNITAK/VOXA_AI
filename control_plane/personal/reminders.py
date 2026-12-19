@@ -80,6 +80,8 @@ RETRIES = {
     "reminder": RetryPolicy(max=2, backoff_s=[300], only_if=["no_answer", "busy", "unknown"]),
 }
 MAX_SNOOZES = 3
+#: A try books its whole length in the day's budget (§6.7), so a short one leaves room for the others.
+MAX_CALL_S = 120
 SNOOZE_MINUTES = {"wakeup": 5, "reminder": 10}
 _WAKE_WORDS = frozenset(
     "wake wakeup wake-up waking up alarm call jagana jagane uthana uthane जगाना जगाने उठाना उठाने अलार्म".split()
@@ -136,7 +138,7 @@ async def create(
             retries=RETRIES[reminder.kind],
         ),
         # They asked for it themselves.
-        constraints=BriefConstraints(disclose_ai=False),
+        constraints=BriefConstraints(disclose_ai=False, max_duration_s=MAX_CALL_S),
         idempotency_key=f"reminder:{action_id}" if action_id else None,
     )
     try:

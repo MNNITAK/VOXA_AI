@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { CallerTools } from "@/components/agents/CallerTools";
 import { ChainEditor } from "@/components/agents/ChainEditor";
 import {
   Badge,
@@ -695,6 +696,14 @@ export function AgentEditor({
       )}
 
       {/* ---------------------------------------------------------------- */}
+      {tab === "tools" && (
+        <CallerTools
+          allowed={config.third_party_tools ?? []}
+          actions={config.caller_actions}
+          onAllowed={(tools) => set("third_party_tools", tools)}
+          onActions={(actions) => set("caller_actions", actions)}
+        />
+      )}
       {tab === "tools" && (
         <ToolsTab
           config={config}

@@ -20,7 +20,10 @@ merged (to `integration`), blocked.
 | F1 public access | `feat/f1-public-access`, `fix/stack-ci-diagnostics` | merged | real-container upgrade and rollback green; domain, static address, Clerk production and DNS done; waits for Google client and owner approval to deploy |
 | F4 connectors | `feat/f4-connector-framework` | merged | 1659 tests, GitHub green; live-call tests switch on when W0-4 merges; Calendar, Gmail and Contacts are wave 2 |
 | F6 dashboard shell | `feat/f6-dashboard-shell` | merged | 841 tests and GitHub green; contact address for /legal needed from the owner |
-| F2 scheduler | `feat/f2-scheduler` | in review | findings fixed, F5 wired in, 2093 tests |
-| F3 compliance gate | `feat/f3-compliance-gate` | changes required | transfers, opt-out wording, inbound admission, safe default pools; merges after F2 |
+| F2 scheduler | `feat/f2-scheduler` | merged | 2475 tests; edits of series, retries and reserved lines reviewed |
+| F3 compliance gate | `feat/f3-compliance-gate` | merged | spending limits on every call; $0.03 a minute still to be checked against a Vobiz bill |
 | F5 briefs and events | `feat/f5-briefs-events`, `fix/f5-followups` | merged | 1914 tests; fair job queue, dead-event replay and action caps done; no dashboard pages for briefs, webhooks or notices yet |
-| Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
+| F8 inbound routing | `feat/f8-inbound-routing` | merged | inbound reaches the live server since 2026-12-19; restrict the trunk to carrier IPs |
+| B1 business knowledge | `feat/b1-knowledge` | merged | documents, web pages, fact sheet, sample brochure; search by meaning is optional (embedder profile) |
+| B7 business actions | `feat/b7-actions` | merged | booking, owner notice, payment links, all off by default; later: Google Sheets, transfers |
+| Vobiz inbound | — | works | calls reach the worker since 2026-12-19; outage guide in scripts/diagnose_inbound.md |

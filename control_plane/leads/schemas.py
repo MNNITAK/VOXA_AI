@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.config.enums import FollowUpState, LeadStage, LeadTemperature
 
@@ -30,6 +30,8 @@ class LeadSignals(_Strict):
     objections: list[str] = Field(default_factory=list, max_length=10)
     #: Said in so many words.
     not_interested: bool = False
+    #: A visit, appointment or order was firmly agreed.
+    booked: bool = False
 
 
 class ScoreWeights(_Strict):
@@ -51,6 +53,12 @@ class ScoringPolicy(_Strict):
     weights: ScoreWeights = Field(default_factory=ScoreWeights)
     hot_from: int = Field(default=70, ge=1, le=100)
     warm_from: int = Field(default=40, ge=0, le=99)
+
+    @model_validator(mode="after")
+    def _in_order(self) -> ScoringPolicy:
+        if self.warm_from >= self.hot_from:
+            raise ValueError("warm_from must be below hot_from")
+        return self
 
 
 class FollowUpPolicy(_Strict):
@@ -87,6 +95,9 @@ class LeadOut(BaseModel):
     temperature: LeadTemperature | None
     why: str | None
     next_action: str | None
+    #: Where the score came from, for showing the reason in the reader's language:
+    #: ``points`` per signal, ``objections``, ``overrides``, ``no_answer_streak``, ``next``.
+    breakdown: dict[str, Any] = Field(default_factory=dict)
     followup_state: FollowUpState
     next_followup_at: datetime | None
     interactions: int

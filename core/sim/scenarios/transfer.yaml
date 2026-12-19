@@ -12,5 +12,5 @@ caller:
   - hangup
 expect:
   tools: [transfer_call]
-  transfers: ["+919800000099"]
+  transfers: [front_desk]
   agent_says: [Connecting you now]

@@ -36,6 +36,7 @@ from tests.connector_kit import (
     http_client,
     new_call,
     new_person,
+    no_links_today,  # noqa: F401 - fixture
     provider,  # noqa: F401 - fixture
     run,
     run_confirmed,
@@ -174,7 +175,7 @@ async def test_weather(provider):  # noqa: F811
     async with http_client() as client:
         await connect(client, person, "weather")
         assert (await test_connection(client, person, "weather"))["ok"] is False  # "Mumbai" is unknown here
-        call = await new_call(person, principal="third_party", direction="outbound")
+        call = await new_call(person, direction="outbound")
         now = await run(client, call, "weather.forecast", {"place": "Pune"})
         later = await run(client, call, "weather.forecast", {"place": "Pune", "days_ahead": 2})
         nowhere = await run(client, call, "weather.forecast", {"place": "Xyzzy"})
@@ -361,8 +362,13 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
     async with http_client() as client:
         connected = await connect(client, person, "razorpay_links")
         assert connected["account"]["settings"] == {"own_keys": False, "mode": "test"}
-        call = await new_call(person, principal="third_party", direction="outbound")
-        args = {"amount_rupees": 1499.5, "description": "Cleaning"}
+        plan = {"agent_config": {
+            "third_party_tools": ["payment_link.create"], "caller_actions": {"payment_limit_rupees": 1500},
+        }}
+        call = await new_call(
+            person, principal="third_party", direction="outbound", call_metadata={"plan": plan}
+        )
+        args = {"amount_rupees": 1499.5}
         readback, sent = await run_confirmed(client, call, "payment_link.create", args)
         assert "1,499.50 rupees" in readback and "the number on this call" in readback
         # Nobody is to take a test link for a real one.
@@ -370,8 +376,8 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
 
         # A caller cannot have the link sent to somebody else.
         for other in ({"customer_phone": "+919800000009"}, {"customer_email": "x@example.com"}):
-            _, refused = await run_confirmed(client, call, "payment_link.create", {**args, **other})
-            assert refused["status"] == "failed" and "own number" in refused["content"]
+            refused = await run(client, call, "payment_link.create", {**args, **other})
+            assert refused["status"] == "failed" and "unknown field" in refused["content"]
 
     (request,) = provider.requests
     body = json.loads(request.content)
@@ -858,6 +864,11 @@ async def test_spotify(provider):  # noqa: F811
         _, queued = await run_confirmed(client, call, "spotify.queue", {"query": "kun"})
         assert queued["status"] == "ok" and provider.requests[-1].url.params["uri"] == "spotify:track:1"
         assert (await run_confirmed(client, call, "spotify.pause"))[1]["content"] == "Spotify is paused."
+        state["play"] = httpx.Response(503)
+        assert (await run_confirmed(client, call, "spotify.play", {"query": "kun"}))[1]["status"] == "unknown"
+        provider.handler = lambda request: httpx.Response(503)  # the search: nothing can have played
+        assert (await run_confirmed(client, call, "spotify.play", {"query": "kun"}))[1]["status"] == "failed"
+        provider.handler = handler
         for response, words in (
             (httpx.Response(404, json={"error": {"reason": "NO_ACTIVE_DEVICE"}}), "No Spotify device"),
             (httpx.Response(403, json={"error": {"reason": "PREMIUM_REQUIRED"}}), "Premium"),

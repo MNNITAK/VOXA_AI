@@ -19,7 +19,8 @@
     "live": "{count, plural, one {# live call} other {# live calls}}",
     "systemReady": "All systems ready",
     "systemIncomplete": "Setup incomplete",
-    "systemProblems": "{count, plural, one {# item needs attention} other {# items need attention}}"
+    "systemProblems": "{count, plural, one {# item needs attention} other {# items need attention}}",
+    "systemWarnings": "Working, with {count, plural, one {# warning} other {# warnings}}"
   },
   "nav": {
     "sections": {
@@ -61,6 +62,14 @@
       "logs": "Logs",
       "settings": "System settings"
     }
+  },
+  "warnings": {
+    "title": "Working, but at risk",
+    "unknown": "Something needs attention, but this page does not know the details. Reload the page.",
+    "stt_no_key": "Speech recognition has no working key. Calls cannot run. Check the Credentials page.",
+    "stt_backup_needs_key": "Speech recognition has no backup: only {provider} is available. If it fails during a call, the agent apologises and hangs up. Add a working Deepgram key on the Credentials page to switch the backup on.",
+    "stt_backup_not_for_language": "Speech recognition has no backup: only {provider} is available, because Deepgram does not cover {language}. If it fails during a call, the agent apologises and hangs up.",
+    "stt_backup_off": "Speech recognition has no backup: only {provider} is available, because Deepgram is switched off for this agent. If it fails during a call, the agent apologises and hangs up."
   },
   "beta": {
     "numbersTitle": "+91 numbers only in this beta",

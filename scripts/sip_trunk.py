@@ -12,6 +12,8 @@ Usage::
         --username USER --password PASS --number +14155551234
     python -m scripts.sip_trunk update --trunk-id ST_xxx --number +14155551234
     python -m scripts.sip_trunk delete --trunk-id ST_xxx
+    python -m scripts.sip_trunk inbound-status
+    python -m scripts.sip_trunk inbound-allow --trunk-id ST_xxx --addresses 203.0.113.0/24
 """
 
 from __future__ import annotations
@@ -108,7 +110,7 @@ async def update_trunk(args: argparse.Namespace) -> None:
     if args.password:
         update.auth_password = args.password
     if args.number:
-        from livekit.protocol.sip import ListUpdate
+        from livekit.protocol.models import ListUpdate
 
         update.numbers.CopyFrom(ListUpdate(set=[args.number]))
 
@@ -176,6 +178,30 @@ async def create_inbound(args: argparse.Namespace) -> None:
     )
 
 
+async def allow_addresses(args: argparse.Namespace) -> None:
+    """Who may send calls to a trunk. Replaces the whole list."""
+    import ipaddress
+
+    from control_plane.services.telephony import telephony
+
+    addresses = [a.strip() for a in args.addresses.split(",") if a.strip()]
+    if not addresses:
+        raise SystemExit("Pass at least one address. An empty list would let everybody in.")
+    for address in addresses:
+        try:
+            network = ipaddress.ip_network(address, strict=False)
+        except ValueError:
+            raise SystemExit(f"{address!r} is not an IP address or a range like 203.0.113.0/24.") from None
+        if network.prefixlen == 0:
+            raise SystemExit(f"{address} is every address there is.")
+    try:
+        now = await telephony.allow_addresses(args.trunk_id, addresses)
+    finally:
+        await telephony.aclose()
+    print(f"{args.trunk_id} now only takes calls from: {', '.join(now)}")
+    print("Call the number at once. If it no longer rings, an address is missing: see scripts/diagnose_inbound.md.")
+
+
 async def show_inbound() -> None:
     from control_plane.services.telephony import telephony
 
@@ -189,10 +215,12 @@ async def show_inbound() -> None:
     print(f"Inbound trunks ({len(status['trunks'])}):")
     for trunk in status["trunks"]:
         print(f"  {trunk['id']}  {trunk['name']}  {', '.join(trunk['numbers']) or '(any)'}")
+        print(f"    allowed from  {', '.join(trunk['allowed_addresses']) or 'ANYWHERE - restrict it'}")
 
     print(f"\nDispatch rules ({len(status['rules'])}):")
     for rule in status["rules"] or []:
         print(f"  {rule['id']}  {rule['name']}  trunks={', '.join(rule['trunk_ids']) or 'all'}")
+        print(f"    sends in      {', '.join(rule['agents']) or 'NOBODY - callers hear silence'}")
     if not status["rules"]:
         print("  (none) - inbound calls will connect and then be dropped.")
 
@@ -235,6 +263,10 @@ def main() -> None:
     inbound.add_argument("--password")
     inbound.add_argument("--room-prefix", default="inbound")
 
+    allow = sub.add_parser("inbound-allow", help="Restrict an inbound trunk to the carrier's addresses")
+    allow.add_argument("--trunk-id", required=True)
+    allow.add_argument("--addresses", required=True, help="Comma-separated IPs or ranges, e.g. 203.0.113.0/24")
+
     sub.add_parser("inbound-status", help="Show inbound trunks and dispatch rules")
 
     args = parser.parse_args()
@@ -245,6 +277,7 @@ def main() -> None:
         "update": lambda: update_trunk(args),
         "delete": lambda: delete_trunk(args),
         "inbound": lambda: create_inbound(args),
+        "inbound-allow": lambda: allow_addresses(args),
         "inbound-status": lambda: show_inbound(),
     }
 

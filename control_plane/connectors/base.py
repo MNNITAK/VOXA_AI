@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from control_plane.db.models import ConnectorAccount
+    from core.config.schemas import CallerActionsConfig
 
 
 class RiskTier(StrEnum):
@@ -76,8 +77,47 @@ class ConnectorContext:
     #: The same for every attempt at one confirmed action, so a provider that
     #: takes a reference can refuse the second. None when nothing was confirmed.
     action_id: str | None = None
-    #: Set by the executor once the tool itself has begun.
+    #: Set by the executor once the tool itself has begun. While it is False a
+    #: failure is never "may have gone through", so a tool that only looks
+    #: something up before it acts clears it for that long.
     acting: bool = False
+
+
+@dataclass(frozen=True)
+class AgentSetup:
+    """What the agent on the call is set up to do, for tools that depend on it."""
+
+    #: The person on the call owns the account.
+    owner: bool
+    #: ``AgentConfig.third_party_tools``.
+    allowed: frozenset[str]
+    actions: CallerActionsConfig
+    #: The workspace's, an IANA name.
+    timezone: str
+    workspace_id: str
+    agent_id: str | None
+    #: The number on this call.
+    phone: str | None
+
+
+@dataclass(frozen=True)
+class Quota:
+    """So many uses a day of ``key``, counted over all calls at once."""
+
+    key: str
+    count: int
+    #: For the model, once it is reached.
+    text: str
+
+
+@dataclass(frozen=True)
+class Emit:
+    """An event for the outbox. The executor writes it with the audit row."""
+
+    type: str
+    payload: dict[str, Any]
+    #: The same key in the same call is the same event and is written once.
+    key: str
 
 
 @dataclass(frozen=True)
@@ -89,6 +129,7 @@ class ToolResult:
     error: str | None = None
     #: With ``ok=False``: the provider may have carried it out all the same.
     uncertain: bool = False
+    event: Emit | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +204,29 @@ class ConnectorTool(ABC):
     #: A limit that all workspaces share and that never resets:
     #: ``(key, limit, what to tell the caller once it is reached)``.
     shared_limit: tuple[str, int, str] | None = None
+    #: Uses per call.
+    call_quota: int | None = None
+
+    def for_agent(self, setup: AgentSetup) -> ConnectorTool | None:
+        """This tool within the agent's limits, or None if it is not set up for it.
+
+        Used for the offer to the model and again before every use. Return a
+        copy; the limits then also hold where the arguments are checked.
+        """
+        return self
+
+    def quotas(self, args: dict[str, Any]) -> tuple[Quota, ...]:
+        """Daily limits that depend on the agent or the arguments, always in the same order."""
+        return ()
+
+    def on_unknown(self, ctx: ConnectorContext, args: dict[str, Any]) -> Emit | None:
+        """What the owner has to know when nobody can say whether it happened."""
+        return None
+
+    def problem(self, args: dict[str, Any], now: datetime) -> str | None:
+        """What is wrong with arguments that fit the schema, e.g. an end before
+        the start. For the model, so that it can correct them."""
+        return None
 
     def readback(self, args: dict[str, Any]) -> str | None:
         """The sentence read to the caller before a ``write``+ tool runs.
@@ -172,7 +236,7 @@ class ConnectorTool(ABC):
         return None
 
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
-        """:meth:`readback`, for a tool whose sentence depends on when it is said."""
+        """:meth:`readback`, for a tool whose sentence depends on the moment it is made."""
         return self.readback(args)
 
     async def look_up(
@@ -217,6 +281,9 @@ class Connector(ABC):
     max_accounts: ClassVar[int] = 1
     #: False while only its tools are agreed. It then exists for nobody.
     built: ClassVar[bool] = True
+    #: Connectors with the same group can be connected together, in one sign-in
+    #: (``registry.connectable``).
+    group: ClassVar[str | None] = None
     #: One of ours, with nothing to connect: every workspace has it and the
     #: catalogue does not show it (``accounts.ensure_internal``).
     internal: ClassVar[bool] = False

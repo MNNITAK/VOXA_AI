@@ -18,6 +18,7 @@ import logging
 import re
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -32,17 +33,21 @@ from control_plane.connectors.base import (
     CallFacts,
     ConnectorContext,
     ConnectorTool,
+    Emit,
     ProviderUnauthorized,
     ReconnectRequired,
     ToolResult,
 )
 from control_plane.connectors.schema import InvalidArguments, validate
-from control_plane.db.models import Call, ToolAudit, ToolPolicy, UserProfile
+from control_plane.db.models import Call, Event, ToolAudit, ToolPolicy, UserProfile, Workspace
 from control_plane.db.session import session_scope
+from control_plane.events import outbox
+from control_plane.events.types import EventType
 from control_plane.security import ratelimit
 from control_plane.security.calltoken import call_token_matches
 from control_plane.tenancy import system_scope, with_scope
 from core.config.enums import CallStatus, Principal
+from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
 from core.nlp.affirm import Answer, classify
 from core.utils.clock import Clock, system_clock
@@ -144,19 +149,29 @@ async def execute(
 
 
 async def confirm(
-    call_id: str, call_token: str | None, confirmation_token: str, reply: str, *, clock: Clock = system_clock
+    call_id: str,
+    call_token: str | None,
+    confirmation_token: str,
+    reply: str,
+    *,
+    waited_s: float | None = None,
+    clock: Clock = system_clock,
 ) -> Answer:
-    """Record the caller's own words after the read-back. Only a clear yes confirms."""
+    """Record the caller's own words after the read-back. Only a clear yes confirms.
+
+    ``waited_s``: how long ago the read-back ended, which only the worker knows.
+    """
     call = await live_call(call_id, call_token)
     answer = classify(reply)
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
         async with session_scope() as session:
             now = clock.now()
             pending = await confirmations.find(session, call_id=call.id, token=confirmation_token, now=now)
-            if pending is None:
+            if pending is None or (answer is not Answer.NO and confirmations.too_late(pending, waited_s, now)):
                 raise CallRefused(409, "Nothing is waiting for confirmation.")
             if answer is Answer.YES:
                 pending.confirmed_at = now
+                pending.expires_at = now + confirmations.TTL
             elif answer is Answer.NO:
                 pending.consumed_at = now
             else:
@@ -244,10 +259,18 @@ async def _decide(
         note("denied", decision.reason)
         return Outcome("pin_required", PIN_TEXT)
 
+    timezone = await session.scalar(select(Workspace.timezone).where(Workspace.id == call.workspace_id))
+    tool = policy.for_agent(tool, account, call, _caller_config(call), timezone)
+    if tool is None:
+        return deny("agent_not_allowed", DENIALS["agent_not_allowed"])
+    bound = replace(bound, tool=tool)
+
     try:
         validate(tool.parameters, args)
     except InvalidArguments as exc:
         return deny("invalid_arguments", f"The request was not valid: {exc}. Correct it and try again.", "failed")
+    if (problem := tool.problem(args, now)) is not None:
+        return deny("invalid_arguments", f"{problem} Correct it and try again.", "failed")
     if account.status == accounts.ERROR:
         return deny("needs_reconnect", reconnect_text(bound), "failed")
     if not bound.connector.configured(account):
@@ -260,7 +283,7 @@ async def _decide(
         if unclear := tool.question(args, facts):
             return deny("unclear_arguments", unclear, "failed")
 
-    limits = _limits(call, tool)
+    limits = _limits(call, tool, args)
     action_id = None
     if decision.verdict is policy.Verdict.CONFIRM:
         if confirmation_token is None:
@@ -318,16 +341,31 @@ class _Limit:
     text: str
 
 
-def _limits(call: Call, tool: ConnectorTool) -> list[_Limit]:
+def _limits(call: Call, tool: ConnectorTool, args: dict[str, Any]) -> list[_Limit]:
     limits = []
     if tool.daily_quota is not None:
         text = "Today's limit for this action is used up. It works again tomorrow."
         key = f"tool:{call.workspace_id}:{tool.name}"
         limits.append(_Limit(key, tool.daily_quota, ratelimit.DAY_S, "quota", text))
+    if tool.call_quota is not None:
+        text = "That is as often as this can be done in one call. The caller can ask the business for more."
+        limits.append(_Limit(f"tool-call:{call.id}:{tool.name}", tool.call_quota, ratelimit.DAY_S, "quota", text))
+    for quota in tool.quotas(args):
+        limits.append(_Limit(quota.key, quota.count, ratelimit.DAY_S, "quota", quota.text))
     if tool.shared_limit is not None:
         key, count, text = tool.shared_limit
         limits.append(_Limit(key, count, ratelimit.FOREVER_S, "shared_limit", text))
     return limits
+
+
+def _caller_config(call: Call) -> AgentConfig:
+    """Only what limits the tools, so that nothing else in an old plan can matter."""
+    stored = _agent_config(call)
+    return AgentConfig(
+        name="-",
+        third_party_tools=list(policy.third_party_tools(stored)),
+        caller_actions=stored.get("caller_actions") or {},
+    )
 
 
 def _agent_config(call: Call) -> dict[str, Any]:
@@ -389,24 +427,27 @@ async def _run(
     call: Call, bound: accounts.BoundTool, args: dict[str, Any], action_id: str | None, clock: Clock
 ) -> Outcome:
     started = time.perf_counter()
-    result, reason = await run_tool(
-        bound,
-        args,
-        ConnectorContext(
-            workspace_id=call.workspace_id,
-            user_id=bound.account.user_id,
-            principal=Principal(call.principal),
-            call_id=call.id,
-            account=bound.account,
-            clock=clock,
-            counterpart_phone=call.phone_number,
-            action_id=action_id,
-        ),
+    ctx = ConnectorContext(
+        workspace_id=call.workspace_id,
+        user_id=bound.account.user_id,
+        principal=Principal(call.principal),
+        call_id=call.id,
+        account=bound.account,
+        clock=clock,
+        counterpart_phone=call.phone_number,
+        action_id=action_id,
     )
+    result, reason = await run_tool(bound, args, ctx)
     async with session_scope() as session:
-        if not result.ok and not result.uncertain and bound.tool.shared_limit is not None:
-            key = bound.tool.shared_limit[0]
-            await ratelimit.give_back(session, key, window_s=ratelimit.FOREVER_S, now=clock.now())
+        event = bound.tool.on_unknown(ctx, args) if result.uncertain else result.event
+        if event is not None:
+            await _emit_once(session, call, event)
+        if not result.ok and not result.uncertain:
+            for quota in bound.tool.quotas(args):
+                await ratelimit.give_back(session, quota.key, window_s=ratelimit.DAY_S, now=clock.now())
+            if bound.tool.shared_limit is not None:
+                key = bound.tool.shared_limit[0]
+                await ratelimit.give_back(session, key, window_s=ratelimit.FOREVER_S, now=clock.now())
         audit.record(
             session,
             workspace_id=call.workspace_id,
@@ -428,6 +469,15 @@ async def _run(
     status = "ok" if result.ok else "unknown" if result.uncertain else "failed"
     acted = result.ok and bound.tool.tier.requires_readback
     return Outcome(status, content[: MAX_CONTENT + 500], acted=acted)
+
+
+async def _emit_once(session: AsyncSession, call: Call, event: Emit) -> None:
+    uid = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{call.id}:{event.type}:{event.key}"))
+    if (await session.execute(select(Event.id).where(Event.event_uid == uid))).first() is None:
+        await outbox.emit(
+            session, EventType(event.type), subject_type="call", subject_id=call.id,
+            payload={**event.payload, "call_id": call.id}, event_uid=uid,
+        )
 
 
 async def run_tool(

@@ -29,10 +29,10 @@ from typing import Any
 
 from livekit import agents, api, rtc
 
-from core.briefs.plan import CallPlan
+from core.briefs.plan import CallGuards, CallPlan
 from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME
-from core.config.schemas import AgentConfig, merge_variables
+from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
 from core.engine.session import VoiceSession
 from core.providers.registry import (
@@ -41,9 +41,10 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import connector_tools, reminders
+from worker import compliance, connector_tools, reminders, scripted
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
+from worker.heartbeat import start_heartbeat
 from worker.line import SIP_STATUS, Line
 from worker.reporter import MonitorReporter
 from worker.transport import LiveKitTransport
@@ -89,6 +90,11 @@ _UNSUPPORTED = ("mode", "guards", "tools", "transfer_targets")
 
 
 def _check_supported(plan: CallPlan) -> None:
+    if plan.mode == "scripted_tts" and plan.script_ciphertext:
+        plan = plan.model_copy(update={"mode": "conversational"})  # worker/scripted.py
+    if plan.guards == CallGuards(pin_required=True):
+        # The one guard there is code for: worker/connector_tools.py asks for the PIN.
+        plan = plan.model_copy(update={"guards": CallGuards()})
     for name in _UNSUPPORTED:
         if getattr(plan, name) != CallPlan.model_fields[name].get_default():
             raise CannotRun(f"the plan sets {name!r}, which this worker does not support")
@@ -161,12 +167,7 @@ async def _prepare(
         if plan is None:
             plan = await client.fetch_plan(call_id, call_token)
         _check_supported(plan)
-        config = AgentConfig.model_validate(plan.agent_config)
-        if plan.variables:
-            config.variables = merge_variables(config.variables, plan.variables)
-        config.max_call_duration_s = min(config.max_call_duration_s, plan.max_duration_s)
-        if plan.first_message is not None:
-            config.first_message = plan.first_message
+        config = connector_tools.config_of(plan)
         return plan, call_token, config, await client.fetch_credentials()
     except Exception as exc:
         # The call exists and will not run, so its record should say so. Except
@@ -231,8 +232,17 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         EnvCredentialResolver(),
     )
 
-    # -- monitoring --------------------------------------------------------
     delivery = Delivery(control_plane_url, settings.service_token, settings.worker_spool_dir)
+    if plan.mode == "scripted_tts":
+        await scripted.run(
+            ctx.room, plan, call_token, config, resolver, client=client, delivery=delivery,
+            service_token=settings.service_token, hang_up=lambda: _delete_room(lkapi, ctx.room.name),
+        )
+        with contextlib.suppress(Exception):
+            await lkapi.aclose()
+        return
+
+    # -- monitoring --------------------------------------------------------
     line = Line(ctx.room, delivery, call_id, call_token, dialled=plan.direction == "outbound")
     line.start()
     reporter = MonitorReporter(
@@ -271,11 +281,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     # The transport satisfies the CallControl protocol, so the transfer and
     # hangup tools work without the engine knowing about LiveKit.
     session.tools.context.call_control = transport
-    connector_tools.install(
+    keypad = connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
     for name, handler in reminders.handlers(client, plan, call_token).items():
         session.tools.register(name, handler)
+    compliance.install(session, transport, client, plan, call_token)
 
     await reporter.attach(session)
 
@@ -312,6 +323,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         error = str(exc)
 
     finally:
+        if keypad is not None:
+            await keypad.aclose()
         await _wind_down(
             session, transport, line, reporter, delivery, lkapi, status=status, error=error
         )
@@ -463,6 +476,8 @@ def main() -> None:
     start_drainer(
         Delivery(_control_plane_url(settings), settings.service_token, settings.worker_spool_dir)
     )
+
+    start_heartbeat(_control_plane_url(settings), settings.service_token)
 
     # livekit-agents reads its connection details from the process environment
     # by default. Ours come from .env via pydantic-settings, which never touches

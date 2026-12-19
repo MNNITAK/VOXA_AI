@@ -1,30 +1,31 @@
-"""``transfer_call``. Owned by F3: becomes ``transfer_with_approval`` via
-``POST /internal/v1/calls/{id}/transfer`` and ``can_transfer`` (§6.6).
+"""``transfer_call`` (ARCHITECTURE §6.6).
+
+The model names a destination by label and never sees a number, so nothing a
+caller says can send the call elsewhere. The transport asks the control plane,
+which resolves the label, decides, and records the decision.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from core.config.schemas import ToolConfig
 from core.engine.tools.context import ToolExecutionContext
 
-logger = logging.getLogger("core.engine.tools")
+#: ``owner``: the user's own phone. ``front_desk``: the agent's transfer number.
+LABELS = ("owner", "front_desk", "helpline")
 
 
 async def _transfer_call(arguments: dict[str, Any], ctx: ToolExecutionContext) -> str:
-    destination = arguments.get("destination") or ctx.transfer_number
-    if not destination:
-        return "Error: no transfer destination is configured. Offer to take a message instead."
-
+    # "Error:" is what tells the engine that the call was not transferred.
     if ctx.call_control is None:
-        return "Error: transfers are not available on this call."
-
-    ok = await ctx.call_control.transfer(str(destination))
-    if not ok:
-        return "Error: the transfer failed. Apologise and offer to take a message."
-    return f"Transfer to {destination} started. Tell the caller you are connecting them now."
+        return "Error: transfers are not available on this call. Offer to take a message instead."
+    label = str(arguments.get("destination") or "").strip().lower()
+    if label not in LABELS:
+        label = "front_desk" if ctx.transfer_number else "owner"
+    if not await ctx.call_control.transfer(label):
+        return "Error: this call could not be transferred. Apologise and offer to take a message."
+    return "The transfer has started. Tell the caller you are connecting them now."
 
 
 HANDLER = _transfer_call
@@ -40,9 +41,12 @@ CONFIG = ToolConfig(
         {
             "name": "destination",
             "type": "string",
-            "description": "Phone number to transfer to. Omit to use the default.",
+            "description": "Who to transfer to. Omit to use the default.",
             "required": False,
+            "enum": list(LABELS),
         }
     ],  # type: ignore[list-item]
+    # The decision (5 s) and the carrier's answer.
+    timeout_ms=20_000,
     filler_phrase="Let me connect you now.",
 )
