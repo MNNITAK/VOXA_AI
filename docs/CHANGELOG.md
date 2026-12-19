@@ -24,6 +24,7 @@ Newest first.
 - **Changed:** numbers without `+` are read as Indian; others need `+` and their country code.
 - caps: unverified calls on the shared number are 2 minutes, 5 a day per caller, paid by the platform.
 - re-consent: a caller who had stopped all calls can ask the info agent to get them again.
+  Blocks by an admin stay, and so does the one for the workspace they opted out of.
 - api: `POST /personal/call-me`, `GET /numbers/{id}/selftest`, `GET /admin/numbers/{id}/selftest`;
   worker: `/reconsent`, `/worker/heartbeat`; the PIN answer can carry a new plan.
 - scripts: `sip_trunk inbound-allow` restricts a trunk to the carrier's addresses, `inbound-status`
