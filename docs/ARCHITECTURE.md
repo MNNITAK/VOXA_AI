@@ -980,6 +980,8 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Per-rule caps: hot recall max 2, warm sequence max 3. `leads.auto_recalls_total` ≤ 4 per lead overall. After that the lead is parked.
 - **Manual actions supersede automation.** `call-now`, `schedule`, `mark-lost` and `pause` cancel pending `system:lead_engine` briefs for the lead and set `followup_step` accordingly.
 - Recalls are `promotional` → approved workspace, registered DID and the full gate. In sandbox, use self-demo.
+- Off until the workspace switches it on; the next conversation then starts it. A recall rings once, without retries. A step that never rang (superseded) can be taken again; one the gate refused parks the lead. A new conversation moves the recall that waits. One waiting recall per lead.
+- Any do-not-call list, the platform's included, stops the lead at once and refuses resume.
 
 **B5 — Owner dashboard:** board, detail, actions, digest at 20:00 local, analytics (demo leads filterable).
 
@@ -1014,7 +1016,7 @@ All routes are under `/api/v1` except `/internal`.
 | connectors | `GET /connectors` U; `POST /connectors/{id}/connect` U; `GET /connectors/{id}/oauth/start` U; `POST /connectors/oauth/complete` U (state + cookie); `POST /connectors/{id}/test` U; `DELETE /connectors/{id}/accounts/{acc}` U; `GET/PUT /tool-policies` U; `GET /tool-audit` U |
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
 | personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); deferred U; `POST /personal/telegram/link` U |
-| leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) |
+| leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) **(built)** |
 | knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
 | builder | `GET /builder/templates`, `/builder/personas` U; `POST /builder/draft` U; `GET/POST /builder/quality-checks` U; `GET /builder/quality-checks/{id}`, `POST …/cancel` U (B2) |
 | numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |

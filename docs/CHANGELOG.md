@@ -4,6 +4,19 @@ Newest first.
 
 ## Unreleased
 
+### Added (B4 follow-up)
+- Leads can be called again automatically: hot ones after hours (at most twice), warm ones
+  after days (at most three times), four calls to one lead ever. Off for each workspace until
+  `PUT /leads/policy` turns it on. Each call goes through the scheduler and the gate, as
+  `promotional`; a call that the gate refuses is not planned again.
+- api: `POST /leads/{id}/call-now` and `/schedule`. They, pausing, closing a lead and switching
+  follow-up off cancel the automatic call that waits.
+- do-not-call, set by hand or asked for on a call, scores the lead again at once, stops its
+  follow-up and refuses to resume it.
+- fixed: two calls that end before either is analysed count as two; an import and changed
+  weights no longer lock leads in different orders.
+- dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
+
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
   ready the caller is to buy; fixed weights turn that into a score of 0 to 100

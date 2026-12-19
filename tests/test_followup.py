@@ -180,6 +180,18 @@ async def test_cold_booked_and_declined_leads_are_not_called(world):
         assert await rows(CallBrief, lead.id) == []
 
 
+async def test_a_demo_lead_is_called_without_approval():
+    world = await make_world(trust="sandbox", did=False)
+    await switch(world, enabled=True)
+    lead = await review(world, await make_lead(world, phone=world.own_phone, is_demo=True))
+    (brief,) = await rows(CallBrief, lead.id)
+    assert brief.self_demo
+    with fake_telephony(clock=FakeClock(NOW)) as fake:
+        lead = await ring(world, lead.id, fake, Outcome.NO_ANSWER)
+        assert fake.sip_requests == [world.own_phone]
+    assert lead.auto_recalls_total == 1
+
+
 async def test_a_new_conversation_moves_the_recall(world):
     lead = await review(world, await make_lead(world))
     later = NOW + timedelta(hours=2)
