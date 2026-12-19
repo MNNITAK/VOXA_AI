@@ -20,7 +20,7 @@ merged (to `integration`), blocked.
 | F1 public access | `feat/f1-public-access`, `fix/stack-ci-diagnostics` | merged | real-container upgrade and rollback green; domain, static address, Clerk production and DNS done; waits for Google client and owner approval to deploy |
 | F4 connectors | `feat/f4-connector-framework` | merged | 1659 tests, GitHub green; live-call tests switch on when W0-4 merges; Calendar, Gmail and Contacts are wave 2 |
 | F6 dashboard shell | `feat/f6-dashboard-shell` | merged | 841 tests and GitHub green; contact address for /legal needed from the owner |
-| F2 scheduler | `feat/f2-scheduler` | in review | findings fixed, F5 wired in, 2093 tests |
+| F2 scheduler | `feat/f2-scheduler` | merged | 2475 tests; edits of series, retries and reserved lines reviewed |
 | F3 compliance gate | `feat/f3-compliance-gate` | changes required | transfers, opt-out wording, inbound admission, safe default pools; merges after F2 |
 | F5 briefs and events | `feat/f5-briefs-events`, `fix/f5-followups` | merged | 1914 tests; fair job queue, dead-event replay and action caps done; no dashboard pages for briefs, webhooks or notices yet |
 | F8 inbound routing | `feat/f8-inbound-routing` | in review | caller-ID routing behind a PIN, info agent, call-me, self-test; migration 0020; merges after F3 |
