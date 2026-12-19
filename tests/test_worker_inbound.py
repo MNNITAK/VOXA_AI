@@ -168,7 +168,11 @@ async def test_new_tools_replace_the_old_and_keep_the_handlers():
 
 def test_the_worker_runs_no_other_guard():
     agent._check_supported(locked())
-    for guards in (CallGuards(must_not_say=["x"]), CallGuards(pin_required=True, price={"side": "buyer"})):
+    price = {"side": "buyer", "target": "900", "walk_away": "1000"}
+    agent._check_supported(
+        plan_of(build_config(), guards=CallGuards(price=price, must_not_say=["x"], no_card_details=True))
+    )
+    for guards in (CallGuards(confirm_actions=False), CallGuards(pin_required=True, price={"side": "buyer"})):
         with pytest.raises(agent.CannotRun, match="guards"):
             agent._check_supported(plan_of(build_config(), guards=guards))
 

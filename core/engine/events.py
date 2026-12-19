@@ -46,6 +46,8 @@ class EventType(StrEnum):
     AGENT_SPEECH_STARTED = "agent.speech_started"
     AGENT_SPEECH_ENDED = "agent.speech_ended"
     AGENT_SPEECH_TRUNCATED = "agent.speech_truncated"
+    #: A sentence of the model was not spoken (``core/engine/guards.py``). ``reason`` says why.
+    AGENT_SPEECH_STOPPED = "agent.speech_stopped"
 
     # -- tools -------------------------------------------------------------
     TOOL_CALL_STARTED = "tool.started"
