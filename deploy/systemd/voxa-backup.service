@@ -10,4 +10,5 @@ Environment=VOXA_ROOT=@ROOT@
 ExecStart=/usr/local/lib/voxa/backup.sh daily
 Nice=19
 IOSchedulingClass=idle
-TimeoutStartSec=1h
+# It may first wait two hours for a deploy to finish (take_lock in lib.sh).
+TimeoutStartSec=4h
