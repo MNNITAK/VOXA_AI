@@ -18,7 +18,7 @@ from control_plane.db.models import Call, User, Workspace
 from control_plane.security.calltoken import mint_call_token
 from control_plane.tenancy import system_scope
 from core.briefs.plan import CallPlan
-from core.config.schemas import AgentConfig, coerce_variables
+from core.config.schemas import AgentConfig, coerce_variables, with_stt_backup
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ def without_plan(metadata: dict | None) -> dict:
 async def runnable_config(
     session: AsyncSession, workspace: Workspace | None, config: AgentConfig
 ) -> AgentConfig:
-    """``config`` without the tools its workspace may not run.
+    """``config`` with an STT backup, and without the tools its workspace may not run.
 
     Webhook tools make our worker send requests wherever their author says, so
     only a platform admin's workspace has them. Saving one is refused in
@@ -40,6 +40,7 @@ async def runnable_config(
     somebody who stopped being an admin. Every way of compiling a plan must go
     through here.
     """
+    config = with_stt_backup(config)
     if not any(tool.kind == "webhook" for tool in config.tools):
         return config
     owner = workspace.owner_user_id if workspace else None

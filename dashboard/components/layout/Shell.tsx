@@ -366,9 +366,18 @@ function HealthSummary() {
       className="block rounded-lg bg-[var(--surface-2)] p-2.5 transition-colors hover:bg-[var(--surface-3)]"
     >
       <span className="flex items-center gap-2 text-xs font-medium">
-        <Dot tone={health.status === "ok" ? "ok" : "warn"} />
-        {t(health.status === "ok" ? "systemReady" : "systemIncomplete")}
+        <Dot tone={health.status === "ok" && health.warnings.length === 0 ? "ok" : "warn"} />
+        {health.status !== "ok"
+          ? t("systemIncomplete")
+          : health.warnings.length > 0
+            ? t("systemWarnings", { count: health.warnings.length })
+            : t("systemReady")}
       </span>
+      {health.warnings.map((warning) => (
+        <span key={warning} className="mt-1 block pl-4 text-[11px] text-[var(--warn)]">
+          {warning}
+        </span>
+      ))}
       {health.problems.length > 0 && (
         <span className="mt-1 block pl-4 text-[11px] text-[var(--text-dim)]">
           {t("systemProblems", { count: health.problems.length })}

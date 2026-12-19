@@ -19,7 +19,8 @@
     "live": "{count, plural, one {# live call} other {# live calls}}",
     "systemReady": "All systems ready",
     "systemIncomplete": "Setup incomplete",
-    "systemProblems": "{count, plural, one {# item needs attention} other {# items need attention}}"
+    "systemProblems": "{count, plural, one {# item needs attention} other {# items need attention}}",
+    "systemWarnings": "Working, with {count, plural, one {# warning} other {# warnings}}"
   },
   "nav": {
     "sections": {

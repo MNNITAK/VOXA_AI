@@ -109,6 +109,12 @@ def clerk(monkeypatch, key):
     return token
 
 
+async def test_the_stt_backup_warning_is_for_admins(client, clerk):
+    """It says which provider keys the platform holds."""
+    health = await client.get(f"{API}/meta/health", headers=clerk())
+    assert health.status_code == 200 and health.json()["warnings"] == []
+
+
 async def test_a_stranger_is_told_why_sign_up_failed(client, clerk, monkeypatch):
     settings = deps.get_settings().model_copy(update={"signup_open": None})
     monkeypatch.setattr(deps, "get_settings", lambda: settings)

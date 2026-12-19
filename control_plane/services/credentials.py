@@ -8,15 +8,21 @@ an encrypted database row.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import decrypt, encrypt, mask
 from control_plane.db.models import Credential
+from core.config import languages
+from core.config.enums import Modality, STTProviderId
+from core.config.schemas import AgentConfig, with_stt_backup
 from core.providers import registry
 from core.providers.base import ProviderError
 
@@ -155,8 +161,6 @@ async def verify(session: AsyncSession, provider: str) -> tuple[bool, str | None
 
 async def _probe(provider: str, secret: str, options: dict[str, Any]) -> tuple[bool, str | None]:
     """Try every modality this provider serves; one success is enough."""
-    from core.config.enums import Modality
-
     attempted = False
     last_error: str | None = None
 
@@ -236,14 +240,10 @@ async def agent_readiness(
     can never serve, and a call using it connects to silence. Surfacing this in
     the API lets the dashboard warn before an operator dials.
     """
-    from sqlalchemy import select as _select
-
-    configured = {
-        row.provider
-        for row in (
-            await session.execute(_select(Credential).where(Credential.is_active))
-        ).scalars().all()
-    }
+    rows = (
+        await session.execute(select(Credential).where(Credential.is_active))
+    ).scalars().all()
+    configured = {row.provider for row in rows}
 
     missing: dict[str, list[str]] = {}
     for modality in ("stt", "tts", "llm"):
@@ -252,4 +252,52 @@ async def agent_readiness(
         if providers and not any(p in configured for p in providers):
             missing[modality] = providers
 
-    return {"ready": not missing, "missing_credentials": missing}
+    warning = None
+    if "stt" not in missing:
+        with contextlib.suppress(ValidationError):
+            warning = stt_backup_warning(AgentConfig.model_validate(config), _usable(rows))
+    return {
+        "ready": not missing,
+        "missing_credentials": missing,
+        "warnings": [warning] if warning else [],
+    }
+
+
+def _usable(rows: Iterable[Credential]) -> set[str]:
+    """STT providers the worker would find a key for that is not known to be bad."""
+    vault = {row.provider: row.last_verify_ok is not False for row in rows}
+    env = registry.EnvCredentialResolver()
+    return {
+        info.id
+        for info in registry.catalogue(Modality.STT)
+        # The vault wins, as in the worker, even if its key is the bad one.
+        if vault.get(info.id, bool(env.get(info.id, str(Modality.STT))))
+    }
+
+
+def stt_backup_warning(config: AgentConfig, usable: set[str]) -> str | None:
+    """Why a failing STT provider would end this agent's calls, or ``None``."""
+    chain = [link.provider for link in with_stt_backup(config).stt.enabled_links()]
+    serving = [provider for provider in dict.fromkeys(chain) if provider in usable]
+    if len(serving) > 1:
+        return None
+    if not serving:
+        return "Speech recognition has no working key. Calls cannot run. Check the Credentials page."
+    name = registry.get_class(Modality.STT, serving[0]).info.name
+    warning = (
+        f"Speech recognition has no backup: only {name} is available. If it fails during a "
+        "call, the agent apologises and hangs up."
+    )
+    spoken = languages.get(config.language.input_language)
+    if STTProviderId.DEEPGRAM in usable:
+        if STTProviderId.DEEPGRAM not in spoken.provider_codes:
+            return f"{warning} Deepgram does not cover {spoken.name}."
+        return f"{warning} Deepgram is switched off for this agent."
+    return f"{warning} Add a working Deepgram key on the Credentials page to switch the backup on."
+
+
+async def platform_warnings(session: AsyncSession) -> list[str]:
+    """What an admin should know about the keys every agent shares."""
+    rows = (await session.execute(select(Credential).where(Credential.is_active))).scalars().all()
+    warning = stt_backup_warning(AgentConfig(name="default"), _usable(rows))
+    return [warning] if warning else []

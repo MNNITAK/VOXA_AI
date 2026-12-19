@@ -223,7 +223,9 @@ def test_an_outage_at_the_answer_ends_the_call_as_failed():
     call.line.down.add("sim_stt_backup")
     result = run_virtual(call.run)
     assert (result.ended_by, result.payload["status"]) == ("agent", "failed")
-    assert result.duration_s < 30
+    # 25 s of ringing, then an apology instead of silence.
+    assert result.lines("agent")[-1].startswith("I'm sorry, I can't hear you")
+    assert result.duration_s < 36
 
 
 # --------------------------------------------------------------------------- #

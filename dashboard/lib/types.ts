@@ -139,6 +139,8 @@ export interface Agent {
    *  would connect a call and then sit in silence. */
   ready: boolean;
   missing_credentials: Record<string, string[]>;
+  /** Admins only: it works, but something it relies on has no backup. */
+  warnings: string[];
 }
 
 export interface CaptureField {
@@ -482,6 +484,8 @@ export interface SystemHealth {
   status: "ok" | "degraded";
   environment: string;
   problems: string[];
+  /** Admins only: nothing is broken, but a single failure would end calls. */
+  warnings: string[];
   livekit_configured: boolean;
   sip_configured: boolean;
   master_key_set: boolean;

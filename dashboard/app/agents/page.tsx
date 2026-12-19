@@ -128,6 +128,15 @@ export default function AgentsPage() {
                   </p>
                 )}
 
+                {agent.warnings.map((warning) => (
+                  <p
+                    key={warning}
+                    className="mt-3 rounded-md border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warn)]"
+                  >
+                    {warning}
+                  </p>
+                ))}
+
                 <dl className="mt-3 space-y-1 border-t pt-3 text-xs">
                   {(["stt", "tts", "llm"] as const).map((modality) => (
                     <div key={modality} className="flex justify-between gap-2">

@@ -19,7 +19,8 @@
     "live": "{count, plural, one {# लाइव कॉल} other {# लाइव कॉल}}",
     "systemReady": "सब कुछ तैयार है",
     "systemIncomplete": "सेटअप अधूरा है",
-    "systemProblems": "{count, plural, one {# चीज़ पर ध्यान दें} other {# चीज़ों पर ध्यान दें}}"
+    "systemProblems": "{count, plural, one {# चीज़ पर ध्यान दें} other {# चीज़ों पर ध्यान दें}}",
+    "systemWarnings": "चालू है, {count, plural, one {# चेतावनी} other {# चेतावनियाँ}}"
   },
   "nav": {
     "sections": {

@@ -37,6 +37,7 @@ from core.config.enums import CallStatus, Modality
 from core.config.prompt import build_first_message, build_system_prompt
 from core.config.schemas import AgentConfig
 from core.engine.answers import STT_LAG_S, Question, Reply, Verdict, closing_question, judge
+from core.engine.apology import cannot_hear
 from core.engine.audio import PlaybackBuffer, convert
 from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
@@ -104,6 +105,10 @@ STT_BACKLOG_CHUNK = 8_000
 #: next provider in the chain is tried, and reconnecting backs off.
 STT_MIN_LIFE_S = 5.0
 STT_MAX_RETRY_S = 15.0
+STT_FIRST_RETRY_S = 0.5
+#: Nobody could transcribe the caller for this long: the agent says so and hangs
+#: up. Enough for several reconnections; longer is a line gone silent.
+STT_GIVE_UP_S = 8.0
 
 #: PIN capture ends by itself this long after it began or after the last key.
 #: Only a backstop against a caller left unheard: the keypad collector gives up
@@ -256,6 +261,8 @@ class VoiceSession:
         self._stt_retry_at = 0.0
         #: Connections in a row that failed or did not last.
         self._stt_failures = 0
+        #: When the first of them failed; None while transcription works.
+        self._stt_down_since: float | None = None
         #: Dead streams being closed, off the audio path.
         self._stt_closing: set[asyncio.Task[None]] = set()
         self._response_task: asyncio.Task[None] | None = None
@@ -410,15 +417,20 @@ class VoiceSession:
     async def _open_first_stt(self, greet_task: asyncio.Task[None] | None) -> bool:
         """Open transcription. Without it there is no conversation: end the call."""
         try:
-            await self._open_stt()
+            try:
+                await self._open_stt()
+            except AllProvidersFailed as exc:
+                # Often there is no other provider, and one refused connection
+                # should not cost the call.
+                logger.warning("call %s: STT did not open, trying again: %s", self.call_id, exc)
+                await asyncio.sleep(STT_FIRST_RETRY_S)
+                await self._open_stt()
         except AllProvidersFailed as exc:
             if greet_task:
                 greet_task.cancel()
                 await asyncio.gather(greet_task, return_exceptions=True)
-            logger.error("call %s: no STT provider available: %s", self.call_id, exc)
-            self.events.emit(EventType.SESSION_ERROR, error=str(exc), fatal=True)
-            self.status = CallStatus.FAILED
-            await self.aclose()
+            await self._wait_for_media()
+            await self._end_unheard(str(exc))
             return False
         finally:
             self._stt_started = True
@@ -534,16 +546,7 @@ class VoiceSession:
         """
         if self._await_answer:
             await self._answered.wait()
-        deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
-        while not self._media_ready and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-
-        if not self._media_ready:
-            logger.warning(
-                "call %s: no inbound audio after %.1fs - greeting anyway",
-                self.call_id,
-                MEDIA_READY_TIMEOUT_S,
-            )
+        await self._wait_for_media()
         if not self._await_answer:
             self.mark_answered()
         if self.first_message_interruptible:
@@ -551,6 +554,17 @@ class VoiceSession:
         else:
             await self.say(
                 greeting, interruptible=False, delivered_event=EventType.DISCLOSURE_COMPLETED
+            )
+
+    async def _wait_for_media(self) -> None:
+        deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
+        while not self._media_ready and not self._closed and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if not self._media_ready:
+            logger.warning(
+                "call %s: no inbound audio after %.1fs - speaking anyway",
+                self.call_id,
+                MEDIA_READY_TIMEOUT_S,
             )
 
     def _unconfigured_modalities(self) -> dict[str, list[str]]:
@@ -729,6 +743,10 @@ class VoiceSession:
                     "call %s: stt lag %.0f ms (%s, %s)",
                     self.call_id, decision.stt_lag_ms, self.stt_chain.active_provider, decision.reason,
                 )
+            if decision.reason == "lone_backchannel":
+                # Noise kept the turn open. No words here.
+                self.metrics.lone_backchannels += 1
+                logger.info("call %s: lone_backchannel commit", self.call_id)
             backchannel = self.barge_in.is_backchannel(decision.text)
             if backchannel and self._agent_audible:
                 # "Haan" while the agent talks means "go on", so it is not a
@@ -837,7 +855,9 @@ class VoiceSession:
         lang = self.config.language
         result = await self.stt_chain.execute(
             lambda provider, link: provider.start_stream(
-                language=lang.input_language,
+                # After a reconnection, the language they turned out to speak.
+                language=(self.context.active_language if lang.auto_detect else None)
+                or lang.input_language,
                 sample_rate=self.input_format.sample_rate,
                 detect_language=lang.auto_detect,
                 candidates=lang.detect_candidates,
@@ -916,9 +936,13 @@ class VoiceSession:
                 logger.error("call %s: STT recovery failed: %s", self.call_id, exc)
                 if not self._stt_failures:
                     self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                # Not only the provider that failed last: the primary may be back.
+                self.stt_chain.reset_stickiness()
                 self._back_off_stt()
 
     def _back_off_stt(self) -> None:
+        if self._stt_down_since is None:
+            self._stt_down_since = time.monotonic()
         self._stt_failures += 1
         delay = min(STT_MAX_RETRY_S, 0.5 * 2 ** (self._stt_failures - 1))
         self._stt_retry_at = time.monotonic() + delay
@@ -953,6 +977,7 @@ class VoiceSession:
         self._discard_stt(stream)
         if lived_s >= STT_MIN_LIFE_S:
             self._stt_failures = 0
+            self._stt_down_since = None
         else:
             self.stt_chain.advance()
             self._back_off_stt()
@@ -1847,6 +1872,9 @@ class VoiceSession:
         if self.answered_at is None:
             return False
 
+        if await self._check_hearing():
+            return True
+
         if self._pin_capture:
             if time.monotonic() - self._pin_active_at >= PIN_CAPTURE_LIMIT_S:
                 logger.warning("call %s: PIN capture was never ended; ending it", self.call_id)
@@ -1892,6 +1920,33 @@ class VoiceSession:
         await self._say_unless_superseded(prompt)
         return False
 
+    async def _check_hearing(self) -> bool:
+        """End a call nobody can transcribe any more. True once it has ended."""
+        if self._stt_down_since is None or self.transferred:
+            return False
+        now = time.monotonic()
+        if self._stt_stream is not None:
+            if now - self._stt_opened_at >= STT_MIN_LIFE_S:
+                self._stt_failures = 0
+                self._stt_down_since = None
+            return False
+        # What the agent is saying may finish: a cut-off sentence helps nobody.
+        if now - self._stt_down_since < STT_GIVE_UP_S or (
+            self.state is not SessionState.LISTENING or self.playback.is_draining
+        ):
+            return False
+        await self._end_unheard(f"no transcription for {now - self._stt_down_since:.0f} s")
+        return True
+
+    async def _end_unheard(self, why: str) -> None:
+        """Tell the caller that they cannot be heard, and end the call as failed."""
+        if self.state is SessionState.ENDING or self._closed:
+            return
+        logger.error("call %s: the caller cannot be heard, hanging up: %s", self.call_id, why)
+        self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {why}", fatal=True)
+        language = self.context.active_language or self.config.language.output_language
+        await self._hang_up("stt_unavailable", cannot_hear(language), CallStatus.FAILED)
+
     async def _say_unless_superseded(self, text: str, *, interruptible: bool = True) -> None:
         """:meth:`say`, for a caller that must outlive the line.
 
@@ -1909,13 +1964,16 @@ class VoiceSession:
         """Speak the closing message (if any), then hang up."""
         if self.state is SessionState.ENDING or self._closed:
             return
+        await self._hang_up(reason, self.config.end_call_message, CallStatus.COMPLETED)
+
+    async def _hang_up(self, reason: str, message: str, status: CallStatus) -> None:
         self.state = SessionState.ENDING
         if not self.transferred:
-            self.status = CallStatus.COMPLETED
+            self.status = status
 
-        if self.config.end_call_message:
+        if message:
             with contextlib.suppress(Exception):
-                await self._say_unless_superseded(self.config.end_call_message, interruptible=False)
+                await self._say_unless_superseded(message, interruptible=False)
                 await self._drain_playback()
 
         self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason=reason)

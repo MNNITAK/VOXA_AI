@@ -131,6 +131,22 @@ export default function SettingsPage() {
               </ul>
             </div>
           )}
+
+          {data && data.warnings.length > 0 && (
+            <div
+              role="status"
+              className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3"
+            >
+              <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
+                Working, but at risk
+              </p>
+              <ul className="space-y-1 text-xs text-[var(--warn)] leading-relaxed">
+                {data.warnings.map((warning) => (
+                  <li key={warning}>· {warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </Card>
 
         <div className="space-y-4">

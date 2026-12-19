@@ -337,11 +337,17 @@ class ProviderChainRuntime(Generic[P]):
         """
         attempts: list[Attempt] = []
         started = time.perf_counter()
+        links = self._ordered_links()
+        # Skipping a benched provider is for getting to the next one sooner. With
+        # nobody left it would only prolong the outage by the cooldown.
+        last_resort = all(
+            BREAKERS.get(str(self.modality), link, self.chain).is_open for _, link in links
+        )
 
-        for index, link in self._ordered_links():
+        for index, link in links:
             breaker = BREAKERS.get(str(self.modality), link, self.chain)
 
-            if breaker.is_open:
+            if breaker.is_open and not last_resort:
                 attempts.append(
                     Attempt(link.provider, link.model, 0.0, ok=False, skipped_reason="circuit_open")
                 )

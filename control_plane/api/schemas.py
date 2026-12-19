@@ -43,6 +43,8 @@ class AgentOut(BaseModel):
     #: agent would connect a call and then sit in silence.
     ready: bool = True
     missing_credentials: dict[str, list[str]] = Field(default_factory=dict)
+    #: For admins: the agent works, but something it relies on has no backup.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CredentialIn(BaseModel):
