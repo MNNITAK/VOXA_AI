@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs.evaluate import PRICE_LIMIT, evaluate, load_spec
+from control_plane.briefs.evaluate import AUTHORITY, PRICE_LIMIT, evaluate, load_spec
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Event
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
@@ -27,6 +27,12 @@ ON_COMPLETE_JOB = "brief.on_complete"
 
 #: Actions that make sense for a call that never happened.
 _ON_FAILURE = frozenset({"notify_owner", "send_webhook"})
+
+
+_WARNINGS = {
+    PRICE_LIMIT: ("A call went past your price limit", "ended with a price beyond the limit you set"),
+    AUTHORITY: ("An agent promised more than you allowed", "ended with a promise you had not allowed"),
+}
 
 
 def payload(brief: CallBrief, **more: Any) -> dict[str, Any]:
@@ -79,16 +85,17 @@ async def record_result(session: AsyncSession, call: Call, brief: CallBrief | No
     if not first:
         return
     await emit_for(session, EventType.BRIEF_COMPLETED, brief, now=now, call_id=call.id, result=brief.result)
-    if PRICE_LIMIT in result.violations:
+    if result.violations:
+        title, what = _WARNINGS[PRICE_LIMIT if PRICE_LIMIT in result.violations else AUTHORITY]
         await emit(
             session,
             EventType.NOTIFICATION_CREATED,
             subject_type="brief",
             subject_id=brief.id,
             payload={
-                "title": "A call went past your price limit",
-                "body": f"The call to {brief.target_name or brief.target_phone} ended with a price beyond "
-                "the limit you set. Read the transcript before you confirm anything.",
+                "title": title,
+                "body": f"The call to {brief.target_name or brief.target_phone} {what}. "
+                "Read the transcript before you confirm anything.",
                 "channels": ["telegram", "email", "dashboard"],
             },
             occurred_at=now,

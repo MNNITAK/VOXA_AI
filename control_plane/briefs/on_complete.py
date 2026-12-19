@@ -133,6 +133,9 @@ async def _notify_owner(
     verdict = {True: "succeeded", False: "did not succeed"}.get(succeeded, "is finished")
     why = result.get("reason") or (brief.failure_reason or "").replace("_", " ").lower()
     parts = [result.get("summary"), f"Reason: {why}." if why else None]
+    if captured := result.get("captured"):
+        shown = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in captured.items() if v not in (None, ""))
+        parts.append(shown[:500])
     if result.get("next_action"):
         parts.append(f"Next: {result['next_action']}")
     await _tell(

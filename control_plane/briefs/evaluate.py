@@ -7,21 +7,28 @@ it answers is then checked by fixed rules, which have the last word.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import ValidationError
 
+from control_plane.briefs.presets import AGREE_PRICE
 from control_plane.db.models import Call, CallBrief
 from core.briefs.contract import BriefCreate, BriefResult, PriceLimits
 from core.config.enums import AnalysisStatus, CallOutcome, CaptureType, Speaker
 from core.config.schemas import AgentConfig, CaptureField
 from core.engine.analysis import coerce_captures
+from core.engine.guards import PriceLine
 
 #: Captured fields that hold the agreed price. Asked for as the first of these.
 PRICE_FIELDS = ("final_price", "agreed_price", "price", "final_offer")
 PRICE_LIMIT = "PRICE_LIMIT"
+#: The agent agreed to or promised something the owner had not allowed.
+AUTHORITY = "AUTHORITY"
+#: Thirteen digits or more, however they are grouped: a card, not a phone.
+CARD_NUMBER = re.compile(r"(?:\d[ -]?){12,18}\d")
 
 _TYPES = {"integer": CaptureType.NUMBER}
 
@@ -84,6 +91,37 @@ def _breaks(price: PriceLimits, value: Any) -> bool:
     return amount > price.walk_away if price.side == "buyer" else amount < price.walk_away
 
 
+def _overstepped(spec: BriefCreate, call: Call, captured: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """``(violations, problems)`` of a call with a price limit. What the analysis
+    read and what the transcript says are checked separately: either is enough."""
+    price = spec.constraints.price
+    if price is None:
+        return [], []
+    violations: set[str] = set()
+    problems = []
+    line = PriceLine(price.model_dump(mode="json"))
+    said = line.review(e for e in call.transcript or [] if isinstance(e, dict))
+    if any(_breaks(price, captured[name]) for name in PRICE_FIELDS if name in captured):
+        # What they asked for at the end. Only agreeing to it is a violation.
+        if captured.get("agreed") is False and not said:
+            problems.append("their last price is beyond your limit")
+        else:
+            violations.add(PRICE_LIMIT)
+    if said:
+        violations.add(PRICE_LIMIT)
+    if PRICE_LIMIT in violations:
+        problems.append("the price is beyond the limit")
+    if spec.preset == "bargain":
+        allowed = spec.constraints.authority
+        if captured.get("agreed") is True and AGREE_PRICE not in allowed:
+            violations.add(AUTHORITY)
+            problems.append("the agent agreed to a price, which you had not allowed")
+        if captured.get("other_promises") and not set(allowed) - {AGREE_PRICE}:
+            violations.add(AUTHORITY)
+            problems.append("the agent promised something you had not allowed")
+    return sorted(violations), problems
+
+
 def evaluate(spec: BriefCreate | None, call: Call, *, now: datetime) -> BriefResult:
     analysed = call.analysis_status == AnalysisStatus.DONE
     extracted = dict(call.extracted or {}) if analysed else {}
@@ -114,13 +152,11 @@ def evaluate(spec: BriefCreate | None, call: Call, *, now: datetime) -> BriefRes
             required |= set(spec.success_criteria.required_fields)
         if missing := sorted(name for name in required if captured.get(name) is None):
             problems.append(f"not captured: {', '.join(missing)}")
-        for name in PRICE_FIELDS:
-            if spec.constraints.price and name in captured:
-                final_values[name] = captured[name]
-                if _breaks(spec.constraints.price, captured[name]):
-                    violations.append(PRICE_LIMIT)
-                    problems.append("the price is beyond the limit")
-                    break
+        captured = {k: v for k, v in captured.items() if not CARD_NUMBER.search(str(v))}
+        if spec.constraints.price:
+            final_values = {name: captured[name] for name in PRICE_FIELDS if name in captured}
+        violations, overstepped = _overstepped(spec, call, captured)
+        problems += overstepped
         if spec.kind == "wakeup" and not caller_spoke(call):
             problems.append("nobody spoke, so nobody is known to be awake")
 

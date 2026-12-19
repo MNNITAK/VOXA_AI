@@ -21,6 +21,47 @@ class Preset(BaseModel):
     defaults: dict[str, Any] = {}
 
 
+#: In ``constraints.authority``: the agent may close the deal at a price within the
+#: limit. Without it a bargaining agent only notes the offer.
+AGREE_PRICE = "agree to a price within the limit"
+
+_NO_CARDS = "Never ask for or repeat a card number, PIN, CVV or OTP. If they start to say one, stop them."
+#: What the agent is told besides the owner's own words. Not editable.
+RULES: dict[str, tuple[str, ...]] = {
+    "bargain": (
+        "Never tell the other side your target or your limit.",
+        "Say the amount whenever you talk about a price or agree to one.",
+        "Before you say goodbye, repeat the last price they offered and say whether it is agreed or only noted.",
+    ),
+    "console": (
+        "Listen more than you talk. Give no medical advice and no judgement.",
+        "If they may hurt themselves or are in danger, say that you are worried, ask them to call the free "
+        "helpline Tele-MANAS on 14416 or the emergency number 112 now, and stay calm and kind.",
+    ),
+    "pickup_ready": ("If they ask something about the order that is not in the facts, say you will find out.",),
+    "payment_reminder": (
+        "Never threaten, shame or pressure, and mention no police, court, credit score or other consequences.",
+        "Make sure you speak to the right person before you mention the amount.",
+        "If they say it is paid or wrong, believe them, note it and thank them.",
+    ),
+    "survey": ("Ask one question at a time. If they do not want to answer, thank them and end the call.",),
+}
+#: Never said on these calls, whatever the owner or the model writes.
+FORBIDDEN: dict[str, tuple[str, ...]] = {
+    "payment_reminder": (
+        "legal action", "legal notice", "police", "court", "lawyer", "jail", "arrest", "arrested", "seize", "blacklist",
+        "credit score", "cibil", "recovery agent", "recovery agents", "consequences", "last warning", "final warning",
+        "kanooni karwai", "kanuni karwai", "jail", "thana", "vakil", "kurki",
+        "कानूनी कार्रवाई", "क़ानूनी कार्रवाई", "कानूनी नोटिस", "पुलिस", "कोर्ट", "अदालत", "वकील", "जेल", "गिरफ़्तार", "गिरफ्तार",
+        "थाना", "थाने", "कुर्की", "आखिरी चेतावनी", "आख़िरी चेतावनी", "अंजाम",
+    ),
+}
+
+
+def rules_for(preset: str | None) -> tuple[str, ...]:
+    return (*RULES.get(preset or "", ()), _NO_CARDS) if preset else ()
+
+
 def _field(name: str, type: str, description: str, *, required: bool = False) -> dict[str, Any]:
     return {"name": name, "type": type, "description": description, "required": required}
 
@@ -33,7 +74,13 @@ PRESETS: tuple[Preset, ...] = (
         description="Get the best price for something, never beyond your limit.",
         defaults={
             "objective": "Negotiate the best price for the product and note the final offer.",
-            "capture": {"fields": [_field("final_price", "number", "the last price offered, in rupees", required=True)]},
+            "capture": {
+                "fields": [
+                    _field("final_price", "number", "the last price the other side offered, in rupees", required=True),
+                    _field("agreed", "boolean", "true only if the agent itself agreed to a price in this call"),
+                    _field("other_promises", "string", "anything the agent promised besides the price; omit if nothing"),
+                ]
+            },
             "success_criteria": {"description": "The other side names a final price within the limit."},
         },
     ),

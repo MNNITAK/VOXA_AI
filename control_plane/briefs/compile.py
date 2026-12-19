@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs.presets import AGREE_PRICE, FORBIDDEN, rules_for
 from control_plane.briefs.wording import disclosure
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
@@ -95,6 +96,8 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
         price = limits.price
         word = "more" if price.side == "buyer" else "less"
         hard.append(f"aim for {price.target} {price.currency}, never agree to {word} than {price.walk_away}")
+        if not _may_agree(spec):
+            hard.append("you may not close a deal at any price: note their last offer and say it will be passed on")
     if limits.authority:
         hard.append("only commit to: " + "; ".join(map(_line, limits.authority)))
     if limits.must_not_say:
@@ -113,9 +116,26 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
     if spec.capture.fields:
         wanted = "; ".join(f"{f.name} ({f.type}) {_line(f.description)}".strip() for f in spec.capture.fields)
         lines.append(f"Capture: {wanted}")
+    lines += rules_for(spec.preset)
     if not to_self:
         lines.append(_OPT_OUT)
     return "\n".join(lines)
+
+
+def _may_agree(spec: BriefCreate) -> bool:
+    """Whether the agent may close a deal. A bargaining brief has to say so."""
+    return spec.preset != "bargain" or AGREE_PRICE in spec.constraints.authority
+
+
+def _guards(spec: BriefCreate) -> CallGuards:
+    """What code keeps the agent from saying. A worker refuses a guard it cannot enforce."""
+    limits = spec.constraints
+    price = {**limits.price.model_dump(mode="json"), "may_agree": _may_agree(spec)} if limits.price else None
+    return CallGuards(
+        price=price,
+        must_not_say=list(dict.fromkeys([*limits.must_not_say, *FORBIDDEN.get(spec.preset or "", ())])),
+        no_card_details=spec.kind == "scheduled_intent",
+    )
 
 
 def _with_persona(config: AgentConfig, persona: PersonaOverride | None, language: str | None) -> AgentConfig:
@@ -220,8 +240,7 @@ def compile_call_plan(
             30,
         ),
         extra_context=_context(spec, owner, to_self=to_self, can_transfer=can_transfer),
-        # A worker refuses a guard it cannot enforce, so the price line fails closed.
-        guards=CallGuards(price=limits.price.model_dump(mode="json") if limits.price else None),
+        guards=_guards(spec),
         metadata={
             "workspace_id": brief.workspace_id,
             "user_id": brief.user_id,
