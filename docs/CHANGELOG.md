@@ -37,6 +37,17 @@ Newest first.
 - settings: `FREQ_CAP_24H`, `FREQ_CAP_7D`, `SELF_PHONE_DAILY_CALLS`, `WEB_DAILY_CALLS`,
   `CALL_COST_PER_MINUTE_USD`, `HELPLINE_DAILY_TRANSFERS`, `VERIFY_PER_*_WEEKLY`.
 
+### Changed (F5 follow-ups)
+- jobs: the most urgent first, then workspaces take turns, so one's backlog
+  never delays another's. Finished jobs are deleted after `JOB_RETENTION_DAYS` (30).
+- notify: security alerts pass everything else; at most 20 messages per hour,
+  workspace and channel, then one that says the rest is held back.
+- events: admins can replay dead events (API or `python -m scripts.replay_events`).
+- briefs: at most 20 actions per brief with nested follow-ups, 1000 per bulk request.
+- webhooks: the limit of 3 requests per workspace holds over all processes, and an
+  outage on our side no longer switches endpoints off.
+- migration 0016.
+
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
   presets), `/webhooks…`, `/events`, `/admin/events`. No route dials.
@@ -161,7 +172,10 @@ Newest first.
 - scripts: `schema_check` compares an unstamped database with the migrations.
 - ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
   deploy, restore and rollbacks with real containers.
-- ci: failed tests are named in annotations, readable without signing in.
+- deploy: an interrupted deploy waits for the stop under way before it restarts
+  the old release. Before, it could report success just before the worker exited.
+- ci: failed tests, and the failing step of the `Stack` run, are named in
+  annotations, readable without signing in.
 
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines

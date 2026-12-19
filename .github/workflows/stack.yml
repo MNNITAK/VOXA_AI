@@ -4,7 +4,7 @@ name: Stack
 
 on:
   push:
-    branches: [main, integration, "feat/f1-**"]
+    branches: [main, integration, "feat/f1-**", "fix/stack-**"]
   pull_request:
   workflow_dispatch:
 
@@ -79,7 +79,7 @@ jobs:
       - name: ShellCheck
         run: shellcheck -x -S error deploy/*.sh
       - name: Upgrade, roll back, deploy, back up, restore
-        run: bash deploy/ci_stack.sh
+        run: python3 .github/stack_report.py deploy/ci_stack.sh
       - name: Logs
         if: failure()
         run: |

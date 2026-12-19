@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -43,22 +44,54 @@ FORGED = {
 pytestmark = pytest.mark.skipif(not CADDY and not REQUIRED, reason="caddy is not installed")
 
 
+_used_ports: set[int] = set()
+
+
 def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """Never the same twice, and below the range that outgoing connections use.
+
+    A port the system picks (bind to 0) can be taken again before the server
+    binds it: by the next call here, or by any connection on this machine.
+    """
+    while True:
+        port = random.randrange(20000, 32000)
+        if port in _used_ports:
+            continue
+        with socket.socket() as sock:
+            try:
+                sock.bind(("", port))  # all addresses, as Caddy does
+            except OSError:
+                continue
+        _used_ports.add(port)
+        return port
 
 
-def _wait_for(url: str, process: subprocess.Popen | None = None, seconds: float = 20) -> None:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+def _wait_for(
+    url: str,
+    process: subprocess.Popen | None = None,
+    seconds: float = 20,
+    *,
+    attempt: float = 2,
+    log: Path | None = None,
+) -> None:
+    """Short attempts: one connection that hangs must not use up all the time."""
+    started = time.monotonic()
+    reason = "no attempt"
+    while time.monotonic() - started < seconds:
         if process is not None and process.poll() is not None:
+            reason = f"the server exited with {process.returncode}"
             break
-        with contextlib.suppress(httpx.HTTPError):
-            httpx.get(url, verify=False, timeout=seconds)
+        try:
+            httpx.get(url, verify=False, timeout=attempt)
             return
+        except httpx.HTTPError as exc:
+            reason = repr(exc)
         time.sleep(0.1)
-    raise AssertionError(f"{url} did not answer")
+    lines = log.read_text(errors="replace").splitlines()[-15:] if log else []
+    waited = time.monotonic() - started
+    # The last line first: CI annotations show one line.
+    last = f"; log: {lines[-1]}" if lines else ""
+    raise AssertionError("\n".join([f"{url} did not answer in {waited:.1f} s: {reason}{last}", *lines]))
 
 
 @contextlib.contextmanager
@@ -129,7 +162,7 @@ def _caddy(tmp_path: Path, control_plane: str, dashboard: str):
         stderr=log,
     )
     try:
-        _wait_for(f"https://localhost:{https_port}/health", process)
+        _wait_for(f"https://localhost:{https_port}/health", process, log=tmp_path / "caddy.log")
         yield f"https://localhost:{https_port}", f"http://localhost:{http_port}"
     finally:
         process.terminate()
@@ -150,6 +183,31 @@ def edge(tmp_path, trust_caddy):
         with _caddy(tmp_path, api, web) as (https, http):
             with httpx.Client(base_url=https, verify=False) as client:
                 yield client, http, tmp_path
+
+
+def test_waiting_survives_one_connection_that_hangs() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def answer_the_second() -> None:
+            stuck, _ = server.accept()
+            with stuck, server.accept()[0] as good:
+                good.recv(1000)
+                good.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+
+        threading.Thread(target=answer_the_second, daemon=True).start()
+        started = time.monotonic()
+        _wait_for(f"http://127.0.0.1:{server.getsockname()[1]}/", attempt=0.5)
+        assert time.monotonic() - started < 5
+
+
+def test_a_server_that_exits_is_noticed_at_once_with_its_last_words(tmp_path) -> None:
+    log = tmp_path / "log"
+    with log.open("wb") as out:
+        process = subprocess.Popen(["sh", "-c", "echo address already in use; exit 7"], stdout=out)
+    started = time.monotonic()
+    with pytest.raises(AssertionError, match="exited with 7; log: address already in use"):
+        _wait_for(f"http://127.0.0.1:{_free_port()}/", process, log=log)
+    assert time.monotonic() - started < 5
 
 
 def _raw_status(client: httpx.Client, path: str) -> tuple[int, str]:
@@ -285,13 +343,14 @@ def test_trusted_ip_chain_through_the_dashboard(tmp_path, trust_caddy) -> None:
             start_new_session=True,
         )
         try:
-            _wait_for(f"http://127.0.0.1:{port}/api/proxy/warm-up", process, 90)
+            _wait_for(f"http://127.0.0.1:{port}/api/proxy/warm-up", process, 90, attempt=30, log=tmp_path / "next.log")
             with _caddy(tmp_path, api, f"127.0.0.1:{port}") as (https, _):
                 seen = httpx.get(
                     f"{https}/api/proxy/agents", headers=FORGED, verify=False, timeout=60
                 ).json()
         finally:
-            os.killpg(process.pid, signal.SIGTERM)
+            with contextlib.suppress(ProcessLookupError):  # it exited by itself
+                os.killpg(process.pid, signal.SIGTERM)
             process.wait(15)
             log.close()
     assert seen["path"] == "/api/v1/agents"

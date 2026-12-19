@@ -206,13 +206,13 @@ The old database is not touched."
   trap failed_cutover EXIT
   touch "$STATE/cutover.started"
   for id in $(container_of worker) $(container_of dashboard) $(container_of control-plane); do
-    docker stop -t 960 "$id" </dev/null
+    unbroken docker stop -t 960 "$id"
   done
   say "Final dump: nothing writes to the old database any more"
   dump_with_counts "$STATE/final.dump"
   mkdir -p "$BACKUP_DIR"
   cp -p "$STATE/final.dump" "$BACKUP_DIR/pre-first-upgrade-$(date -u +%Y%m%dT%H%M%SZ).dump"
-  docker stop -t 60 "$(container_of postgres)" </dev/null
+  unbroken docker stop -t 60 "$(container_of postgres)"
   # Containers only: their volumes and images stay for the rollback.
   containers -aq | xargs docker rm
 
@@ -232,14 +232,6 @@ failed_start() {
     tell "All services are running, but the check did not pass. Fix it and run deploy/smoke.sh until it passes, or go back: deploy/first_upgrade.sh rollback"
   else
     tell "The 'start' step did not finish, so CALLS MAY BE DOWN. Run 'start' again, or go back: deploy/first_upgrade.sh rollback"
-  fi
-}
-
-start() {
-  if [ -n "$services_up" ]; then
-    echo "All services are running, but the check above failed. Fix it and run deploy/smoke.sh, or go back: deploy/first_upgrade.sh rollback" >&2
-  else
-    echo "Not every service started. Fix it and run 'start' again, or go back: deploy/first_upgrade.sh rollback" >&2
   fi
 }
 
@@ -312,11 +304,11 @@ not in the old database. They are saved as a dump in $STATE first."
   stopping=1
   for service in caddy worker dashboard control-plane; do
     id="$(container_of "$service")"
-    [ -z "$id" ] || docker stop -t 60 "$id" </dev/null
+    [ -z "$id" ] || unbroken docker stop -t 60 "$id"
   done
   save_new_data
   id="$(container_of postgres)"
-  [ -z "$id" ] || docker stop -t 60 "$id" </dev/null
+  [ -z "$id" ] || unbroken docker stop -t 60 "$id"
   containers -aq | xargs docker rm 2>/dev/null || true
   while IFS=$'\t' read -r service image; do
     docker tag "voxa-rollback:$service" "$image" </dev/null

@@ -12,11 +12,13 @@ runner that lost its lease cannot touch the job of the one that took over.
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,7 @@ from control_plane.db.models import Job
 from control_plane.db.session import session_scope
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
+from control_plane.jobs.turns import deal
 from control_plane.tenancy.queries import tenant_key
 from control_plane.tenancy.scope import Scope, get_scope, system_scope
 from core.config.enums import JobStatus
@@ -34,6 +37,8 @@ LEASE_S = 60.0
 #: First retry delay; doubles per attempt up to :data:`BACKOFF_MAX_S`.
 BACKOFF_BASE_S = 15.0
 BACKOFF_MAX_S = 3600.0
+#: Stands for the workspace of a platform job, which has none.
+PLATFORM = ""
 
 
 @dataclass(frozen=True)
@@ -87,25 +92,84 @@ async def enqueue(
 
 
 async def claim(
-    owner: str, *, kinds: list[str], limit: int, now: datetime, lease_s: float = LEASE_S
+    owner: str, *, kinds: list[str], limit: int, now: datetime, lease_s: float = LEASE_S,
+    per_workspace: int | None = None, served: Mapping[str, int] | None = None,
 ) -> list[ClaimedJob]:
-    """Lease up to ``limit`` due jobs of any workspace, abandoned ones included."""
+    """Lease up to ``limit`` due jobs of any workspace, abandoned ones included.
+
+    The most urgent first (``priority``); among equals the workspaces take turns
+    (:func:`~control_plane.jobs.turns.deal`), so no backlog delays another's job.
+    ``per_workspace`` caps what one may have running, over all processes.
+    ``served`` is when each workspace last had a turn (a counter).
+    """
+    due = (
+        Job.kind.in_(kinds),
+        or_(
+            and_(Job.status == JobStatus.QUEUED, Job.run_at <= now),
+            and_(Job.status == JobStatus.RUNNING, Job.lease_until < now),
+        ),
+    )
+    whose = func.coalesce(Job.workspace_id, PLATFORM)
     claimed: list[ClaimedJob] = []
     with system_scope("jobs.claim"):
         async with session_scope() as session:
+            # One claim at a time, or two would count the same running jobs.
+            await session.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended("jobs.claim", 0)))
+            )
+            waiting = (
+                await session.execute(
+                    select(Job.priority, whose, func.count(), func.min(Job.run_at))
+                    .where(*due)
+                    .group_by(Job.priority, whose)
+                )
+            ).all()
+            if not waiting:
+                return []
+            running = Counter(
+                dict(
+                    tuple(row)
+                    for row in await session.execute(
+                        select(whose, func.count())
+                        .where(
+                            Job.kind.in_(kinds), Job.status == JobStatus.RUNNING, Job.lease_until >= now
+                        )
+                        .group_by(whose)
+                    )
+                )
+            )
+            mine, left = [], limit
+            for priority in sorted({row[0] for row in waiting}):
+                turns = deal(
+                    [(ws, count, oldest) for level, ws, count, oldest in waiting if level == priority],
+                    limit=left, running=running, served=served or {}, cap=lambda _workspace: per_workspace,
+                )
+                running.update(turns)
+                left -= sum(turns.values())
+                mine += [(priority, ws, count) for ws, count in turns.items()]
+            if not mine:
+                return []
+            turn = (
+                func.row_number()
+                .over(partition_by=(Job.priority, whose), order_by=(Job.run_at, Job.id))
+                .label("turn")
+            )
+            ranked = select(Job.id, Job.priority, whose.label("whose"), turn).where(*due).subquery()
             rows = (
                 await session.execute(
                     select(Job)
+                    .join(ranked, ranked.c.id == Job.id)
                     .where(
-                        Job.kind.in_(kinds),
+                        *due,
                         or_(
-                            and_(Job.status == JobStatus.QUEUED, Job.run_at <= now),
-                            and_(Job.status == JobStatus.RUNNING, Job.lease_until < now),
+                            *(
+                                and_(ranked.c.priority == level, ranked.c.whose == ws, ranked.c.turn <= count)
+                                for level, ws, count in mine
+                            )
                         ),
                     )
                     .order_by(Job.priority, Job.run_at, Job.id)
-                    .limit(limit)
-                    .with_for_update(skip_locked=True)
+                    .with_for_update(skip_locked=True, of=Job)
                 )
             ).scalars()
             for job in rows:

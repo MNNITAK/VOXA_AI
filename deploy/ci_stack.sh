@@ -21,7 +21,10 @@ step() { printf '\n######## %s\n' "$*"; }
 secret() { python3 -c "import secrets; print(secrets.token_urlsafe(32))"; }
 upgrade() { bash deploy/first_upgrade.sh "$@"; }
 new_pg() { docker compose exec -T postgres psql -U voiceos -d voiceos -At -c "$1" </dev/null; }
-expect() { [ "$2" = "$3" ] || { echo "FAIL: $1: expected '$2', got '$3'" >&2; exit 1; }; echo "ok: $1"; }
+expect() { [ "$2" = "$3" ] || { echo "FAIL: $1: expected '$2', got '$3'" >&2; return 1; }; echo "ok: $1"; }
+# For .github/stack_report.py. The trap fires only here at the top level, so a
+# check that fails says `false`, not `exit 1`.
+trap 'echo "######## failed at line $LINENO"' ERR
 
 # The tenancy scripts arrive with W0-T; the deploy scripts refuse to run without.
 [ -f scripts/claim_default_workspace.py ] || touch scripts/claim_default_workspace.py
@@ -101,7 +104,7 @@ umask 022
 step "metadata block"
 # The runner is a cloud VM itself, so this is the real thing, not a stand-in.
 probe() { docker run --rm --entrypoint curl voxa-rollback:control-plane -s -m 5 -o /dev/null -w '%{http_code}' http://169.254.169.254/ || true; }
-[ "$(probe)" != 000 ] || { echo "the metadata server is not reachable here, so the check below would prove nothing" >&2; exit 1; }
+[ "$(probe)" != 000 ] || { echo "the metadata server is not reachable here, so the check below would prove nothing" >&2; false; }
 bash deploy/block_metadata.sh
 bash deploy/block_metadata.sh # twice, to show that the rules are not duplicated
 expect "two rules" 2 "$(sudo iptables -S DOCKER-USER | grep -c 169.254.169.254)"
@@ -115,7 +118,7 @@ docker start ci-livekit
 step "build, rehearse, cutover, start"
 if echo deploy | bash deploy/deploy.sh; then
   echo "FAIL: deploy.sh ran on the old setup" >&2
-  exit 1
+  false
 fi
 upgrade build
 upgrade rehearse
@@ -172,12 +175,14 @@ for signal in INT HUP TERM; do
   code=0
   wait "$deploy" || code=$?
   cat "$log"
-  [ "$code" != 0 ] || { echo "FAIL: $signal did not stop the deploy" >&2; exit 1; }
+  [ "$code" != 0 ] || { echo "FAIL: $signal did not stop the deploy" >&2; false; }
   # A hangup kills the subshell around the script too, before the restart ends.
   for _ in $(seq 1 180); do
     ! tail -n 1 "$BACKUP_DIR/last-failure.log" | grep -q "was started again" || break
     sleep 1
   done
+  echo "last-failure.log:"
+  cat "$BACKUP_DIR/last-failure.log"
   expect "$signal: the script says so" 1 "$(tail -n 1 "$BACKUP_DIR/last-failure.log" | grep -c "was started again")"
   expect "$signal: the API answers" 200 "$(api)"
   expect "$signal: the previous release runs" "voxa-ai-app:$first" \

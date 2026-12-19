@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import select
 
@@ -17,15 +19,24 @@ from control_plane.events.dispatcher import HandlerJob
 from control_plane.events.types import EventType
 from control_plane.jobs import ClaimedJob
 from control_plane.notify import channels
-from control_plane.notify.notices import EMAIL, TELEGRAM, Notice, NotifyPrefs, admin_notice, notice_for
+from control_plane.notify.notices import EMAIL, SECURITY, TELEGRAM, Notice, NotifyPrefs, admin_notice, notice_for
+from control_plane.security import ratelimit
 from control_plane.tenancy.scope import Scope, current, with_scope
 from core.config.settings import get_settings
+from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
 
 NOTIFY_JOB = "notify.send"
 #: Doubling from 15 s: about an hour and a half.
 MAX_ATTEMPTS = 10
+#: Messages to one owner per channel and hour. The next one says that more were
+#: held back, and then there is silence until the hour is over.
+PER_HOUR = 20
+ADMIN_PER_HOUR = 30
+#: Job priorities. Security notices also pass the hourly limit.
+#: Nothing else: what a tenant can cause for free must not pass others' jobs.
+URGENT, NORMAL = 10, 100
 REPEAT = "(Sent again: you may have received this already.)"
 
 
@@ -43,7 +54,20 @@ def jobs_for(event: Event) -> Iterator[HandlerJob]:
     notice = notice_for(event)
     for channel in (TELEGRAM, EMAIL):
         if notice is not None and channel in notice.channels:
-            yield HandlerJob(f"notify.{channel}", NOTIFY_JOB, {"channel": channel}, MAX_ATTEMPTS)
+            yield HandlerJob(f"notify.{channel}", NOTIFY_JOB, {"channel": channel}, MAX_ATTEMPTS, _priority(event.type))
+
+
+def _priority(type: str) -> int:
+    return URGENT if type in SECURITY else NORMAL
+
+
+@dataclass(frozen=True)
+class Message:
+    to: str
+    notice: Notice
+    uid: str
+    #: Messages per hour; None for no limit.
+    per_hour: int | None
 
 
 async def run_notify_job(job: ClaimedJob) -> None:
@@ -54,20 +78,49 @@ async def run_notify_job(job: ClaimedJob) -> None:
         found = await _for_admins(job.payload["event_id"])
     if found is None:
         return
-    to, notice, uid = found
+    whose = f"{channel}:{job.workspace_id or 'platform'}"
+    now = system_clock.now()
+    notice, counted = await _within_limit(found, whose, now)
+    if notice is None:
+        logger.info("event %s: held back, %s has had enough this hour", job.payload["event_id"], whose)
+        return
     text = f"{notice.title}\n\n{notice.body}" if channel == TELEGRAM else notice.body
     try:
         if channel == TELEGRAM:
             if job.attempt > 1:
                 text = f"{text}\n\n{REPEAT}"
-            await channels.send_telegram(to, text)
+            await channels.send_telegram(found.to, text)
         else:
-            await channels.send_email(to, notice.title, text, message_id=uid)
+            await channels.send_email(found.to, notice.title, text, message_id=found.uid)
     except channels.Undeliverable as exc:
         logger.warning("event %s: not sent by %s: %s", job.payload["event_id"], channel, exc)
+    except channels.TryLater:
+        async with session_scope() as session:  # it was not sent, so it does not count
+            for key in counted:
+                await ratelimit.give_back(session, key, window_s=ratelimit.HOUR_S, now=now)
+        raise
 
 
-async def _for_owner(workspace_id: str, event_id: int, channel: str) -> tuple[str, Notice, str] | None:
+async def _within_limit(found: Message, whose: str, now: datetime) -> tuple[Notice | None, list[str]]:
+    """What to send, if anything, and the counters that were raised for it."""
+    if found.per_hour is None:
+        return found.notice, []
+    sent, more = f"notify:{whose}", f"notify_more:{whose}"
+    hour = {"window_s": ratelimit.HOUR_S, "now": now}
+    async with session_scope() as session:
+        if await ratelimit.hit(session, sent, limit=found.per_hour, **hour):
+            return found.notice, [sent]
+        first = await ratelimit.hit(session, more, limit=1, **hour)
+    if not first:
+        return None, []
+    return Notice(
+        "More messages were held back",
+        f"You have had {found.per_hour} messages this hour, so the rest of this hour's are not sent here. "
+        "Nothing is lost: they are all in your dashboard. Security alerts are always sent.",
+    ), [more]
+
+
+async def _for_owner(workspace_id: str, event_id: int, channel: str) -> Message | None:
     async with session_scope() as session:
         event = (await session.execute(select(Event).where(Event.id == event_id))).scalar_one_or_none()
         owner = (await session.execute(select(Workspace.owner_user_id, Workspace.timezone))).one_or_none()
@@ -91,13 +144,13 @@ async def _for_owner(workspace_id: str, event_id: int, channel: str) -> tuple[st
         if not to or not ready:
             logger.info("event %s: the owner has no %s to be told on", event_id, channel)
             return None
-        return to, notice, event.event_uid
+        return Message(to, notice, event.event_uid, None if event.type in SECURITY else PER_HOUR)
 
 
-async def _for_admins(event_id: int) -> tuple[str, Notice, str] | None:
+async def _for_admins(event_id: int) -> Message | None:
     to = get_settings().admin_telegram_chat_id
     if not to or not channels.telegram_ready():
         return None
     async with session_scope() as session:
         event = (await session.execute(select(Event).where(Event.id == event_id))).scalar_one_or_none()
-    return (to, admin_notice(event), event.event_uid) if event else None
+    return Message(to, admin_notice(event), event.event_uid, ADMIN_PER_HOUR) if event else None

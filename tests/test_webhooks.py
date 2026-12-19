@@ -11,6 +11,7 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
+from sqlalchemy import update  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from control_plane.db.models import (  # noqa: E402
@@ -213,8 +214,7 @@ async def test_one_workspace_cannot_take_every_slot(clock):
     taken = await webhooks.claim(clock.now(), limit=16)
     assert {c.workspace_id for c in taken} == {loud.workspace_id, modest.workspace_id}
     assert len(taken) == webhooks.PER_WORKSPACE + 1
-    busy = {loud.workspace_id: webhooks.PER_WORKSPACE}
-    assert await webhooks.claim(clock.now(), limit=16, busy=busy) == []
+    assert await webhooks.claim(clock.now(), limit=16) == []
 
 
 # -- the API ---------------------------------------------------------------------
@@ -297,17 +297,43 @@ async def test_the_test_button_cannot_be_used_as_a_hammer(client, endpoint, monk
     assert codes.count(429) >= 3 and len(endpoint.requests) == codes.count(200) <= webhooks.TESTS_PER_HOUR
 
 
+async def _yes(*_args) -> bool:
+    return True
+
+
 # -- slow receivers ----------------------------------------------------------------
 
 
-async def test_running_requests_count_towards_the_limit(clock):
+async def test_the_limit_per_workspace_holds_across_processes(clock):
     tenant = await make_tenant()
     await tenant.webhook("*")
-    for _ in range(6):
+    for _ in range(12):
         await tenant.emit(EventType.TASK_CREATED)
     await dispatch_once(clock=clock)
-    busy = {tenant.workspace_id: webhooks.PER_WORKSPACE - 1}
-    assert len(await webhooks.claim(clock.now(), limit=16, busy=busy)) == 1
+    claims = await asyncio.gather(*(webhooks.claim(clock.now(), limit=2) for _ in range(4)))
+    taken = [item for claimed in claims for item in claimed]
+    assert len(taken) == webhooks.PER_WORKSPACE
+
+    async with system_session() as session:  # one finished, the others are still out
+        row = await session.get(WebhookDelivery, taken[0].id)
+        row.status, row.leased_until = "delivered", None
+    assert len(await webhooks.claim(clock.now(), limit=16)) == 1
+    clock.advance(LEASE_S)  # their senders are gone
+    assert len(await webhooks.claim(clock.now(), limit=16)) == webhooks.PER_WORKSPACE
+
+
+async def test_waiting_for_a_retry_takes_no_place(endpoint, clock):
+    endpoint.status = 500
+    tenant, _ = await one_delivery(clock)
+    for _ in range(webhooks.PER_WORKSPACE - 1):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    await WebhookSender(clock=clock).drain()
+    clock.advance(BACKOFF_S[0] - 5)
+    for _ in range(5):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    assert len(await webhooks.claim(clock.now(), limit=16)) == webhooks.PER_WORKSPACE
 
 
 async def test_workspaces_take_turns_whoever_waited_longest(clock, monkeypatch):
@@ -341,8 +367,57 @@ async def test_workspaces_take_turns_whoever_waited_longest(clock, monkeypatch):
     assert order.index(late.workspace_id) <= len(crowd)  # one turn each, not their backlog
 
 
+async def _somebody_else_answers(clock) -> None:
+    """Proof that our own network works."""
+    other = await make_tenant()
+    hook = await other.webhook("*", is_active=False)
+    event = await other.emit(EventType.TASK_CREATED)
+    await other.add(
+        WebhookDelivery(
+            subscription_id=hook.id, event_id=event.id, status="delivered", answered_at=clock.now()
+        )
+    )
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("down"), httpx.ReadTimeout("slow")])
+async def test_our_own_outage_switches_nobodys_endpoint_off(endpoint, clock, error):
+    async with system_session() as session:  # what other tests left behind
+        await session.execute(update(WebhookDelivery).values(answered_at=None))
+    await _somebody_else_answers(clock)  # just before it began
+    clock.advance(1)
+    endpoint.error = error
+    tenant, _ = await one_delivery(clock)
+    for _ in range(webhooks.DISABLE_AFTER + 10):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    await WebhookSender(clock=clock).drain()
+    (row,) = await tenant.rows(WebhookSubscription)
+    assert row.is_active and len(endpoint.requests) > webhooks.DISABLE_AFTER
+
+    endpoint.error, endpoint.status = None, 500  # back, and the first answer is a bad one
+    clock.advance(BACKOFF_S[0])
+    (item, *_) = await webhooks.claim(clock.now(), limit=1)
+    await webhooks.deliver(item, clock=clock)
+    assert (await tenant.rows(WebhookSubscription))[0].is_active
+
+
+async def test_an_endpoint_that_is_down_while_others_answer_is_switched_off(endpoint, clock):
+    endpoint.error = httpx.ConnectError("down")
+    tenant, _ = await one_delivery(clock)
+    for _ in range(webhooks.DISABLE_AFTER + 10):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    (item,) = await webhooks.claim(clock.now(), limit=1)
+    await webhooks.deliver(item, clock=clock)
+    clock.advance(1)
+    await _somebody_else_answers(clock)
+    await WebhookSender(clock=clock).drain()
+    assert not (await tenant.rows(WebhookSubscription))[0].is_active
+
+
 async def test_an_endpoint_that_is_always_slow_is_slowed_down_and_then_switched_off(endpoint, clock, monkeypatch):
     monkeypatch.setattr(webhooks, "SLOW_S", 0.0)
+    monkeypatch.setattr(webhooks, "_network_works", _yes)
     tenant, _ = await one_delivery(clock)
     for _ in range(webhooks.SLOW_LIMIT + 2):
         await tenant.emit(EventType.TASK_CREATED)
