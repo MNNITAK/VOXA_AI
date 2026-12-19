@@ -19,7 +19,9 @@ Newest first.
 - deploy: scripts for the first upgrade, routine deploys, rollback, nightly
   backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
   Routine scripts refuse while the server still runs the first deployment, and
-  rollback returns to the last release that passed the smoke test.
+  rollback returns to the last release that passed the smoke test, also when it
+  passed only on a later `deploy/smoke.sh`. Interrupted scripts say what state
+  things are in; a deploy that changed nothing yet restarts the old release.
 - deploy: containers cannot reach the cloud metadata server
   (`deploy/block_metadata.sh`); the runbook removes the VM's service account.
 - scripts: `schema_check` compares an unstamped database with the migrations.

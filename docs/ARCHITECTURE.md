@@ -1038,7 +1038,7 @@ New or changed variables are in bold.
 ### 16.3 Migration runbook (finding 18)
 `deploy/first_upgrade.sh` does steps 1–6; [DEPLOY.md](DEPLOY.md) has the commands.
 
-1. **Snapshot.** Dump the database, and save the old commit, `.env`, override file and images. Back up `MASTER_KEY`.
+1. **Snapshot.** Dump the database, and save the old commit, `.env`, override file and images. Back up the whole `.env`.
 2. **New Postgres, new volume.** The pgvector image does not reuse the old data directory: it may have another C library, whose text ordering differs, and indexes built under one are corrupt under the other. The data is dumped and restored. The old volume is never written to again and is the rollback.
 3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it unchecked. `scripts/schema_check.py legacy` compares the restored schema with revision `d8b1c05e7742`, built in a scratch database. Only the differences that 0006 reconciles are allowed; anything else stops the upgrade.
 4. **Role split.** Before stamping and migrating (migrations 0010+ grant to `voxa_app` only if it exists), `scripts/db/bootstrap_roles.sql` runs as superuser. It creates both roles, makes `voxa_owner` own the database, the `public` schema and every table, and creates the `vector` extension, which `voxa_owner` may not create. The passwords are then set from `DATABASE_URL` and `MIGRATE_DATABASE_URL` in `.env`, over stdin.

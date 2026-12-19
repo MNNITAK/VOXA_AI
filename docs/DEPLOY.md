@@ -133,8 +133,10 @@ deploy/first_upgrade.sh snapshot "$OLD"
 Do this **before editing `.env`**: it saves the old one. Then:
 
 - Copy `~/voxa-first-upgrade/snapshot.dump` to your own computer.
-- Put `MASTER_KEY` in a password manager. Without it the stored provider keys in the
-  dump cannot be read.
+- Put the **whole `.env`** in a password manager, as a secure note, and again after every
+  change to it. A new server needs all of it, and without its `MASTER_KEY` the stored
+  provider keys in the dump cannot be read. Not in a chat, an email, the repository or the
+  backup bucket: whoever has both the dump and `.env` can read every key.
 - `rm docker-compose.override.yml`; the production file replaces it and a copy is saved.
 - Edit `.env` as above.
 
@@ -203,7 +205,8 @@ deploy/first_upgrade.sh start
 Starts the control plane, worker, dashboard and Caddy in that order, then runs
 `deploy/smoke.sh`. The first certificate can take up to two minutes. If it never comes,
 the services are running all the same: check DNS and port 80, look at
-`docker compose logs caddy`, then run `deploy/smoke.sh` again.
+`docker compose logs caddy`, then run `deploy/smoke.sh` until it
+passes. Only then is this release recorded as one that a later rollback can return to.
 
 *Undo steps 4 and 5, at any point, also after a failure:*
 
@@ -211,7 +214,7 @@ the services are running all the same: check DNS and port 80, look at
 deploy/first_upgrade.sh rollback
 ```
 
-It first saves the new database as a dump, starting Postgres for that if necessary, and asks
+It stops the new services, then saves the new database as a dump, starting Postgres for that if necessary, and asks
 you to type "lose" if that is impossible. Then it starts the old images on the old, untouched database, from
 `~/voxa-first-upgrade/old`: do not delete or move that directory. Anything written since the cutover is saved there as a dump, but the
 old system does not have it. So decide soon, and keep the test period short. To try again
@@ -265,13 +268,17 @@ deploy/deploy.sh
 It checks `.env`, refuses while a call is active, builds, waits for running calls to end,
 backs up, migrates, restarts in order and runs the smoke test. If it fails before the
 database changes, it starts the running release again by itself; after that, it says that
-calls are down and what to run. When all is well it deletes images and dumps that neither
+calls are down and what to run. If only the check at the end fails, fix the cause and run
+`deploy/smoke.sh` until it passes; that records the release as good. When all is well it deletes images and dumps that neither
 this release nor a rollback needs (dumps after 30 days, and always keeping five).
 
 *Undo:* `deploy/rollback.sh` returns to the last *other* release that passed the smoke test,
 however often you have deployed since. If the schema changed, it also restores the newest
 dump that fits that release, after a second question: **what was written since is then lost from
 the service** (it is kept as `voiceos_before_<time>`).
+
+Ctrl-C, a lost connection or a kill is handled like a failure, in every script. What the
+script had to say is also in `~/voxa-backups/last-failure.log`, for when the terminal is gone.
 
 If it asks for `git switch --detach <commit>` first, do that. The next deploy starts with
 `git switch main` again, so you cannot get stuck there.
@@ -294,23 +301,34 @@ To change a database password: edit the URL in `.env` and run `deploy/deploy.sh`
 
 ### The VM is lost
 
-You need: a dump (from the bucket or your own computer), the `.env` from your password
-manager, above all its `MASTER_KEY`, and the reserved address `voxa-ip`.
+You need: a dump (from the bucket or your own computer), the whole `.env` from your password
+manager and the reserved address `voxa-ip`.
 
-On your own computer:
+On your own computer. If the old VM still exists, **do not delete it**: its disk may hold
+newer data than the last dump. Stop it, so that two workers do not take the same calls, and
+take the address off it:
 
 ```bash
-gcloud compute instances create voxa-server --zone=asia-south1-a \
+gcloud compute instances stop voxa-server --zone=asia-south1-a
+gcloud compute instances describe voxa-server --zone=asia-south1-a \
+  --format='value(networkInterfaces[].accessConfigs[].name)'   # the name for the next line
+gcloud compute instances delete-access-config voxa-server --zone=asia-south1-a \
+  --access-config-name="<that name>"
+```
+
+Then the new VM, under another name:
+
+```bash
+gcloud compute instances create voxa-server-2 --zone=asia-south1-a \
   --machine-type=e2-standard-2 --boot-disk-size=50GB --address=voxa-ip \
   --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
   --no-service-account --no-scopes       # or the voxa-backup account, as in step 0
 gcloud storage ls -l gs://<bucket>/                            # pick the newest dump
 gcloud storage cp gs://<bucket>/<file>.dump .
-gcloud compute scp <file>.dump voxa-server: --zone=asia-south1-a
+gcloud compute scp <file>.dump voxa-server-2: --zone=asia-south1-a
 ```
 
-If the old VM still exists, delete it first, or the address is taken. The firewall rules
-must apply to the new VM too: same network, same tags. On the new server:
+The firewall rules must apply to the new VM too: same network, same tags. On the new server:
 
 ```bash
 curl -fsSL https://get.docker.com | sudo sh
@@ -325,3 +343,4 @@ deploy/install_backup_timer.sh
 ```
 
 Then make a test call. DNS needs no change, because the address is the same.
+Delete the old VM only when the new one works and nothing on the old disk is missing.
