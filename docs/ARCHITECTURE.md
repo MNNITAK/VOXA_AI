@@ -471,7 +471,7 @@ The worker independently reports `call_started` (answered) or `not_answered{reas
 | `dispatching` / `dispatched` | No SIP was requested. Delete the room (idempotent; this kills the waiting worker job) → `abandoned` → reschedule. |
 | `sip_requested` / later, no outcome | Wait for the worker report (`call_started` / `not_answered` / `call_ended` / heartbeat). With nothing after 10 min → state `unknown`: it **counts as an attempt** and the brief follows `only_if` (`unknown` is included by default only for `wakeup` and `reminder`, where a second ring to yourself beats a missed alarm). |
 | Worker died mid-call | Heartbeat older than 90 s and LiveKit reports the room gone → finalise `final_source='reconciled'`, `worker_lost`. |
-| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. |
+| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. Each retry of a personal kind has the same 15 min, and is not made when hours or the window would move it. |
 
 Rule: **a missing room never proves "not dialed".** Only the journal state decides.
 
