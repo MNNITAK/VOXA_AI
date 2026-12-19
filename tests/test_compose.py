@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from core.config.settings import Settings
+
 ROOT = Path(__file__).resolve().parents[1]
 APP_SERVICES = ("control-plane", "worker", "migrate")
 OWNER_URL = "postgresql+asyncpg://voxa_owner:owner-test-only@postgres:5432/voiceos"
@@ -86,7 +88,10 @@ def test_only_migrate_receives_the_owner_credentials(project: Path) -> None:
 def test_undelivered_reports_outlive_the_worker_container(project: Path) -> None:
     worker = _services(project)["worker"]
     mounts = {m["target"]: m["source"] for m in worker["volumes"] if m["type"] == "volume"}
-    assert mounts[worker["environment"]["WORKER_SPOOL_DIR"]].endswith("worker-spool")
+    # /app is the repository in the image.
+    default = Path("/app") / Settings.model_fields["worker_spool_dir"].default.relative_to(ROOT)
+    assert "WORKER_SPOOL_DIR" not in worker["environment"]
+    assert mounts[str(default)].endswith("worker-spool")
 
 
 def test_an_override_may_put_postgres_behind_a_profile(project: Path) -> None:
