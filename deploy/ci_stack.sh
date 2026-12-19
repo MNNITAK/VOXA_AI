@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# CI only: the first upgrade, a routine deploy, backups and both rollbacks,
+# against real containers on a throwaway machine. Deletes nothing it did not
+# make, but replaces .env, so it refuses to run anywhere else.
+#
+# Not covered: Let's Encrypt (localhost uses Caddy's own CA), a Clerk sign-in
+# (made-up keys) and calls (TELEPHONY_BACKEND=fake).
+set -euo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "this only runs on a GitHub runner" >&2; exit 1; }
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+OLD=79ef884 # what the live server runs
+PROJECT="$(basename "$PWD" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-')"
+old_tree="$(mktemp -d)/old"
+export SMOKE_CURL_OPTS=-k
+export BACKUP_DIR="$HOME/voxa-backups"
+
+step() { printf '\n######## %s\n' "$*"; }
+secret() { python3 -c "import secrets; print(secrets.token_urlsafe(32))"; }
+upgrade() { bash deploy/first_upgrade.sh "$@"; }
+new_pg() { docker compose exec -T postgres psql -U voiceos -d voiceos -At -c "$1" </dev/null; }
+expect() { [ "$2" = "$3" ] || { echo "FAIL: $1: expected '$2', got '$3'" >&2; exit 1; }; echo "ok: $1"; }
+
+# The tenancy scripts arrive with W0-T; the deploy scripts refuse to run without.
+[ -f scripts/claim_default_workspace.py ] || touch scripts/claim_default_workspace.py
+
+step "LiveKit, so that the worker can register and become healthy"
+# Host network: publishes no Docker port, so the exposed-ports check stays strict.
+docker run -d --name ci-livekit --network host livekit/livekit-server:latest --dev --bind 0.0.0.0
+
+step "The old deployment, as on the server"
+master_key="$(secret)"
+git worktree add --detach "$old_tree" "$OLD"
+cat > .env <<ENV
+MASTER_KEY=$master_key
+ENVIRONMENT=development
+API_KEY=$(secret)
+DATABASE_URL=postgresql+asyncpg://voiceos:old-password@postgres:5432/voiceos
+TELEPHONY_BACKEND=fake
+ENV
+cat > docker-compose.override.yml <<'YAML'
+services:
+  postgres:
+    # Another C library than the new image, the case the volume split is for.
+    image: postgres:16-bookworm
+    profiles: !reset []
+    ports: !reset []
+    environment: {POSTGRES_PASSWORD: old-password}
+  control-plane:
+    depends_on: {postgres: {condition: service_healthy}}
+    ports: !override ["127.0.0.1:8000:8000"]
+  worker: {profiles: [worker]}
+  dashboard: {profiles: [dashboard]}
+YAML
+cp .env docker-compose.override.yml "$old_tree/"
+(cd "$old_tree" && docker compose -p "$PROJECT" up -d --build --wait postgres control-plane)
+docker exec -i "$(docker ps -q --filter label=com.docker.compose.service=postgres)" \
+  psql -v ON_ERROR_STOP=1 -U voiceos -d voiceos <<'SQL'
+-- The live database has no alembic_version.
+DROP TABLE IF EXISTS alembic_version;
+INSERT INTO agents (id, name, description, config, is_active, version, created_at, updated_at, workspace_id)
+  VALUES ('a1', 'Asha', '', '{}', true, 1, now(), now(), 'default');
+INSERT INTO phone_numbers (id, e164, label, inbound_enabled, outbound_caller_id, provider, monthly_cost_usd,
+  is_active, created_at, updated_at, workspace_id)
+  VALUES ('n1', '+918000000001', '', true, true, '', 0, true, now(), now(), 'default');
+SQL
+
+step "snapshot"
+upgrade snapshot "$OLD"
+rm docker-compose.override.yml
+umask 077
+rm .env
+cat > .env <<ENV
+MASTER_KEY=$master_key
+COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+DOMAIN=localhost
+ACME_EMAIL=ci@example.com
+POSTGRES_PASSWORD=$(secret)
+DATABASE_URL=postgresql+asyncpg://voxa_app:$(secret)@postgres:5432/voiceos
+MIGRATE_DATABASE_URL=postgresql+asyncpg://voxa_owner:$(secret)@postgres:5432/voiceos
+SERVICE_TOKEN=$(secret)
+PROXY_SECRET=$(secret)
+AUTH_ISSUER=https://clerk.example.com
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_$(printf 'clerk.example.com$' | base64)
+CLERK_SECRET_KEY=sk_test_$(secret)
+LIVEKIT_URL=ws://172.17.0.1:7880
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secret
+SHARED_DID=+918000000001
+TELEPHONY_BACKEND=fake
+ENV
+umask 022
+
+step "build, rehearse, cutover, start"
+upgrade build
+upgrade rehearse
+expect "the rehearsal left the old API running" 200 \
+  "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health)"
+echo cutover | upgrade cutover
+upgrade start
+expect "the agent survived" Asha "$(new_pg "SELECT name FROM agents WHERE id = 'a1'")"
+expect "the shared number moved" platform "$(new_pg "SELECT workspace_id FROM phone_numbers")"
+expect "the worker has the highest CPU weight" 2048 \
+  "$(docker inspect -f '{{.HostConfig.CpuShares}}' "$(docker compose ps -q worker)")"
+expect "the API runs as the limited role" voxa_app \
+  "$(new_pg "SELECT DISTINCT usename FROM pg_stat_activity WHERE usename LIKE 'voxa_%'")"
+
+step "rollback to the old deployment, then forward again"
+echo rollback | upgrade rollback
+expect "the old API answers" 200 "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health)"
+upgrade rehearse
+printf 'cutover\ndiscard\n' | upgrade cutover
+upgrade start
+
+step "backup and test restore"
+bash deploy/backup.sh daily
+bash deploy/restore.sh test
+
+step "routine deploy and its rollback"
+first="$(git rev-parse --short=12 HEAD)"
+git -c user.name=ci -c user.email=ci@example.com commit -q --allow-empty -m "next release"
+echo deploy | bash deploy/deploy.sh
+expect "the new release runs" "voxa-ai-app:$(git rev-parse --short=12 HEAD)" \
+  "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
+echo rollback | bash deploy/rollback.sh
+expect "the previous release runs" "voxa-ai-app:$first" \
+  "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
+
+step "replace the database with a backup"
+new_pg "UPDATE agents SET name = 'changed' WHERE id = 'a1'"
+echo replace | bash deploy/restore.sh replace "$(ls -1t "$BACKUP_DIR"/daily-*.dump | head -n 1)"
+bash deploy/deploy.sh start
+expect "the backup's data is back" Asha "$(new_pg "SELECT name FROM agents WHERE id = 'a1'")"
+
+step "all passed"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Voxa nightly database backup
+After=docker.service
+
+[Service]
+Type=oneshot
+User=@USER@
+ExecStart=@ROOT@/deploy/backup.sh daily
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1h

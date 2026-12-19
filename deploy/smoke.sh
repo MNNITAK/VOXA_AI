@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Check the running deployment from outside: deploy/smoke.sh
+# Places no call and changes nothing. SMOKE_CURL_OPTS=-k accepts the certificate
+# Caddy issues itself for localhost.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+domain="$(env_get DOMAIN)"
+base="https://$domain"
+failed=0
+
+check() { # description, expected (regular expression), actual
+  if [[ "$3" =~ ^($2)$ ]]; then echo "ok:   $1"; else
+    echo "FAIL: $1 (expected $2, got ${3:-nothing})" >&2
+    failed=1
+  fi
+}
+# shellcheck disable=SC2086 # options are split on purpose
+status() { curl -sS --path-as-is -m 15 ${SMOKE_CURL_OPTS:-} -o /dev/null -w '%{http_code}' "$@" || true; }
+
+check "health" 200 "$(status "$base/health")"
+check "landing page" 200 "$(status "$base/start")"
+check "the API refuses anonymous requests" 401 "$(status "$base/api/v1/agents")"
+check "a forged internal token does not help" 404 "$(status -H 'X-Service-Token: x' "$base/internal/v1/credentials")"
+for path in /internal //internal/v1/credentials /%69nternal/v1/credentials \
+  /api/v1/../../internal/v1/credentials /api/v1/%2e%2e/%2e%2e/internal/v1/credentials; do
+  check "not reachable: $path" 404 "$(status "$base$path")"
+done
+check "http redirects to https" "301|308" "$(status "http://$domain/")"
+# shellcheck disable=SC2086
+headers="$(curl -sS -m 15 ${SMOKE_CURL_OPTS:-} -o /dev/null -D - "$base/health" | tr -d '\r' | tr 'A-Z' 'a-z')" || true
+for header in strict-transport-security x-content-type-options x-frame-options; do
+  check "header $header" 1 "$(grep -c "^$header:" <<< "$headers" || true)"
+done
+
+# What Docker really published, whatever the compose files say.
+published="$(docker ps --format '{{.Names}} {{.Ports}}' | grep -E '(0\.0\.0\.0|\[::\]):[0-9]' || true)"
+check "only caddy publishes ports" "" "$(awk 'NF && $1 !~ /caddy/ {print $1}' <<< "$published")"
+check "caddy publishes 80 and 443 only" "443 80 " \
+  "$(grep -oE '(0\.0\.0\.0|\[::\]):[0-9]+(-[0-9]+)?' <<< "$published" | sed 's/.*://' | sort -u | tr '\n' ' ')"
+
+[ "$failed" = 0 ] || die "smoke test failed."
+echo "smoke test passed"
