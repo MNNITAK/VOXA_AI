@@ -28,6 +28,9 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       service account that can only add files to it: commands in DEPLOY.md step 0, done in
       the same stop of the VM. Set `BACKUP_GCS_BUCKET`. Create a daily check
       at healthchecks.io and set `BACKUP_PING_URL`, so someone hears when backups stop.
+- [ ] **Alarm for the scheduler.** No wake-up rings while it is down. At healthchecks.io create a
+      second check, period 1 minute, grace 5 minutes, and choose how it reaches you. Put its URL in
+      `.env` as `HEALTHCHECK_PING_URL`, then run `docker compose up -d scheduler`.
 - [ ] **Clerk account for Google sign-in.** Create an application at clerk.com, enable
       only "Google" as a sign-in method. Send Claude the *publishable key* (`pk_...`, not
       secret) and put the *secret key* (`sk_...`) on the server yourself:

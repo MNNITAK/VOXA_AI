@@ -203,7 +203,7 @@ checks, stamps and migrates.
 deploy/first_upgrade.sh start
 ```
 
-Starts the control plane, worker, dashboard and Caddy in that order, then runs
+Starts the control plane, worker, scheduler, dashboard and Caddy in that order, then runs
 `deploy/smoke.sh`. The first certificate can take up to two minutes. If it never comes,
 the services are running all the same: check DNS and port 80, look at
 `docker compose logs caddy`, then run `deploy/smoke.sh` until it

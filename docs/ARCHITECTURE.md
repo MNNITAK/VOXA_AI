@@ -302,6 +302,7 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0011 | W0-1 | Events, webhooks, receipts. | — |
 | 0012 | W0-1 | Connectors. | — |
 | 0013 | W0-1 | `vector` extension; personal tables. | — |
+| 0014 | F2 | `call_briefs.priority`, `call_briefs.deferred_since`. The numbers below move up by one. | — |
 | 0014 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
 | 0015 | C2 | Knowledge. | — |
 | 0016 | C2 | Sim. | — |
@@ -412,29 +413,30 @@ It writes the result. `on_complete` jobs are keyed `oc:{brief}:{i}`, so they run
 ## 5. Scheduler / job engine (F2)
 
 ### 5.1 Process
-- Compose service `scheduler`. Loops: `dial_loop` (5 s + `LISTEN brief_due`), `job_loop` (2 s), `outbox_loop` (1 s), `reconcile_loop` (60 s).
+- Compose service `scheduler` (`python -m control_plane.scheduler`). Loops: dialer (1 s), jobs, series and reconciler (30 s); F5 adds the outbox. Without it (local development) the control plane runs them: `BACKGROUND_LOOPS`.
 - Runs in `system_scope`. Each item is handled in `with_scope(row.workspace_id)`.
-- Dead-man ping to `HEALTHCHECK_PING_URL`.
+- Dead-man ping to `HEALTHCHECK_PING_URL` every minute, while no loop is stuck.
 - Replaces the campaign start loop and `due_scheduled_calls`.
 
 ### 5.2 Claim and journalled dial (exactly once; findings 3, 6, 7, 11)
 ```sql
 -- TX1 (claim) — fair across workspaces
 WITH due AS (
-  SELECT id, workspace_id, row_number() OVER (PARTITION BY workspace_id ORDER BY next_attempt_at) AS rn
+  SELECT id, workspace_id, row_number() OVER (PARTITION BY workspace_id
+           ORDER BY (requested_purpose='personal_self') DESC, priority, next_attempt_at) AS rn
   FROM call_briefs WHERE status='scheduled' AND paused_at IS NULL AND NOT is_series AND cancelled_at IS NULL
     AND next_attempt_at <= :now)
 SELECT b.* FROM call_briefs b JOIN due d ON d.id=b.id WHERE d.rn <= :per_ws   -- per_ws=3
-ORDER BY (b.requested_purpose='personal_self') DESC, b.next_attempt_at LIMIT 20 FOR UPDATE OF b SKIP LOCKED;
+ORDER BY (b.requested_purpose='personal_self') DESC, b.priority, b.next_attempt_at LIMIT 20;
 ```
 
-For each brief, inside `with_scope(ws)`:
+This only proposes. Each brief is then decided in its own transaction, inside `with_scope(ws)`: the dialer takes the advisory locks below (`db/locks.py`, before any row lock), locks the rows, looks again, and counts live calls against `MAX_CONCURRENT_CALLS`, of which `PERSONAL_RESERVE_PCT` is kept for `personal_self`. With no line free the brief stays due.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
    - **defer** → `next_attempt_at = retry_at`.
    - **block** → `failed`.
-   - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`queued`), set brief `status='dialing'`. COMMIT.
-3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks.
+   - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`dialing`), set brief `status='dialing'`. COMMIT.
+3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks. It skips the brief's schedule and window, never the gate, and answers `dialing`, `deferred`, `failed`, `full` or `skipped`.
 
 **Attempt kinds.** `brief_attempts.kind` is `brief` (with `brief_id`) or `verification` (`brief_id` NULL, §11.1), enforced by a CHECK. Both use the same journal. For `verification`, step 1 has no brief to join and `still_wanted()` is always true; recovery marks the attempt `abandoned` or `unknown` and never retries.
 
@@ -450,7 +452,7 @@ For each brief, inside `with_scope(ws)`:
 
 The dial uses a LiveKit client with `failover=False`: by default the SDK repeats a request up to three times on LiveKit Cloud, and a repeated step 5 rings twice. A 5xx or a lost connection without a SIP code in step 5 leaves the attempt `sip_requested` and the room in place: the phone may have been answered.
 
-**Interim dialer (W0-3, until F2).** `launch()` writes the call (`queued`), a one-attempt brief and a `call.dial` job in one transaction; `scheduler/dialer.py` claims it, asks the gate and dials. The loops run inside the control plane (`BACKGROUND_LOOPS`). A call queued for over an hour fails as `expired`. `ended_reason` `unknown_outcome` and `blocked` are never retried.
+**Single calls.** `POST /calls` and campaign starts (`launch()`) write the call, with its plan, and a brief with `created_by='api:launch'` that is due now or at `scheduled_at`. It gets one attempt and is never rescheduled: campaigns still retry by launching again. One that waited for over an hour (6 h with `scheduled_at`) fails as `expired`. `ended_reason` `unknown_outcome` and `blocked` are never retried.
 
 The worker independently reports `call_started` (answered) or `not_answered{reason, sip.callStatus}`. It exits if `sip.callStatus` is not `active` within 45 s. Whichever outcome report arrives first wins; the other is a no-op.
 
@@ -458,7 +460,7 @@ The worker independently reports `call_started` (answered) or `not_answered{reas
 
 | State at crash | Recovery |
 |---|---|
-| `claimed` (lease expired) | Permit unused → `abandoned`. Brief back to `scheduled`. No room exists. |
+| `claimed` (lease expired) | Permit unused → `abandoned`. Brief back to `scheduled`. No room exists. An abandoned attempt does not count towards the retries; five of them fail the brief. |
 | `dispatching` / `dispatched` | No SIP was requested. Delete the room (idempotent; this kills the waiting worker job) → `abandoned` → reschedule. |
 | `sip_requested` / later, no outcome | Wait for the worker report (`call_started` / `not_answered` / `call_ended` / heartbeat). With nothing after 10 min → state `unknown`: it **counts as an attempt** and the brief follows `only_if` (`unknown` is included by default only for `wakeup` and `reminder`, where a second ring to yourself beats a missed alarm). |
 | Worker died mid-call | Heartbeat older than 90 s and LiveKit reports the room gone → finalise `final_source='reconciled'`, `worker_lost`. |
@@ -475,7 +477,8 @@ The dialer's background task also checks `cancelled_at` while the phone is ringi
 
 ### 5.5 Retry, recurrence, firing precision
 - Retries happen on real outcomes only. Backoff pushes into allowed hours.
-- Recurrence uses RRULE in the brief's tz.
+- `declined` is never redialled. The worker cannot tell it from busy, so the brief waits for the SIP code.
+- Recurrence uses one RRULE (hourly or slower) in the brief's tz (`core/briefs/schedule.py`). A time the clocks skip rings when they have jumped; one that comes twice rings once. Occurrences are made 10 minutes ahead; after an outage only the latest missed one is made.
 - Firing: **±30 s subject to capacity.** `personal_self` attempts sort first and have reserved concurrency (§6.7). Acceptance test: 50 wake-ups due at 07:00 plus 200 queued business briefs; every wake-up fires within 30 s given `MAX_CONCURRENT_CALLS ≥ 50 %` reserve.
 
 ### 5.6 Jobs
@@ -1043,10 +1046,10 @@ The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DE
 | caddy | 0.5 | 512 | 256 MB | the only published ports: 80, 443 |
 | embedder | 1.0 | 256 | 768 MB | **definition only**, behind the `embedder` profile until B1 adds its code |
 | migrate | 0.5 | 256 | 512 MB | one-shot, `migrate` profile; runs as `voxa_owner`; the only service with `MIGRATE_DATABASE_URL` |
-| scheduler | 0.75 | 512 | — | **not there yet**: F2 adds it |
+| scheduler | 0.75 | 512 | 512 MB | places every call; stops first, and lets ringing phones finish (60 s) |
 
-- These add up to 7 GB. F2 must take the scheduler's memory from another service, or wait for the VM upgrade.
-- control-plane, worker, migrate and embedder share one image, tagged with the git commit in production. The previous tag stays on disk for rollback.
+- These add up to 7 GB without `migrate`, which runs while the apps are stopped.
+- control-plane, scheduler, worker, migrate and embedder share one image, tagged with the git commit in production. The previous tag stays on disk for rollback.
 - Needs Docker Compose 2.24+ (`!override`, `!reset`).
 - `ENVIRONMENT=production`, `AUTH_PROVIDER=clerk`, `AUTH_AUTHORIZED_PARTIES`, `PUBLIC_BASE_URL`, `CORS_ORIGINS` and `TRUSTED_PROXIES` are set in the file and cannot be changed from `.env`.
 - **Google credentials:** no service uses any (Gemini and Google speech take API keys). The VM has no service account, or one that may only create objects in the backup bucket. Containers cannot reach the metadata server: `deploy/block_metadata.sh` rejects 169.254.169.254 in `DOCKER-USER`, except port 53, because on GCP that address is also the DNS server.

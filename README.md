@@ -489,9 +489,8 @@ Stated plainly so nobody discovers it in a demo:
 - **Calendar booking.** No `check_availability` / `book_appointment` tool. The
   agent can agree a time and record it, but nothing writes to a calendar.
 - **SMS.** No missed-call text-back, booking confirmation or owner alert.
-- **Scheduler process.** Scheduled calls and campaign retries are stored
-  correctly and `due_scheduled_calls()` selects them, but nothing polls it — a
-  human still clicks **Start**. `calling_window` is stored and not enforced.
+- **Hands-free campaigns.** Scheduled calls are placed by the `scheduler` process,
+  but a human still clicks **Start** for a campaign's next batch and its retries.
 - **Self-serve signup and billing.** Workspaces are created by hand and invoiced
   manually. There is no auth principal per workspace yet, so scoping is
   structural rather than enforced at the door.

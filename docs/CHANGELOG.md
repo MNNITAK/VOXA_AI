@@ -4,6 +4,27 @@ Newest first.
 
 ## Unreleased
 
+### Added (F2 scheduler)
+- A `scheduler` service places every call, 512 MB. The control plane no longer
+  does under Docker Compose. It is healthy only while all its loops work, and
+  pings `HEALTHCHECK_PING_URL`.
+- Calls with `scheduled_at` are placed when their time comes. Nothing did before.
+  Old ones without a brief end as `expired`; 0009 made drafts of them.
+- Briefs are dialled by priority, people's own calls first, with half of
+  `MAX_CONCURRENT_CALLS` kept for those and at most 3 per workspace in one round.
+- Retries with backoff inside calling hours, recurrence across clock changes, and
+  cancel at any moment of a dial (`briefs/cancel.py`).
+- `scheduler.dialer.fire_now()` for call-now routes; `compile_call_plan()`.
+- Migration 0014: `call_briefs.priority` and `deferred_since`.
+
+### Changed (F2 scheduler)
+- api: `scheduled_at` on `POST /calls` needs a UTC offset. The dashboard sends one.
+- `MAX_CONCURRENT_CALLS` (25) is enforced.
+
+### Fixed (F2 scheduler)
+- worker: a call the engine gave up just before the line closed unanswered left a
+  second report behind, which could be delivered first.
+
 ### Added (W0-3 call lifecycle)
 - Every outbound call goes through a journalled dial: a phone is dialled at most
   once, whatever crashes. A reconciler ends calls nobody reports on.
