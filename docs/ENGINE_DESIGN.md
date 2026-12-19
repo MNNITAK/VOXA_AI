@@ -223,8 +223,18 @@ turn** and the engine recovers on the next one.
 ### When nobody can hear the caller
 
 Losing STT is the one failure the agent cannot talk its way around. While no stream
-is open, audio is kept (10 s) and reconnecting backs off. After `STT_GIVE_UP_S` (8 s)
-the agent lets its current sentence finish, apologises in the call's language
+is open, audio is kept (the last 10 s) and a new connection is tried at most 2 s after the
+last one failed, also while the line carries no audio.
+
+Giving up is measured in lost audio, not in time: 8 s of it without a stream
+(`STT_GIVE_UP_S`), or 10 s of voice into streams that keep breaking
+(`STT_FLAPPING_VOICE_S`). Any transcript resets both, PIN entry pauses them, and a
+connection attempt in progress is waited for. One attempt takes at most 8 s, less as the
+outage goes on, so with a dead provider the apology starts within 11.5 s of the break, or
+14 s if it accepts connections but takes no audio, plus whatever the agent was still saying.
+At the start of a call it is the same: 8 s, and 3 s for one more try.
+
+Then the agent lets its current sentence finish, apologises in the call's language
 (`core/engine/apology.py`), hangs up with reason `stt_unavailable`, and the call is
 recorded as failed. The apology needs TTS: if the same vendor's TTS is down too, the
 call still ends, without it. Links without a key are not part of the chain.

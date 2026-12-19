@@ -8,8 +8,10 @@ Newest first.
 - stt: admins are warned (sidebar, Settings, Agents) when speech recognition has
   no backup. A Deepgram key under Credentials switches it on from the next call,
   also for agents saved with Sarvam alone.
-- engine: when nobody can transcribe the caller for 8 s, the agent apologises in
-  the call's language and hangs up; the call is recorded as failed.
+- engine: after 8 s of caller audio that no STT stream could take, or 10 s of voice
+  lost to streams that keep breaking, the agent apologises in the call's language
+  and hangs up; the call is recorded as failed. Reconnecting waits at most 2 s
+  between attempts (was 15 s).
 - bench: `bench.live_latency` (real providers, behind a flag and a spending cap)
   and `bench.worker_load` (CPU and memory per call). See docs/LOAD.md.
 - metrics: `lone_backchannels`, also logged.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -18,7 +20,7 @@ from core.providers.base import ProviderBadRequest, ProviderError
 from core.providers.chain import ProviderChainRuntime
 from core.providers.registry import DictCredentialResolver, build_stt_chain
 from core.providers.stt import deepgram
-from core.sim import Do, HangUp, Say, ScriptedAgent, ScriptedCaller, Silence, SimCall, run_virtual, sim_agent_config
+from core.sim import Do, HangUp, Latency, Say, ScriptedAgent, ScriptedCaller, Silence, SimCall, run_virtual, sim_agent_config
 from tests.test_engine import _clean_state  # noqa: F401 - autouse fixture
 
 SARVAM, DEEPGRAM = STTProviderId.SARVAM, STTProviderId.DEEPGRAM
@@ -68,6 +70,162 @@ def test_a_short_outage_does_not_end_the_call_or_lose_words():
     assert result.ended_by == "caller"
     assert "Can you hear me?" in result.lines("user")
     assert result.agent_said("Yes, I can")
+
+
+PROVIDERS = {"sim_stt", "sim_stt_backup"}
+
+
+def during(trouble, *, after=(), limit_s: float = 600):
+    """A call in which ``trouble(session, line)`` happens after the first exchange."""
+    config = sim_agent_config(max_call_duration_s=400)
+    config.turn_detection.silence_timeout_ms = 60_000
+    steps = [Say("Hello there."), Do(trouble), *after, HangUp()]
+    brain = ScriptedAgent(["Hi."] + ["I see."] * 40)
+    return run_virtual(SimCall(config, brain, ScriptedCaller(steps)).run, limit_s=limit_s)
+
+
+def gave_up_after(result) -> float:
+    """From the moment transcription broke to the end of the call."""
+    (ended,) = result.of_type(EventType.CALL_ENDED_BY_AGENT)
+    assert ended.data["reason"] == "stt_unavailable" and result.payload["status"] == "failed"
+    assert cannot_hear("en-IN")[-20:] in " ".join(result.lines("agent"))
+    return ended.timestamp - result.of_type(EventType.PROVIDER_STREAM_BROKEN)[0].timestamp
+
+
+@pytest.mark.parametrize("outage_s", [2, 4, 6, 7])
+@pytest.mark.parametrize("connect_s", [1.0, 2.0])
+def test_a_reconnection_on_its_way_is_waited_for(outage_s, connect_s):
+    async def trouble(session, line):
+        line.latency.stt_connect_s = connect_s
+        line.down.update(PROVIDERS)
+        line.stt.drop()
+        await asyncio.sleep(outage_s)
+        line.down.clear()
+
+    result = during(trouble, after=[Silence(6), Say("Are you there?"), Silence(5)])
+    assert result.ended_by == "caller"
+    assert "Are you there?" in result.lines("user")
+
+
+@pytest.mark.parametrize("every_s", [2.0, 3.0, 4.5])
+def test_a_stream_that_drops_but_transcribes_keeps_the_call(every_s):
+    async def trouble(session, line):
+        line.latency.stt_connect_s = 0.3
+
+        async def drops():
+            while True:
+                await asyncio.sleep(every_s)
+                if line.stt and not line.stt.closed:
+                    line.stt.drop()
+
+        dropping = asyncio.create_task(drops())
+        for _ in range(12):
+            await line.say("Yes, go on please.")
+            await asyncio.sleep(3)
+        dropping.cancel()
+
+    result = during(trouble, after=[Silence(3)])
+    assert result.ended_by == "caller" and len(result.lines("user")) >= 8
+
+
+def test_without_audio_it_keeps_reconnecting_and_does_not_hang_up():
+    """On hold, or muted, just after a stream dropped young."""
+    tried = []
+
+    async def trouble(session, line):
+        push, opening = session.push_audio, session._open_stt
+
+        async def muted(*_args, **_kwargs):
+            pass
+
+        async def open_stt(*args, **kwargs):
+            tried.append(asyncio.get_running_loop().time())
+            return await opening(*args, **kwargs)
+
+        session._open_stt = open_stt
+        line.stt.drop()
+        await asyncio.sleep(1)
+        line.down.update(PROVIDERS)
+        if line.stt and not line.stt.closed:
+            line.stt.drop()
+        session.push_audio = muted
+        await asyncio.sleep(20)
+        assert len(tried) >= 6 and max(b - a for a, b in zip(tried, tried[1:])) < 3.5
+        line.down.clear()
+        await asyncio.sleep(4)
+        assert session._stt_stream is not None
+        session.push_audio = push
+
+    result = during(trouble, after=[Say("I am back."), Silence(4)])
+    assert result.ended_by == "caller" and "I am back." in result.lines("user")
+
+
+def test_pin_entry_is_not_cut_short():
+    async def trouble(session, line):
+        session.set_pin_capture(True)
+        line.down.update(PROVIDERS)
+        line.stt.drop()
+        for _ in range(15):
+            await asyncio.sleep(2)
+            session.note_keypress()
+        assert session.state.value == "listening"
+        session.set_pin_capture(False)
+
+    assert gave_up_after(during(trouble, after=[Silence(60)])) > 30
+
+
+@pytest.mark.parametrize("connect_s", [0.0, 60.0])
+def test_a_dead_provider_ends_the_call_in_bounded_time(connect_s):
+    """Refusing at once, or never finishing a connection."""
+
+    async def trouble(session, line):
+        line.latency.stt_connect_s = connect_s
+        if not connect_s:
+            line.down.update(PROVIDERS)
+        line.stt.drop()
+
+    result = during(trouble, after=[Silence(120)])
+    speaking = len(cannot_hear("en-IN").split()) * 0.32
+    assert 8 <= gave_up_after(result) <= 12 + speaking + 1
+
+
+@pytest.mark.parametrize("life_s", [0.0, 2.0, 4.5, 7.0])
+def test_flapping_without_a_word_ends_the_call(life_s):
+    async def trouble(session, line):
+        async def drops():
+            while True:
+                await asyncio.sleep(0.02)
+                if line.stt and not line.stt.closed:
+                    await asyncio.sleep(life_s)
+                    line.stt.drop()
+
+        async def talks():  # and no transcript ever comes of it
+            while True:
+                line.speaking = not line.speaking
+                await asyncio.sleep(1.5)
+
+        session.troubles = [asyncio.create_task(drops()), asyncio.create_task(talks())]
+
+    assert gave_up_after(during(trouble, after=[Silence(200)])) < 40
+
+
+def test_a_silent_caller_loses_nothing_when_streams_drop():
+    async def trouble(session, line):
+        for _ in range(4):
+            line.stt.drop()
+            await asyncio.sleep(12)
+
+    result = during(trouble, after=[Say("Are you there?"), Silence(4)])
+    assert result.ended_by == "caller" and "Are you there?" in result.lines("user")
+
+
+def test_a_hanging_first_connection_ends_in_bounded_time():
+    call = SimCall(
+        sim_agent_config(), ScriptedAgent([]), ScriptedCaller([Silence(120)]), latency=Latency(stt_connect_s=60)
+    )
+    result = run_virtual(call.run)
+    assert result.payload["status"] == "failed" and result.agent_said("can't hear you")
+    assert result.duration_s < 20
 
 
 def test_every_spoken_indian_language_has_its_own_apology():
@@ -191,11 +349,19 @@ async def test_deepgram_is_given_any_other_language_it_hears(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_the_warning_names_what_to_do():
-    assert stt_backup_warning(agent(SARVAM), {"sarvam", "deepgram"}) is None
-    assert "Add a working Deepgram key" in stt_backup_warning(agent(SARVAM, DEEPGRAM), {"sarvam"})
-    assert "does not cover Gujarati" in stt_backup_warning(agent(SARVAM, language="gu-IN"), {"sarvam", "deepgram"})
-    assert "Calls cannot run" in stt_backup_warning(agent(SARVAM), set())
+def test_the_warning_says_why_there_is_no_backup():
+    both = {"sarvam", "deepgram"}
+    assert stt_backup_warning(agent(SARVAM), both) is None
     off = agent(SARVAM, DEEPGRAM)
     off.stt.links[1].enabled = False
-    assert "switched off" in stt_backup_warning(off, {"sarvam", "deepgram"})
+    cases = {
+        "stt_backup_needs_key": (agent(SARVAM, DEEPGRAM), {"sarvam"}),
+        "stt_backup_not_for_language": (agent(SARVAM, language="gu-IN"), both),
+        "stt_backup_off": (off, both),
+        "stt_no_key": (agent(SARVAM), set()),
+    }
+    for code, (config, usable) in cases.items():
+        assert stt_backup_warning(config, usable)["code"] == code
+    for language in ("en", "hi"):
+        path = Path(__file__).parents[1] / f"dashboard/messages/{language}.json"
+        assert set(json.loads(path.read_text())["warnings"]) == {"title", *cases}

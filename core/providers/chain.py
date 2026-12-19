@@ -328,12 +328,14 @@ class ProviderChainRuntime(Generic[P]):
         operation: Callable[[P, ProviderLink], Awaitable[T]],
         *,
         budget_ms: float | None = None,
+        max_retries: int | None = None,
     ) -> ChainResult[T]:
         """Run ``operation`` against the ladder until one link succeeds.
 
         ``budget_ms`` caps total wall-clock across every attempt. Without it, a
         long ladder of slow links can blow the caller's patience even though no
-        single link exceeded its own timeout.
+        single link exceeded its own timeout. ``max_retries`` replaces each link's
+        own; the budget is only checked between links.
         """
         attempts: list[Attempt] = []
         started = time.perf_counter()
@@ -368,18 +370,19 @@ class ProviderChainRuntime(Generic[P]):
                 remaining = (budget_ms - (time.perf_counter() - started) * 1000) / 1000.0
                 timeout_s = max(0.25, min(timeout_s, remaining))
 
-            for retry in range(link.max_retries + 1):
+            retries = link.max_retries if max_retries is None else max_retries
+            for retry in range(retries + 1):
                 attempt_start = time.perf_counter()
                 try:
                     value = await asyncio.wait_for(operation(provider, link), timeout=timeout_s)
                 except asyncio.TimeoutError:
                     latency = (time.perf_counter() - attempt_start) * 1000
-                    err = f"timeout after {link.timeout_ms}ms"
+                    err = f"timeout after {timeout_s * 1000:.0f}ms"
                     breaker.record_failure(err)
                     attempts.append(Attempt(link.provider, link.model, latency, ok=False, error=err))
                     logger.warning("%s %s timed out (attempt %d)", self.modality, link.provider, retry + 1)
                     self._emit("provider.timeout", provider=link.provider, latency_ms=latency)
-                    if retry < link.max_retries:
+                    if retry < retries:
                         continue
                     break
                 except asyncio.CancelledError:
@@ -393,7 +396,7 @@ class ProviderChainRuntime(Generic[P]):
                     # Non-retryable errors (auth, bad request) skip in-link
                     # retries but still advance to the next provider - a dead
                     # credential on one vendor says nothing about the next.
-                    if not exc.retryable or retry >= link.max_retries:
+                    if not exc.retryable or retry >= retries:
                         break
                 except Exception as exc:  # noqa: BLE001 - adapter bug, treat as failure
                     latency = (time.perf_counter() - attempt_start) * 1000
