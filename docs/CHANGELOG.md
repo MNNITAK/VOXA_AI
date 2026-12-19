@@ -22,6 +22,14 @@ Newest first.
   made-up trial balance are removed; samples on the landing page are labelled.
 - dashboard: Manrope is in the repository, so builds do not need Google.
 - ci: dashboard lint failures now fail the build.
+- **Security:** next 16.1.6 to 16.5.3, which closes the published proxy bypass
+  and denial of service advisories. `npm audit` reports nothing.
+- dashboard: admin pages, provider setup and "Test chain" are for platform
+  admins. Others see a notice, and those pages send no request.
+- dashboard: the browser's time zone is sent as `X-Timezone`.
+- dashboard: charts are drawn at the size they are shown, so phones can read them.
+- dashboard: `/legal` says no terms are published yet, instead of a 404. The
+  planned price is off the landing page.
 
 ### Changed (W0-6 CI and deployment)
 - docker: control-plane, worker and migrate share the image
