@@ -146,6 +146,11 @@ async def workspace_for_identity(
             workspace = await _provision(session, identity, user, org_id, timezone)
     # A suspended workspace is refused by the caller; do not write to it.
     if workspace is not None and workspace.is_active:
+        if workspace.owner_user_id is None:
+            # Made before owners were recorded. Its clerk_org_id is this user's
+            # verified subject, so it is theirs; the guard relies on the owner.
+            workspace.owner_user_id = user.id
+            await session.flush()
         if await ensure_bootstrap(session, workspace, user, timezone=timezone):
             # Now, not when the request ends: parallel first requests are
             # waiting on these rows, and the request itself may take a while.

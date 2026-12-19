@@ -114,6 +114,16 @@ async def test_the_timezone_is_filled_once_and_only_with_a_real_one():
         assert valid_timezone(junk) is None
 
 
+async def test_an_older_workspace_without_an_owner_gets_its_user():
+    sub = _sub()
+    async with system_session() as session:
+        session.add(Workspace(id=sub[:36], name="x", clerk_org_id=personal_org_id(sub)))
+    assert await _sign_in(sub) == sub[:36]
+    async with system_session() as session:
+        user = (await session.execute(select(User).where(User.external_id == sub))).scalar_one()
+        assert (await session.get(Workspace, sub[:36])).owner_user_id == user.id
+
+
 async def test_a_suspended_workspace_is_left_alone():
     sub = _sub()
     async with system_session() as session:
