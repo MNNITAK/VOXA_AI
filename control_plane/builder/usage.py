@@ -10,10 +10,8 @@ from sqlalchemy import select
 from control_plane.db.models import Workspace
 from control_plane.db.session import session_scope
 from control_plane.metering import llm
-from control_plane.metering.ledger import upsert_usage
 from control_plane.tenancy.scope import require_tenant_scope
-from core.config.enums import TrustLevel, UsageCategory, UsagePool, UsageSourceKind
-from core.utils.clock import system_clock
+from core.config.enums import TrustLevel, UsagePool
 
 
 async def pool() -> UsagePool:
@@ -26,7 +24,7 @@ async def pool() -> UsagePool:
 
 
 class CutOff(Exception):
-    """We stopped waiting for the answer. The provider may charge for it, so it is in the ledger."""
+    """We stopped waiting for the answer. The provider may charge for it, so what was booked stays booked."""
 
     def __init__(self, cost_usd: float) -> None:
         super().__init__("the model took too long")
@@ -42,24 +40,11 @@ async def ask(
     tools: list[dict[str, Any]] | None = None,
     **options: Any,
 ) -> llm.LLMResult:
-    """``client.generate`` with a deadline. A missed one is charged as estimated from the request."""
-    request_id = client.new_request_id()
+    """``client.generate`` with a deadline. A missed one costs what was estimated from the request."""
     try:
         async with asyncio.timeout(timeout_s):
             return await client.generate(
-                messages, max_tokens=max_tokens, tools=tools, request_id=request_id, **options
+                messages, max_tokens=max_tokens, tools=tools, **options
             )
     except TimeoutError:
-        cost = client.estimate(messages, max_tokens=max_tokens, tools=tools)
-        async with session_scope() as session:
-            await upsert_usage(
-                session,
-                workspace_id=client.charged_workspace_id,
-                at=system_clock.now(),
-                source_kind=UsageSourceKind.LLM,
-                source_id=request_id,
-                category=UsageCategory.USD,
-                pool=client.pool,
-                amount=round(cost, 6),
-            )
-        raise CutOff(cost) from None
+        raise CutOff(client.estimate(messages, max_tokens=max_tokens, tools=tools)) from None

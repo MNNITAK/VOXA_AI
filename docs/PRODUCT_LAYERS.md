@@ -161,7 +161,7 @@ Explicitly OUT of this milestone: WhatsApp Business API and SMS (removed by deci
 
 ### 7. Things only a human can unblock (agents record in HUMAN_TODO.md)
 
-- Vobiz inbound routing (needs the Vobiz inbound call log / support ticket; the inbound self-test from F8 narrows the fault).
+- Vobiz inbound routing: works since 2026-12-19. `scripts/diagnose_inbound.md` is for a future outage.
 - Domain + DNS, Google OAuth app (one app for Calendar/Gmail/Contacts/Tasks scopes + verification), Telegram bot creation (BotFather token), Razorpay/Cashfree account for payment links, flight/rail API keys, Spotify developer app, Deepgram key (optional), rotating keys that were pasted in chat.
 - Business-side legal: DLT/TRAI registration for promotional calling, privacy policy and consent wording review.
 

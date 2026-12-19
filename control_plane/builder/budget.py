@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 #: Below the 30 s after which a frozen virtual clock gives up (``vtime.STALL_GUARD_S``).
 ANSWER_S = 20.0
 
-Stop = Literal["cancelled", "run_budget", "daily_budget", "interrupted"]
+Stop = Literal["cancelled", "run_budget", "daily_budget", "paused", "interrupted"]
 
 
 class Stopped(Exception):
@@ -87,7 +87,7 @@ class RunBudget:
                 raise
             except llm.BudgetExceeded as exc:
                 logger.info("quality check %s stopped: %s", self.run_id, exc)
-                self._stop("daily_budget")
+                self._stop("paused" if exc.reason_code == "DIALING_PAUSED" else "daily_budget")
             await self._spent(result.cost_usd)
             return result
 

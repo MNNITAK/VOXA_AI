@@ -48,6 +48,7 @@ async def _with_readiness(session: AsyncSession, agent: Agent) -> AgentOut:
     # Which provider keys the platform holds is the admin's business (§2.2).
     if require_tenant_scope().is_admin:
         out.missing_credentials = readiness["missing_credentials"]
+        out.warnings = readiness["warnings"]
     return out
 
 

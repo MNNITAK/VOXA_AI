@@ -65,6 +65,8 @@ class EventType(StrEnum):
     SYSTEM_EVENT_DEAD = "system.event_dead"
     SYSTEM_DIALING_PAUSED = "system.dialing_paused"
     SYSTEM_SPIKE_BREAKER = "system.spike_breaker"
+    #: 50 % or 80 % of the platform's lifetime budget is spent.
+    SYSTEM_BUDGET_WARNING = "system.budget_warning"
     SYSTEM_WORKER_LOST = "system.worker_lost"
 
     @property

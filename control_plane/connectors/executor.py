@@ -245,6 +245,8 @@ async def _decide(
         validate(tool.parameters, args)
     except InvalidArguments as exc:
         return deny("invalid_arguments", f"The request was not valid: {exc}. Correct it and try again.", "failed")
+    if (problem := tool.problem(args, now)) is not None:
+        return deny("invalid_arguments", f"{problem} Correct it and try again.", "failed")
     if account.status == accounts.ERROR:
         return deny("needs_reconnect", reconnect_text(bound), "failed")
     if not bound.connector.configured(account):

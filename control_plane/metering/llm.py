@@ -3,15 +3,13 @@
 Every control-plane LLM call - post-call analysis, lead scoring, builder
 drafts, fact sheets, the deferred planner, the timeparse fallback, ingest
 summaries, sims and LLM personas - goes through
-``MeteredLLM(scope, pool).generate(...)``. Before the call it checks the
-workspace caps and the global pool using a conservative estimate from
-``max_tokens``; after it, it upserts the actual cost into ``usage_ledger``
-(``source_kind='llm'``, ``source_id=request_id``). Using provider chains
-directly outside ``metering/`` and the worker is banned (import-linter).
-
-Until F3 the budget is each workspace's own: its LLM spend today in the pool,
-against that pool's per-workspace cap. The global pools need a total across
-workspaces, which only ``compliance/`` may read.
+``MeteredLLM(scope, pool).generate(...)``. Before the call it books a
+conservative estimate from ``max_tokens`` in ``usage_ledger``
+(``source_kind='llm'``, ``source_id=request_id``), if the workspace's cap and the
+global pool have room for it; after it, the actual cost replaces the estimate.
+Requests made at the same moment see each other's estimates
+(:mod:`control_plane.metering.pools`). Using provider chains directly outside
+``metering/`` and the worker is banned (``scripts/lint_bans.py``).
 """
 
 from __future__ import annotations
@@ -21,16 +19,20 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
-from decimal import Decimal
+from datetime import datetime
 from typing import Any
 
 import core.providers  # noqa: F401 - registers the adapters
-from sqlalchemy import func, select
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import decrypt
+from control_plane.db.locks import lock_lines
 from control_plane.db.models import PLATFORM_WORKSPACE_ID, Credential, UsageLedger
 from control_plane.db.session import session_scope
-from control_plane.metering.ledger import ledger_day, upsert_usage
+from control_plane.metering import brakes, pools
+from control_plane.metering.ledger import upsert_usage
+from control_plane.metering.pools import BudgetExceeded
 from control_plane.tenancy.scope import Scope, SystemScope
 from core.config.enums import Modality, UsageCategory, UsagePool, UsageSourceKind
 from core.config.schemas import ProviderChain, ProviderLink
@@ -53,16 +55,6 @@ TIMEOUT_MS = 30_000
 #: UTF-8 bytes per token, deliberately low: Hindi runs at about 3, English at 4.
 _BYTES_PER_TOKEN = 2.5
 _JSON_OBJECT = re.compile(r"\{[\s\S]*\}")
-
-
-class BudgetExceeded(Exception):
-    """Refused before calling the provider: a workspace cap or global pool is exhausted."""
-
-    def __init__(self, reason_code: str, detail: str = "") -> None:
-        super().__init__(f"{reason_code}: {detail}" if detail else reason_code)
-        #: A :class:`~control_plane.compliance.gate.ReasonCode` value, e.g.
-        #: ``GLOBAL_POOL_EXHAUSTED`` or ``USER_CAP_USD``.
-        self.reason_code = reason_code
 
 
 @dataclass(frozen=True)
@@ -193,10 +185,13 @@ class MeteredLLM:
         provider, _, model = self._model()
         pricing = get_class(Modality.LLM, provider).info.pricing_for(model or None)
         estimate = self.estimate(messages, max_tokens=max_tokens, tools=tools)
-        await self._check_budget(estimate)
-
         request_id = request_id or self.new_request_id()
-        chain = await self._chain(provider, model or None)
+        before = await self._reserve(request_id, estimate)
+        try:
+            chain = await self._chain(provider, model or None)
+        except Exception:
+            await self._settle(request_id, before)
+            raise
         try:
             result = await chain.execute(
                 lambda adapter, link: adapter.generate(
@@ -207,6 +202,9 @@ class MeteredLLM:
                 ),
                 budget_ms=TIMEOUT_MS,
             )
+        except Exception:
+            await self._settle(request_id, before)
+            raise
         finally:
             await chain.aclose()
 
@@ -214,17 +212,7 @@ class MeteredLLM:
         usage = response.usage
         # A provider that reports no usage is charged the estimate.
         cost = pricing.cost(usage) if usage.prompt_tokens or usage.completion_tokens else estimate
-        async with session_scope() as session:
-            await upsert_usage(
-                session,
-                workspace_id=self.charged_workspace_id,
-                at=self.clock.now(),
-                source_kind=UsageSourceKind.LLM,
-                source_id=request_id,
-                category=UsageCategory.USD,
-                pool=self.pool,
-                amount=round(cost, 6),
-            )
+        await self._settle(request_id, cost)
         logger.info("llm %s: %s %s, $%.6f", self.purpose, result.provider, result.model, cost)
         return LLMResult(
             text=response.text,
@@ -237,30 +225,57 @@ class MeteredLLM:
             tool_calls=tuple(response.tool_calls),
         )
 
-    async def _check_budget(self, estimate: float) -> None:
-        settings = get_settings()
-        cap, reason = {
-            UsagePool.SELF: (settings.self_daily_usd, "USER_CAP_USD"),
-            UsagePool.SANDBOX: (settings.sandbox_daily_usd, "USER_CAP_USD"),
-            UsagePool.APPROVED: (settings.approved_daily_usd, "USER_CAP_USD"),
-            UsagePool.PLATFORM: (settings.pool_platform_usd, "GLOBAL_POOL_EXHAUSTED"),
-        }[UsagePool(self.pool)]
+    async def _reserve(self, request_id: str, estimate: float) -> float:
+        """Book ``estimate``, or raise. Returns what this request had cost before, if repeated."""
+        now = self.clock.now()
         async with session_scope() as session:
-            spent = (
-                await session.execute(
-                    select(func.coalesce(func.sum(UsageLedger.amount), Decimal(0))).where(
-                        UsageLedger.workspace_id == self.charged_workspace_id,
-                        UsageLedger.day == ledger_day(self.clock.now()),
-                        UsageLedger.source_kind == UsageSourceKind.LLM,
-                        UsageLedger.category == UsageCategory.USD,
-                        UsageLedger.pool == self.pool,
-                    )
-                )
-            ).scalar_one()
-        if float(spent) + estimate > cap:
+            await lock_lines(session)
+            stopped = await brakes.stopped(session, now)
+            before = 0.0 if stopped else await self._book(session, request_id, estimate, now)
+        if stopped:  # raised after the commit: the breaker may have tripped just now
+            raise BudgetExceeded("DIALING_PAUSED", f"{self.purpose}: all spending is paused")
+        return before
+
+    async def _book(self, session: AsyncSession, request_id: str, estimate: float, now: datetime) -> float:
+        workspace_id, pool = self.charged_workspace_id, UsagePool(self.pool)
+        left = await pools.remaining(
+            session, workspace_id=workspace_id, pool=pool, at=now, leave_out=request_id
+        )
+        if estimate > left.pool_usd:
             raise BudgetExceeded(
-                reason, f"{self.purpose}: ${float(spent):.4f} of ${cap:.2f} spent on LLM calls today"
+                "GLOBAL_POOL_EXHAUSTED", f"{self.purpose}: the {pool} pool has no room for ${estimate:.4f}"
             )
+        if estimate > left.usd:
+            raise BudgetExceeded("USER_CAP_USD", f"{self.purpose}: ${max(left.usd, 0):.4f} is left for today")
+        before = (
+            await session.execute(
+                select(UsageLedger.amount).where(
+                    UsageLedger.workspace_id == workspace_id,
+                    UsageLedger.source_kind == UsageSourceKind.LLM,
+                    UsageLedger.source_id == request_id,
+                    UsageLedger.category == UsageCategory.USD,
+                )
+            )
+        ).scalar_one_or_none()
+        await self._record(session, request_id, estimate)
+        await brakes.warn_lifetime(session, now)
+        return float(before or 0)
+
+    async def _settle(self, request_id: str, amount: float) -> None:
+        async with session_scope() as session:
+            await self._record(session, request_id, amount)
+
+    async def _record(self, session: AsyncSession, request_id: str, amount: float) -> None:
+        await upsert_usage(
+            session,
+            workspace_id=self.charged_workspace_id,
+            at=self.clock.now(),
+            source_kind=UsageSourceKind.LLM,
+            source_id=request_id,
+            category=UsageCategory.USD,
+            pool=self.pool,
+            amount=round(amount, 6),
+        )
 
     async def _chain(self, provider: str, model: str | None) -> ProviderChainRuntime[Any]:
         """One provider, with the vault's key or else the environment's."""

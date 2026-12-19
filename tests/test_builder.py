@@ -20,9 +20,9 @@ from control_plane.builder.callers import PERSONAS
 from control_plane.builder.quality import SIM_BATCH_JOB, run_quality_check
 from control_plane.builder.schemas import WizardAnswers
 from control_plane.builder.templates import CAPTURE, JOBS, TEMPLATES
-from control_plane.db.models import Event, Job, SimResult, SimRun, UsageLedger
+from control_plane.db.models import Event, Job, SimResult, SimRun, SystemFlag, UsageLedger
 from control_plane.jobs import ClaimedJob
-from control_plane.metering import llm
+from control_plane.metering import brakes, llm
 from control_plane.scheduler import loop
 from control_plane.tenancy import with_scope
 from core.config.prompt import build_system_prompt, missing_variables
@@ -82,6 +82,18 @@ def model(monkeypatch) -> FakeModel:
 
     monkeypatch.setattr(llm.MeteredLLM, "_chain", chain)
     return fake
+
+
+@pytest.fixture
+async def kill_switch():
+    """``await kill_switch()`` stops all spending until the test ends."""
+
+    async def turn(paused: bool = True) -> None:
+        async with system_session() as session:
+            await session.merge(SystemFlag(key=brakes.PAUSED_FLAG, value={"paused": paused}))
+
+    yield turn
+    await turn(False)
 
 
 async def agent_of(client, config=None) -> str:
@@ -180,6 +192,14 @@ async def test_a_draft_is_given_back_when_no_answer_came(a, model):  # noqa: F81
     for _ in range(6):
         answer = await a.post(f"{API}/builder/draft", json={"about": ABOUT})
         assert (answer.status_code, answer.json()["drafts_left_today"]) == (200, 5)
+
+
+async def test_a_draft_asks_nothing_while_the_kill_switch_is_on(a, model, kill_switch):  # noqa: F811
+    await kill_switch()
+    answer = await a.post(f"{API}/builder/draft", json={"about": ABOUT})
+    assert (answer.status_code, answer.json()["drafts_left_today"]) == (200, 5)
+    assert answer.json()["notes"][0] == draft.NOTES["no_model"]["en"]
+    assert not model.asked and await _ledger(a.workspace_id) == 0
 
 
 async def _ledger(workspace_id: str) -> float:
@@ -318,6 +338,20 @@ async def test_a_dead_provider_ends_the_check(a, model):  # noqa: F811
     got = await work(a, await start(a, calls=5))
     assert (got["status"], got["passed"], got["failed"]) == ("failed", 0, 0)
     assert "did not answer" in got["error"]
+
+
+async def test_the_kill_switch_stops_a_running_check(a, model, kill_switch):  # noqa: F811
+    async def press(fake):
+        if fake.asked.count("judge") == 1:
+            await kill_switch()
+
+    model.before = press
+    got = await work(a, await start(a, calls=5))
+    assert (got["status"], len(got["results"])) == ("done", 1)
+    assert "switched off" in got["error"]
+    asked = len(model.asked)
+    assert (await work(a, await start(a, calls=1)))["status"] == "failed"
+    assert len(model.asked) == asked
 
 
 async def test_answers_cut_off_count_towards_the_spend(a, model, monkeypatch):  # noqa: F811

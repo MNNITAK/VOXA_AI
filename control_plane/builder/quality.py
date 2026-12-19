@@ -60,6 +60,10 @@ MESSAGES: dict[str, dict[OwnerLanguage, str]] = {
         "en": "Today's budget for AI ran out after {done} of {total} calls. Try again tomorrow.",
         "hi": "{total} में से {done} कॉल के बाद आज का AI बजट ख़त्म हो गया। कल फिर कोशिश करें।",
     },
+    "paused": {
+        "en": "AI is switched off for now. The check stopped after {done} of {total} calls. Try again later.",
+        "hi": "AI अभी बंद रखा गया है। {total} में से {done} कॉल के बाद जाँच रुक गई। थोड़ी देर बाद फिर कोशिश करें।",
+    },
     "no_service": {
         "en": "The AI service did not answer. Try again later.",
         "hi": "AI सेवा से जवाब नहीं मिला। थोड़ी देर बाद फिर कोशिश करें।",
@@ -260,7 +264,7 @@ async def _finish(run_id: str, problem: str | None) -> None:
             reader: Any = run.owner_language
             run.error = MESSAGES[problem][reader].format(done=judged, total=run.total)
         # Half a check that ran out of money is still worth reading.
-        useful = judged and problem in (None, "run_budget", "daily_budget")
+        useful = judged and problem in (None, "run_budget", "daily_budget", "paused")
         run.status = SimRunStatus.DONE if useful else SimRunStatus.FAILED
         if not useful and not problem:
             run.error = MESSAGES["no_service"][run.owner_language]

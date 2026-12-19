@@ -37,7 +37,10 @@ class CallControl(Protocol):
     participant and the room.
     """
 
-    async def transfer(self, destination: str) -> bool: ...
+    async def transfer(self, destination: str) -> bool:
+        """``destination`` is a label (``builtins.transfer.LABELS``). False when it was not done."""
+        ...
+
     async def hangup(self) -> None: ...
 
 
@@ -60,5 +63,6 @@ class ToolExecutionContext:
     variables: dict[str, str] = field(default_factory=dict)
     call_control: CallControl | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Only its presence matters here: the control plane resolves the number.
     transfer_number: str | None = None
     clock: Clock = system_clock
