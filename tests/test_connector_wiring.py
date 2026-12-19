@@ -49,9 +49,7 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     await add_account(person, "sheets", auth_kind="oauth", status="pending")
     await add_account(other, "spotify", auth_kind="oauth")
 
-    everything = await _compiled(person)
-    owner = [c for c in everything if c["name"] not in OURS]
-    assert len(everything) - len(owner) == len(OURS)
+    owner = await _compiled(person)
     assert [c["name"] for c in owner] == [
         "telegram.send_message", "weather.forecast", "confirm_action", "request_pin",
     ]
