@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 
 from control_plane.crypto import encrypt
@@ -25,7 +26,7 @@ LIMITS = {
     "freq_cap_24h", "freq_cap_7d", "max_concurrent_calls", "global_daily_calls", "global_hourly_spike_usd",
     "pool_self_usd", "pool_sandbox_usd", "pool_approved_usd", "pool_platform_usd", "approved_daily_calls",
     "approved_daily_minutes", "approved_daily_usd", "sandbox_daily_usd", "ws_daily_unique_targets",
-    "web_daily_calls",
+    "web_daily_calls", "lifetime_cap_usd", "verify_per_target_weekly", "verify_per_ws_weekly",
 }
 
 
@@ -69,6 +70,8 @@ async def open_the_gate(monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID) -
     async with system_session() as session:
         stmt = insert(SystemFlag).values(key=f"caps:{workspace_id}", value=caps)
         await session.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": caps}))
+        # Earlier tests may have tripped the spike breaker.
+        await session.execute(delete(SystemFlag).where(SystemFlag.key == "dialing_paused"))
         # test_bootstrap.py hands the default workspace to a user, as a sandbox.
         workspace = await session.get(Workspace, workspace_id)
         workspace.trust_level, workspace.is_active = TrustLevel.APPROVED, True

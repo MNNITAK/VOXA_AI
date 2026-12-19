@@ -522,6 +522,7 @@ async def test_the_plan_is_readable_before_the_phone_rings(client, livekit):
     assert seen == [200]
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_web_call_metadata_is_call_id_and_token_only(client, livekit):
     agent_id = await _agent(client)
     started = (await client.post(f"{API}/calls/web", json={"agent_id": agent_id})).json()

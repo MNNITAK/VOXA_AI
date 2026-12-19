@@ -582,7 +582,8 @@ async def test_a_brief_is_finished_even_if_its_analysis_died(client, me, body, l
         if lost == "dead":
             job.attempts = job.max_attempts
     if lost == "dead":
-        assert await queue.claim("x", kinds=["call.analyze"], limit=5, now=now()) == []
+        claimed = await queue.claim("x", kinds=["call.analyze"], limit=100, now=now())
+        assert job.id not in [other.id for other in claimed]  # other tests left jobs of their own
 
     for _ in range(2):
         await reconcile_once()

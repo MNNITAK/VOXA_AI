@@ -415,7 +415,11 @@ register(
     "dnc_entry",
     Resource(
         factory=create_dnc_entry,
-        routes=(("DELETE", f"{API}/compliance/dnc/{{id}}"),),
+        routes=(
+            ("DELETE", f"{API}/compliance/dnc/{{id}}"),
+            ("POST", f"{API}/compliance/dnc/{{id}}/consent"),
+        ),
+        bodies={("POST", f"{API}/compliance/dnc/{{id}}/consent"): {"method": "written", "evidence": "They wrote to us."}},
         listings=(
             f"{API}/compliance/dnc",
             f"{API}/compliance/audit",

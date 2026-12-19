@@ -24,8 +24,7 @@ from control_plane.db.models import (  # noqa: E402
     PlatformDnc, SystemFlag, UsageLedger, User, UserPhone, Workspace,
 )
 from control_plane.db.session import session_scope  # noqa: E402
-from control_plane.metering import pools  # noqa: E402
-from control_plane.metering.pools import BudgetExceeded  # noqa: E402
+from control_plane.metering import brakes, pools  # noqa: E402
 from control_plane.scheduler.dialer import dial_call  # noqa: E402
 from control_plane.scheduler.journal import DatabaseJournal  # noqa: E402
 from control_plane.services import calls as call_service  # noqa: E402
@@ -37,7 +36,7 @@ from core.briefs.contract import AttemptState  # noqa: E402
 from core.briefs.plan import CallPlan  # noqa: E402
 from core.config.settings import REPO_ROOT, get_settings  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
-from tests.compliance_world import NOW, SHARED_DID, clean_slate, make_world, number, window  # noqa: E402
+from tests.compliance_world import NOW, clean_slate, make_world, number, roomy, window  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from tests.gate import dnd_list_exists  # noqa: E402
 
@@ -48,7 +47,7 @@ COVERED: set[str] = set()
 @pytest.fixture(autouse=True)
 async def _slate(monkeypatch):
     await clean_slate()
-    monkeypatch.setattr(get_settings(), "shared_did", SHARED_DID)
+    roomy(monkeypatch)
     yield
     await clean_slate()
 
@@ -174,8 +173,8 @@ async def test_an_expensive_hour_trips_the_breaker(approved, monkeypatch):
     await spent(usd=1.01, pool="platform", workspace_id=approved.workspace_id, updated_at=NOW - timedelta(minutes=5))
     refused(await approved.ask(), "defer", R.DIALING_PAUSED)
     async with system_session() as session:
-        assert await costguard.dialing_paused(session), "until an admin resumes"
-        await costguard.resume_dialing(session, actor="admin:test", at=NOW)
+        assert await brakes.dialing_paused(session), "until an admin resumes"
+        await brakes.resume_dialing(session, actor="admin:test", at=NOW)
     allowed(await approved.ask(now=NOW + timedelta(minutes=1)), "service")
 
 
@@ -608,6 +607,66 @@ async def front_desk(world, phone: str | None) -> str | None:
     return phone
 
 
+@refusal(R.TRANSFERS_OFF)
+@pytest.mark.parametrize("label", ["owner", "front_desk", "helpline"])
+async def test_transfers_are_off_until_switched_on(approved, monkeypatch, label):
+    setting(monkeypatch, transfers_enabled=False)
+    await front_desk(approved, number())
+    refused((await transfer(approved, label))[0], "block", R.TRANSFERS_OFF)
+
+
+@pytest.mark.parametrize("stop", ["kill switch", "pool", "usd", "minutes", "spike"])
+async def test_a_transfer_to_the_owner_is_spending_like_any_other(approved, monkeypatch, stop):
+    if stop == "kill switch":
+        await flag("dialing_paused", {"paused": True})
+    elif stop == "pool":
+        await flag("pools", {"self": 0})
+    elif stop == "spike":
+        setting(monkeypatch, global_hourly_spike_usd=0.1)
+        await spent(usd=0.2, pool="platform", workspace_id=approved.workspace_id)
+    else:
+        # Nothing ends a transferred call, so it must fit whole.
+        await caps(approved, "self", **{stop: {"usd": 0.29, "minutes": 9}[stop]})
+    code = {"pool": R.GLOBAL_POOL_EXHAUSTED, "usd": R.USER_CAP_USD, "minutes": R.USER_CAP_MINUTES}
+    refused((await transfer(approved, "owner"))[0], "block", code.get(stop, R.DIALING_PAUSED))
+
+
+@refusal(R.HELPLINE_CAP)
+async def test_the_helpline_needs_no_budget_but_has_a_cap_and_obeys_the_kill_switch(sandbox, monkeypatch):
+    await flag("pools", {"self": 0, "sandbox": 0, "approved": 0, "platform": 0})
+    decision, call_id = await transfer(sandbox, "helpline")
+    assert decision.allowed
+    refused(await ask_transfer(sandbox, call_id, "helpline"), "block", R.HELPLINE_CAP)
+    assert (await transfer(sandbox, "helpline"))[0].allowed
+    refused((await transfer(sandbox, "helpline"))[0], "block", R.HELPLINE_CAP)
+    async with system_session() as session:
+        assert await pools.lifetime_spent(session) == pytest.approx(2 * pools.call_cost(gate.TRANSFER_S))
+    await flag("dialing_paused", {"paused": True})
+    other = await make_world(trust="sandbox")
+    refused((await transfer(other, "helpline"))[0], "block", R.DIALING_PAUSED)
+
+
+async def test_a_transferred_call_rings_the_person_like_any_other(approved):
+    """It counts towards how often one person is called, by everybody."""
+    phone = await front_desk(approved, number())
+    await caps(approved, calls=100, minutes=1_000, usd=100)
+    allowed_ones = [(await transfer(approved, "front_desk"))[0].allowed for _ in range(4)]
+    assert allowed_ones == [True, True, True, False]
+    refused(await (await make_world()).ask(phone), "defer", R.FREQ_CAP_24H)
+
+
+@refusal(R.TRANSFER_FAILED)
+async def test_a_failed_transfer_is_on_record(sandbox):
+    decision, call_id = await transfer(sandbox, "owner")
+    with sandbox.scope():
+        async with session_scope() as session:
+            call = await require_scoped(session, Call, call_id)
+            assert await gate.transfer_failed(session, call, decision.audit_id, error="603", now=NOW)
+            assert not await gate.transfer_failed(session, call, decision.audit_id + 10_000, error="603", now=NOW)
+    asked, failed = sorted(await sandbox.audits(call_id), key=lambda row: row.id)
+    assert (asked.verdict, failed.kind, failed.reason_codes) == ("allow", "transfer_failed", ["TRANSFER_FAILED"])
+    assert failed.phone == sandbox.own_phone
+
 @refusal(R.TRANSFER_DESTINATION_NOT_ALLOWED)
 async def test_a_transfer_goes_to_a_label_never_to_a_number(approved):
     for destination in ("+919812345678", approved.own_phone, "", "boss", "front_desk"):
@@ -655,6 +714,7 @@ async def test_a_transfer_to_others_passes_the_whole_gate(approved):
 async def test_only_a_live_phone_call_is_transferred_and_not_forever(sandbox):
     refused((await transfer(sandbox, "owner", direction="web"))[0], "block", R.TRANSFER_DESTINATION_NOT_ALLOWED)
     refused((await transfer(sandbox, "owner", ended=NOW))[0], "block", R.TRANSFER_DESTINATION_NOT_ALLOWED)
+    await caps(sandbox, "self", usd=5)
     _, call_id = await transfer(sandbox, "owner")
     results = await asyncio.gather(*(ask_transfer(sandbox, call_id, "owner") for _ in range(5)))
     assert sum(r.allowed for r in results) == gate.MAX_TRANSFERS - 1
@@ -759,10 +819,12 @@ async def test_race_for_the_last_self_and_verification_call(sandbox, monkeypatch
     await _one_gets_through((sandbox.ask(p, **verify) for p in phones), R.VERIFY_CAP)
 
 
-async def _admit(world, seconds: int = 600) -> int:
+async def _admit(world, seconds: int = 600, *, direction: str = "web") -> costguard.Admission:
     with world.scope():
         async with session_scope() as session:
-            return await costguard.admit_web_call(session, call_id=str(uuid.uuid4()), seconds=seconds, now=NOW)
+            return await costguard.admit(
+                session, call_id=str(uuid.uuid4()), direction=direction, seconds=seconds, now=NOW
+            )
 
 
 @pytest.mark.parametrize(
@@ -777,19 +839,16 @@ async def test_race_for_the_last_browser_call(sandbox, monkeypatch, cap, code):
     else:
         await flag("pools", {"sandbox": 0.04})
         worlds = [await make_world(trust="sandbox", did=False) for _ in range(N)]
-    results = await asyncio.gather(*(_admit(w) for w in worlds), return_exceptions=True)
-    for result in results:
-        if not isinstance(result, int | BudgetExceeded):
-            raise result
-    granted = [r for r in results if isinstance(r, int)]
+    # Unexpected exceptions keep their own traceback.
+    results = await asyncio.gather(*(_admit(w) for w in worlds))
+    granted = [r.seconds for r in results if r]
     assert len(granted) == 1 and granted[0] <= 600
-    assert {r.reason_code for r in results if isinstance(r, BudgetExceeded)} == {code}
+    assert {r.reason for r in results if not r} == {code}
 
 
 async def test_a_suspended_workspace_gets_no_browser_call(sandbox):
     await edit(Workspace, sandbox.workspace_id, trust_level="suspended")
-    with pytest.raises(BudgetExceeded):
-        await _admit(sandbox)
+    assert (await _admit(sandbox)).reason == "WORKSPACE_SUSPENDED"
 
 
 # --------------------------------------------------------------------------- #
@@ -801,6 +860,7 @@ def _plan(call_id: str, phone: str, world, attempt_id: str | None) -> CallPlan:
     return CallPlan(
         call_id=call_id, workspace_id=world.workspace_id, attempt_id=attempt_id, phone=phone, direction="outbound",
         purpose="service", timezone="Asia/Kolkata", agent_config={}, max_duration_s=600, call_token="t",
+        caller_id_e164=world.did,
     )
 
 
@@ -823,8 +883,9 @@ async def test_only_a_permit_of_the_gate_dials_and_only_once(approved):
     )
     plan = _plan(call_id, real.phone, approved, attempt.id)
     # Signed with the right key for the right call, but the gate never recorded it.
-    homemade = issue_permit(attempt_id=attempt.id, call_id=call_id, phone=real.phone, now=NOW)
-    unbound = issue_permit(attempt_id=None, call_id=call_id, phone=real.phone, now=NOW)
+    bound = {"call_id": call_id, "phone": real.phone, "caller_id": approved.did, "now": NOW}
+    homemade = issue_permit(attempt_id=attempt.id, **bound)
+    unbound = issue_permit(attempt_id=None, **bound)
     other = number()
     with fake_telephony() as fake:
         for permit, to, at in (
@@ -835,6 +896,9 @@ async def test_only_a_permit_of_the_gate_dials_and_only_once(approved):
             (real, plan.model_copy(update={"call_id": "other"}), NOW),
             (real, plan, NOW + timedelta(seconds=121)),
             (unbound, plan, NOW),
+            (replace(real, caller_id=other), plan.model_copy(update={"caller_id_e164": other}), NOW),
+            (real, plan.model_copy(update={"caller_id_e164": other}), NOW),
+            (real, plan.model_copy(update={"caller_id_e164": None}), NOW),
         ):
             with pytest.raises(PermitInvalid):
                 await place_call(permit, to, journal, clock=FakeClock(at))

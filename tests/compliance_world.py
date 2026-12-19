@@ -1,6 +1,7 @@
 """One workspace for the gate to judge, at a fixed moment, with nothing else going on.
 
-Unlike ``gate_open`` this keeps every limit at its default.
+The beta's defaults fit one or two calls, so most tests ask for :func:`roomy`
+limits; ``test_spending.py`` keeps the defaults.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from control_plane.db.session import init_db, session_scope
 from control_plane.tenancy import with_scope
 from core.briefs.contract import AttemptState
 from core.config.schemas import AgentConfig
+from core.config.settings import get_settings
 from tests.db import system_session
 from tests.gate import SHARED_DID, providers_ready, registered_number
 
@@ -34,6 +36,19 @@ _dids = itertools.count(918100000001)
 
 def number() -> str:
     return f"+{next(_numbers)}"
+
+
+#: Room for several calls, and still few enough to reach in a test.
+ROOMY = {
+    "pool_self_usd": 6.0, "pool_sandbox_usd": 3.0, "pool_approved_usd": 14.0, "pool_platform_usd": 2.0,
+    "lifetime_cap_usd": 1_000.0, "global_daily_calls": 400, "global_hourly_spike_usd": 6.0,
+    "self_daily_usd": 0.40, "max_call_seconds": 900, "max_concurrent_calls": 25, "transfers_enabled": True,
+}
+
+
+def roomy(monkeypatch) -> None:
+    for name, value in {**ROOMY, "shared_did": SHARED_DID}.items():
+        monkeypatch.setattr(get_settings(), name, value)
 
 
 async def clean_slate() -> None:
@@ -183,4 +198,4 @@ def window(start: str, end: str) -> tuple[time, time]:
     return time.fromisoformat(start), time.fromisoformat(end)
 
 
-__all__ = ["NOW", "SHARED_DID", "World", "clean_slate", "make_world", "number", "window"]
+__all__ = ["NOW", "SHARED_DID", "World", "clean_slate", "make_world", "number", "roomy", "window"]

@@ -365,6 +365,7 @@ async def test_capture_schema_survives_a_config_round_trip(client):
     AgentConfig.model_validate(stored["config"])
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_inbound_call_routes_to_the_assigned_agent(client):
     agent_id = await _dental_agent(client)
 
@@ -424,6 +425,7 @@ async def test_inbound_to_an_unassigned_number_is_refused(client):
     assert unknown.status_code == 409
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     agent_id = await _dental_agent(client)
     await client.post(
@@ -461,6 +463,7 @@ async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     assert labels["reason_for_visit"] == "Reason For Visit"
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_do_not_call_blocks_an_outbound_dial(client):
     agent_id = await _dental_agent(client)
     await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
@@ -488,6 +491,7 @@ async def test_do_not_call_blocks_an_outbound_dial(client):
     assert resolved["call_id"]
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(client):
     """Captured fields are JSON-typed (int/bool/float); prompt variables are str.
 
@@ -538,6 +542,7 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(cl
     assert plan["agent_config"]["variables"] == variables
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
     await client.post(f"{API}/admin/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
@@ -566,6 +571,7 @@ async def test_pipeline_counts_every_stage(client):
     assert data["total"] >= 1
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_dental_template_produces_a_working_receptionist(client):
     """The whole owner journey: pick a template, answer questions, be live."""
     catalogue = (await client.get(f"{API}/meta/templates")).json()
@@ -648,6 +654,7 @@ async def test_template_build_rejects_an_unknown_id(client):
     assert response.status_code == 404
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_inbound_matches_however_the_carrier_formats_the_number(client):
     """Carriers disagree about the leading + and the country code.
 

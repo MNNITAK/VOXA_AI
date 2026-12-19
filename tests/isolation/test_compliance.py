@@ -9,11 +9,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from control_plane.api import compliance as routes
-from control_plane.compliance import costguard
 from control_plane.db.models import (
-    Agent, Call, CallBrief, ConsentRecord, DndRegistry, PlatformDnc, RateLimit, SystemFlag, UserPhone, Workspace,
+    Agent, Call, CallBrief, ConsentRecord, DncEntry, DndRegistry, PlatformDnc, RateLimit, SystemFlag, UserPhone, Workspace,
 )
 from control_plane.main import app
+from control_plane.metering import brakes
 from control_plane.metering.ledger import upsert_usage
 from control_plane.security.calltoken import mint_call_token
 from core.config.settings import get_settings
@@ -58,6 +58,23 @@ async def test_a_users_own_list(a, b):
     assert (await b.delete(f"{API}/compliance/dnc/{first.json()['id']}")).status_code == 404
     assert (await a.delete(f"{API}/compliance/dnc/{first.json()['id']}")).status_code == 204
     assert (await a.get(f"{API}/compliance/dnc")).json() == []
+
+
+async def test_an_opt_out_is_taken_back_only_with_fresh_consent(a):
+    number = phone()
+    await add(DncEntry(workspace_id=a.workspace_id, phone=number, source="opt_out_unconfirmed", call_id="c"))
+    (entry,) = (await a.get(f"{API}/compliance/dnc")).json()
+    url = f"{API}/compliance/dnc/{entry['id']}"
+    assert (await a.delete(url)).status_code == 409
+    assert (await a.post(f"{url}/consent", json={"method": "spoken", "evidence": "ok"})).status_code == 422
+    said = {"method": "written", "evidence": "Wrote on 3 March: please call me about my order."}
+    assert (await a.post(f"{url}/consent", json=said)).status_code == 204
+    assert (await a.get(f"{API}/compliance/dnc")).json() == []
+    (consent,) = (await a.get(f"{API}/compliance/consents", params={"phone": number})).json()
+    assert (consent["kind"], consent["status"], consent["method"]) == ("marketing", "granted", "written")
+    assert consent["evidence"]["note"] == said["evidence"] and consent["evidence"]["opted_out_on_call"] == "c"
+    (audit,) = (await a.get(f"{API}/compliance/audit")).json()
+    assert (audit["kind"], audit["phone"]) == ("opt_in", number)
 
 
 async def test_a_check_says_what_the_gate_would(a, b, monkeypatch):
@@ -118,7 +135,11 @@ async def test_the_kill_switch_and_the_pools(admin, a):
     changed = (await admin.put(f"{API}/admin/pools", json={"self": 1.5})).json()
     assert changed["pools"]["self"]["limit_usd"] == 1.5
     assert changed["pools"]["approved"]["limit_usd"] == before["pools"]["approved"]["limit_usd"]
-    for bad in ({"self": -1}, {"other": 1}):
+    assert before["lifetime"]["limit_usd"] == get_settings().lifetime_cap_usd
+    topped_up = (await admin.put(f"{API}/admin/pools", json={"lifetime": 9})).json()
+    assert topped_up["lifetime"]["limit_usd"] == 9 and topped_up["pools"]["self"]["limit_usd"] == 1.5
+    assert (await a.put(f"{API}/admin/pools", json={"lifetime": 99})).status_code == 403
+    for bad in ({"self": -1}, {"other": 1}, {"lifetime": -1}):
         assert (await admin.put(f"{API}/admin/pools", json=bad)).status_code == 422
 
     paused = (await admin.post(f"{API}/admin/dialing/pause", json={"reason": "fraud"})).json()
@@ -128,7 +149,7 @@ async def test_the_kill_switch_and_the_pools(admin, a):
     assert check.json()["reasons"] == ["DIALING_PAUSED"]
     assert not (await admin.post(f"{API}/admin/dialing/resume")).json()["dialing_paused"]
     async with system_session() as session:
-        assert not await costguard.dialing_paused(session)
+        assert not await brakes.dialing_paused(session)
 
 
 async def test_workspaces_are_approved_and_suspended(admin, a):
@@ -232,7 +253,9 @@ async def test_a_worker_acts_only_on_its_own_call(a, b, worker):
     assert mine.id != theirs.id
 
 
-async def test_a_transfer_is_decided_and_recorded(a, worker):
+async def test_a_transfer_is_decided_and_recorded(a, b, worker, monkeypatch):
+    monkeypatch.setattr(get_settings(), "transfers_enabled", True)
+    monkeypatch.setattr(get_settings(), "self_daily_usd", 1.0)
     own = phone()
     agent = Agent(workspace_id=a.workspace_id, name="A", config={"transfer_number": phone()})
     await add(agent, UserPhone(workspace_id=a.workspace_id, user_id=a.user_id, e164=own, verified_at=NOW))
@@ -246,6 +269,11 @@ async def test_a_transfer_is_decided_and_recorded(a, worker):
     assert [(r["id"], r["kind"], r["verdict"]) for r in audits] == [
         (no["audit_id"], "transfer", "block"), (yes["audit_id"], "transfer", "allow"),
     ]
+    failed = f"/calls/{call.id}/transfer-failed"
+    assert (await worker(failed, token, audit_id=yes["audit_id"], error="X")).json() == {"status": "recorded"}
+    assert (await worker(failed, token, audit_id=no["audit_id"])).status_code == 404
+    other, theirs = await live_call(b)
+    assert (await worker(f"/calls/{other.id}/transfer-failed", theirs, audit_id=yes["audit_id"])).status_code == 404
 
 
 async def test_the_disclosure_is_reported_once(a, worker):

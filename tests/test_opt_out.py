@@ -26,6 +26,7 @@ from control_plane.services.plans import with_call_rules  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.queries import require_scoped  # noqa: E402
 from core.briefs.contract import AttemptState  # noqa: E402
+from core.config import languages  # noqa: E402
 from core.config.schemas import AgentConfig, ToolConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
 from core.engine.context import TranscriptEntry  # noqa: E402
@@ -35,7 +36,7 @@ from core.engine.tools.context import ToolExecutionContext  # noqa: E402
 from core.engine.tools.registry import ToolRegistry  # noqa: E402
 from core.nlp import optout  # noqa: E402
 from core.providers.base import AudioFormat, ToolCall  # noqa: E402
-from tests.compliance_world import NOW, SHARED_DID, clean_slate, make_world, number  # noqa: E402
+from tests.compliance_world import NOW, clean_slate, make_world, number, roomy  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from worker import compliance  # noqa: E402
 from worker.bridge import ControlPlaneClient  # noqa: E402
@@ -57,14 +58,29 @@ def test_a_request_to_stop(said):
     assert optout.asks_to_stop(said)
 
 
-@pytest.mark.parametrize("said", ["Hello?", "Call me tomorrow.", "Haan bolo", "Stop talking so fast", "मैं सुन रहा हूँ"])
+@pytest.mark.parametrize("said", [
+    "mujhe call mat kiya karo", "mujhe dobara phone mat karna", "call nahi karna dobara", "don't ever call me",
+    "I don't want these calls", "stop bothering me", "मुझे कॉल मत किया करो", "मला कॉल करू नका", "mala call karu naka",
+    "আমাকে আর ফোন করবেন না", "amake phone korben na", "મને ફોન ન કરો", "mane call na karsho", "ਮੈਨੂੰ ਫੋਨ ਨਾ ਕਰੋ",
+    "mainu phone na kareo", "ମୋତେ କଲ କରନ୍ତୁ ନାହିଁ", "mote call karantu nahi", "இனி எனக்கு கால் பண்ணாதீங்க",
+    "ennai call pannatheenga", "నాకు కాల్ చేయకండి", "naaku call cheyakandi", "ನನಗೆ ಕಾಲ್ ಮಾಡಬೇಡಿ",
+    "nanage call madbedi", "എന്നെ ഇനി വിളിക്കരുത്", "enne vilikkaruthu",
+])
+def test_a_request_to_stop_in_every_language(said):
+    assert optout.asks_to_stop(said)
+
+
+@pytest.mark.parametrize("said", ["Hello?", "Call me tomorrow.", "Haan bolo", "Stop talking so fast", "मैं सुन रहा हूँ",
+    "call cut mat karo", "call band mat karo", "I did not get your call", "call karo na", "bolo na, call karo",
+    "stop, call me later", "why not call my brother", "kal call karna, mat bhoolna", "phone mat rakhna",
+])
 def test_not_a_request_to_stop(said):
     assert not optout.asks_to_stop(said)
 
 
 @pytest.mark.parametrize("said", [
     "Yes.", "Haan ji", "Haan, band kar do", "yes please stop", "Stop.", "Haan mat karo", "हाँ, बंद कर दो", "हाँ",
-    "Don't call me again",
+    "Don't call me again", "yes don't ever call me again", "ஆமாம், நிறுத்துங்க", "হ্যাঁ, বন্ধ করে দিন",
 ])
 def test_agreeing_that_calls_stop(said):
     assert optout.agrees(said)
@@ -84,7 +100,13 @@ def test_not_agreeing(said):
     ([("user", "Stop calling me."), ("agent", EN), ("user", "Yes.")], "confirmed"),
     ([("user", "call mat karo"), ("agent", f"Ji. {HI}"), ("user", "Haan")], "confirmed"),
     ([("user", "Stop calling me."), ("agent", EN), ("user", "Um"), ("user", "Yes")], "confirmed"),
-    ([("user", "Don't call now, I'm busy."), ("agent", EN), ("user", "No.")], "refused"),
+    ([("user", "Don't call now, I'm busy."), ("agent", EN), ("user", "No.")], "unconfirmed"),
+    ([("agent", EN), ("user", "No.")], "refused"),
+    *(([("user", "call mat karo"), ("agent", EN), ("user", no)], "unconfirmed") for no in (
+        "No, I don't want any more calls", "nahi chahiye", "nahi, nahi chahiye call", "no never call",
+    )),
+    ([("user", "call mat karo"), ("agent", EN), ("user", "yes don't ever call me again")], "confirmed"),
+    ([("agent", EN), ("user", "nahi chahiye")], "unconfirmed"),
     ([("user", "Stop calling me."), ("agent", EN), ("user", "Who are you?")], "unconfirmed"),
     ([("user", "Stop calling me."), ("agent", EN)], "unconfirmed"),
     # A yes to anything else is not a yes to this.
@@ -98,6 +120,14 @@ def test_reading_a_conversation(turns, verdict):
     assert optout.read(turns).verdict == verdict
 
 
+def test_the_question_in_the_language_of_the_call():
+    spoken = {code for code in languages.INDIAN_LANGUAGE_CODES if not languages.get(code).speaks_as}
+    assert spoken == {f"{code}-IN" for code in optout.QUESTIONS}
+    for code, question in optout.QUESTIONS.items():
+        assert optout.question_for(f"{code}-IN") == question and optout.is_question(question)
+    assert optout.question_for("ur-IN") == HI and optout.question_for(None) == optout.question_for("fr-FR") == EN
+
+
 # --------------------------------------------------------------------------- #
 #  What is stored
 # --------------------------------------------------------------------------- #
@@ -106,7 +136,7 @@ def test_reading_a_conversation(turns, verdict):
 @pytest.fixture
 async def worlds(monkeypatch):
     await clean_slate()
-    monkeypatch.setattr(get_settings(), "shared_did", SHARED_DID)
+    roomy(monkeypatch)
     yield [await make_world() for _ in range(2)]
     await clean_slate()
 
@@ -159,7 +189,7 @@ async def test_a_confirmed_opt_out_stops_everybody(worlds):
     ended = await one(Call, waiting.id)
     assert (ended.status, ended.ended_reason) == ("canceled", "opted_out")
     audits = {a.brief_id: a.actor for a in await rows(ComplianceAudit, phone) if a.kind == "opt_out"}
-    assert audits == {theirs: "system:opt_out", queued: "system:opt_out"}
+    assert audits == {theirs: "system:opt_out", queued: "system:opt_out", None: "system:opt_out"}
     async with system_session() as session:
         found = await session.execute(
             select(StoredEvent.type, StoredEvent.subject_id, StoredEvent.workspace_id).where(
@@ -216,7 +246,7 @@ async def test_an_unconfirmed_request_stops_only_this_workspace(worlds, claim):
 @pytest.mark.parametrize("ending,listed", [
     ([("agent", EN), ("user", "Yes.")], PlatformDnc),
     ([], DncEntry),
-    ([("agent", EN), ("user", "No.")], None),
+    ([("agent", EN), ("user", "No.")], DncEntry),
 ])
 async def test_the_transcript_counts_when_the_tool_was_never_called(worlds, ending, listed):
     here, phone = worlds[0], number()
@@ -430,7 +460,7 @@ async def test_the_agent_asks_first_and_records_a_clear_yes():
 
 
 async def test_the_model_cannot_claim_a_yes():
-    plane = ControlPlane({"scope": "platform"})
+    plane = ControlPlane({"scope": "workspace"})
     session = wire(plane, language="hi-IN")
     session.hear("user", "call mat karo")
     session.hear("agent", "Would you like our offer?")
@@ -438,8 +468,16 @@ async def test_the_model_cannot_claim_a_yes():
     assert HI in (await session.use("opt_out", confirmed=True)).content
     session.hear("agent", HI)
     session.hear("user", "Nahi")
-    assert "nothing was changed" in (await session.use("opt_out", confirmed=True)).content
-    assert plane.requests == []
+    assert "from this account" in (await session.use("opt_out", confirmed=True)).content
+    assert [body["confirmed"] for _, body, __ in plane.requests] == [False]
+
+
+async def test_a_no_that_nobody_asked_for_changes_nothing():
+    plane = ControlPlane()
+    session = wire(plane)
+    session.hear("agent", EN)
+    session.hear("user", "No.")
+    assert "nothing was changed" in (await session.use("opt_out")).content and plane.requests == []
 
 
 async def test_an_opt_out_survives_a_control_plane_that_is_down():
@@ -474,8 +512,12 @@ async def test_no_transfer_without_an_approval(answer, status):
 
 
 async def test_a_transfer_the_carrier_refused_is_not_reported_as_done():
-    session = wire(ControlPlane(APPROVED), sip=Sip(RuntimeError("603")))
+    plane = ControlPlane(APPROVED)
+    session = wire(plane, sip=Sip(RuntimeError("603")))
     assert (await session.use("transfer_call")).content.startswith("Error:")
+    assert plane.requests[-1] == (
+        "/internal/v1/calls/c1/transfer-failed", {"audit_id": 7, "error": "RuntimeError"}, "tok",
+    )
 
 
 async def test_a_browser_call_cannot_be_transferred():
@@ -498,12 +540,15 @@ async def test_a_finished_disclosure_is_reported(monkeypatch, statuses, requests
     assert paths == ["/internal/v1/calls/c1/disclosure-completed"] * requests
 
 
-def test_every_phone_call_can_be_opted_out_of():
+def test_every_phone_call_can_be_opted_out_of(monkeypatch):
     old = ToolConfig(
         name="transfer_call", description="Mine.",
         parameters=[{"name": "destination", "type": "string", "description": "Phone number", "required": True}],
     )
     mine = ToolConfig(name="opt_out", kind="webhook", url="https://example.com", description="Mine.")
+    config = with_call_rules(AgentConfig(name="A", goal="Talk.", tools=[old, mine]))
+    assert config.tools == [opt_out.CONFIG], "no promise of a transfer while they are off"
+    monkeypatch.setattr(get_settings(), "transfers_enabled", True)
     config = with_call_rules(AgentConfig(name="A", goal="Talk.", tools=[old, mine]))
     moved, stop = config.tools
     assert moved.description == "Mine." and moved.parameters == transfer.CONFIG.parameters
