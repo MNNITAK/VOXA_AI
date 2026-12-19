@@ -85,11 +85,12 @@ class Line:
     async def until(self, done):
         await _until(self.session, done)
 
-    def say(self, words, tool=None, arguments=None):
+    async def say(self, words, tool=None, arguments=None):
         """The caller speaks, and the model answers with a tool call."""
         if tool:
             fakes.FakeLLM.next_tool_calls = [ToolCall(id="x", name=tool, arguments=arguments or {})]
         self.session.events.emit(EventType.USER_SPEECH_STARTED)
+        await asyncio.sleep(0.2)  # as a recogniser takes
         fakes.FakeSTT.last_stream.inject(words)
 
     @property
@@ -104,11 +105,10 @@ class Line:
 @pytest.mark.parametrize("reply,sent", [("Haan, bhej do.", 1), ("Yes.", 1), ("Nahi.", 0)])
 async def test_the_caller_hears_the_readback_and_their_answer_decides(reply, sent):
     async with Line() as line:
-        line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
         await line.until(lambda: line.delivered == 1)
         assert line.paths == ["execute"]
-        await asyncio.sleep(0.2)
-        line.say(reply, "confirm_action")
+        await line.say(reply, "confirm_action")
         await line.until(lambda: len(line.requests) >= 2 + sent)
         await line.until(lambda: not fakes.FakeLLM.next_tool_calls)
         assert line.requests[1] == ("confirm", {"call_id": "live", "confirmation_token": "tok-1", "reply": reply})
@@ -117,20 +117,19 @@ async def test_the_caller_hears_the_readback_and_their_answer_decides(reply, sen
 
         if sent:  # the model tries the same again on the next, unrelated turn
             await line.until(lambda: not line.session.playback.is_draining)
-            line.say("Thank you very much indeed.", line.send_name, {"text": "Milk"})
+            await line.say("Thank you very much indeed.", line.send_name, {"text": "Milk"})
             await line.until(lambda: "already done" in str(fakes.FakeLLM.last_messages))
             assert line.sends == 1
 
 
 async def test_a_yes_over_the_readback_is_asked_for_again():
     async with Line() as line:
-        line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
         await line.until(lambda: line.session._floor_held and line.session.playback.played_ms > 100)
-        line.say("yes", "confirm_action")
+        await line.say("yes", "confirm_action")
         await line.until(lambda: line.delivered == 2)  # spoken a second time
         assert line.paths == ["execute"]
-        await asyncio.sleep(0.2)
-        line.say("yes", "confirm_action")
+        await line.say("yes", "confirm_action")
         await line.until(lambda: line.sends == 1)
 
 

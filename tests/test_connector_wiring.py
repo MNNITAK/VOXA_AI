@@ -109,7 +109,7 @@ async def test_connector_tools_are_added_to_the_config_that_will_run(monkeypatch
     monkeypatch.setattr(plans, "with_connector_tools", add)
     person = await new_person()
     call_id, _ = await new_call(person)
-    config = AgentConfig(name="A", tools=[ToolConfig(kind="webhook", name="crm", url="https://x.example")])
+    config = AgentConfig(name="A", tools=[ToolConfig(kind="webhook", name="crm", description="d", url="https://x.example")])
     async with system_session() as session:
         await plans.attach_plan(session, await session.get(Call, call_id), config)
     assert seen == [[]]
