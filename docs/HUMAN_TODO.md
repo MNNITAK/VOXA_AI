@@ -5,9 +5,20 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 
 ## Needed soon
 
-- [ ] **Domain name.** Buy or pick one (e.g. `voxa.<something>.in`). Then point two DNS
-      A records at the server IP `34.93.115.246`: `app.<domain>` (dashboard) and
-      `api.<domain>` (API). Tell Claude the domain; HTTPS certificates are automatic (Caddy).
+- [ ] **Domain name.** Buy or pick one. Then point **one** DNS A record, e.g.
+      `app.<domain>`, at the server IP `34.93.115.246`; the dashboard and the API share it.
+      No AAAA (IPv6) record. In GCP, reserve that IP as *static* first, or it can change
+      when the VM restarts. HTTPS certificates are automatic (Caddy).
+- [ ] **GCP firewall.** Allow TCP 80 and 443 from anywhere and TCP 22 only from your own
+      IP (or through IAP: `35.235.240.0/20`). Delete rules that open anything else, such as
+      3000, 5432 or 8000.
+- [ ] **Follow [DEPLOY.md](DEPLOY.md)** for the first upgrade, once the items in this
+      section are done. Copy the first dump and `MASTER_KEY` off the server as it says.
+- [ ] **Backups off the server.** Create a *private* GCS bucket in `asia-south1` with a
+      30-day delete rule and no public access. Give the VM's service account the role
+      *Storage Object Creator* on it (it can then add dumps but not read or delete them),
+      and the VM the `storage-rw` access scope. Set `BACKUP_GCS_BUCKET`. Create a daily check
+      at healthchecks.io and set `BACKUP_PING_URL`, so someone hears when backups stop.
 - [ ] **Clerk account for Google sign-in.** Create an application at clerk.com, enable
       only "Google" as a sign-in method. Send Claude the *publishable key* (`pk_...`, not
       secret) and put the *secret key* (`sk_...`) on the server yourself:
@@ -17,12 +28,11 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       which workspace they belong to: until W0-T is in the same deploy, any signed-in
       Google user can see and change every workspace.
 - [ ] **Access settings on the server** (`~/voxa_ai/.env`), before that deploy:
-      - `ENVIRONMENT=production`. Anything that reads as development leaves the API open.
+      - `docker-compose.prod.yml` sets `ENVIRONMENT`, `AUTH_PROVIDER`,
+        `AUTH_AUTHORIZED_PARTIES` and `TRUSTED_PROXIES` itself. DEPLOY.md lists the rest.
       - `SERVICE_TOKEN` and `PROXY_SECRET`: two different new values, each from
         `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
-      - `AUTH_PROVIDER=clerk`, `AUTO_PROVISION_WORKSPACE=true`,
-        `AUTH_ISSUER=<Clerk Frontend API URL>`,
-        `AUTH_AUTHORIZED_PARTIES=https://<dashboard domain>`,
+      - `AUTO_PROVISION_WORKSPACE=true`, `AUTH_ISSUER=<Clerk Frontend API URL>`,
         `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_...`.
       - Delete `API_KEY`. The old dashboard sent it to browsers, so treat it as
         public: do not reuse its value for anything. While it is set without Clerk,
@@ -38,6 +48,16 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
       code), or open a Vobiz support ticket quoting origination URI
       `2oymtjihuj9.india.sip.livekit.cloud`.
+- [ ] **Let only Vobiz into the inbound trunk, before launch.** Today LiveKit accepts an
+      inbound SIP call from any address, and every accepted call costs money.
+      1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
+         ranges for trunk inbound, and to tell you before it changes.
+      2. LiveKit Cloud → Telephony → SIP trunks → the inbound trunk → edit → *Allowed
+         addresses*: enter them all. Do not recreate the trunk.
+      3. Call the number from a normal phone: it must still connect. If it does not, empty
+         the list again and ask Vobiz which address they sent from.
+      Do this only after inbound works at all (item above), or you cannot tell the two
+      problems apart.
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
 - [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,

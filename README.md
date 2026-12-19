@@ -429,10 +429,12 @@ docker compose up --build
 ```
 
 Runs the control plane, the worker and the dashboard together. Configure `.env`
-first — the compose file reads from it. The API's port 8000 is published on
-this machine only; put a reverse proxy in front of it to reach it from outside.
+first — the compose file reads from it. All ports are published on this machine
+only.
 
-For production:
+**On a server, follow [docs/DEPLOY.md](docs/DEPLOY.md).** It uses
+`docker-compose.prod.yml`: Caddy with HTTPS as the only public entry, resource
+limits, migrations, backups and rollback. In short, production needs:
 
 - Set `MASTER_KEY` and back it up.
 - Set `ENVIRONMENT=production`. The control plane then refuses to start until
@@ -450,12 +452,9 @@ For production:
 
 ### Schema changes
 
-There is no migration tool. `create_all` builds new tables on boot, and
-`_ensure_schema()` adds any new columns and indexes to tables that already
-exist — additively and idempotently. That covers the changes this product
-actually makes. The first genuinely destructive change (a rename, a type
-narrowing, a backfill that cannot be expressed as a default) is the point to
-introduce Alembic.
+Alembic owns the schema (`migrations/`). Outside production the API upgrades the
+database when it starts; in production the `migrate` service does, and the API
+refuses to start until the schema is current.
 
 ---
 

@@ -4,6 +4,24 @@ Newest first.
 
 ## Unreleased
 
+### Added (F1 public access and deployment)
+- docker: `docker-compose.prod.yml`, the production stack. Caddy with automatic
+  HTTPS is the only service with a published port, `/internal` answers 404, and
+  forged client-address and internal headers are dropped. `ENVIRONMENT` and
+  `AUTH_PROVIDER` are pinned, so a copied `.env.example` cannot open the API.
+  Replaces the server's `docker-compose.override.yml`.
+- docker: CPU and memory limits that favour the worker. Stopping the worker now
+  waits up to 16 minutes for running calls.
+- docker: **the production database uses a new volume**, filled from a dump. The
+  first deployment's volume is kept for rollback.
+- docker: the development file publishes the dashboard (3000) on loopback only.
+- docker: `.dockerignore` files, so `.env` files never reach a build.
+- deploy: scripts for the first upgrade, routine deploys, rollback, nightly
+  backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
+- scripts: `schema_check` compares an unstamped database with the migrations.
+- ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
+  deploy, restore and rollbacks with real containers.
+
 ### Changed (W0-6 CI and deployment)
 - docker: control-plane, worker and migrate share the image
   `voxa-ai-app:local`. Before, `docker compose build` skipped `migrate` and a
