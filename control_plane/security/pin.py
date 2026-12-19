@@ -130,17 +130,13 @@ async def check_pin(
 
 async def _tell_owner(session: AsyncSession, user_id: str, locked: PinResult) -> None:
     """Once per lock, since blocked tries are not recorded. No digits, no caller number."""
-    try:
-        await outbox.emit(
-            session,
-            EventType.PIN_LOCKED,
-            subject_type="user",
-            subject_id=user_id,
-            payload={"retry_at": locked.retry_at.isoformat(), "all_callers": locked.reason == "too_many"},
-        )
-    except NotImplementedError:
-        # TEMPORARY(F5): the outbox is a stub, so nobody is told yet.
-        logger.warning("user %s: PIN locked; no event outbox yet", user_id)
+    await outbox.emit(
+        session,
+        EventType.PIN_LOCKED,
+        subject_type="user",
+        subject_id=user_id,
+        payload={"retry_at": locked.retry_at.isoformat(), "all_callers": locked.reason == "too_many"},
+    )
 
 
 async def lock_state(

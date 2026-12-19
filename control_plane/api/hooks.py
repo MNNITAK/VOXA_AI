@@ -17,15 +17,15 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors import accounts
 from control_plane.connectors.adapters.telegram import hash_code
 from control_plane.connectors.base import ReconnectRequired
-from control_plane.db.models import Call, ConnectorAccount, UserProfile, WebhookReceipt, Workspace
+from control_plane.db.models import Call, ConnectorAccount, UserProfile, Workspace
 from control_plane.db.session import session_scope
 from control_plane.events import outbox
+from control_plane.events.receipts import first_time
 from control_plane.events.types import EventType
 from control_plane.security.service import secret_matches
 from control_plane.tenancy import system_scope, with_scope
@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/hooks", tags=["hooks"])
 
 MAX_BODY_BYTES = 256_000
+#: ₹100 crore. Nobody pays more than that through a link.
+MAX_PAISE = 10**11
 #: The hook id of the platform's own Razorpay account. Others use their account id.
 PLATFORM_HOOK = "platform"
 
@@ -66,17 +68,6 @@ def _dig(value: Any, *path: str) -> Any:
     return value
 
 
-async def _first_time(session: AsyncSession, provider: str, event_id: str) -> bool:
-    stmt = (
-        insert(WebhookReceipt)
-        .values(provider=provider, event_id=event_id[:128], received_at=system_clock.now())
-        .on_conflict_do_nothing()
-        .returning(WebhookReceipt.event_id)
-    )
-    with system_scope("hooks.receipt"):
-        return (await session.execute(stmt)).scalar_one_or_none() is not None
-
-
 # --------------------------------------------------------------------------- #
 #  Razorpay
 # --------------------------------------------------------------------------- #
@@ -96,26 +87,21 @@ async def razorpay(hook_id: str, request: Request) -> dict[str, str]:
         raise HTTPException(400, "Missing event id.")
     event = _object(body)
 
-    try:
-        async with session_scope() as session:
-            # Event ids are only unique per Razorpay account.
-            if not await _first_time(session, "razorpay", f"{hook_id}:{event_id}"):
-                return {"status": "duplicate"}
-            if event.get("event") != "payment_link.paid":
-                return {"status": "ignored"}
-            # Razorpay can report one payment under several event ids. A link
-            # is paid once: partial payments are off.
-            link_id = _dig(event, "payload", "payment_link", "entity", "id")
-            if isinstance(link_id, str) and not await _first_time(
-                session, "razorpay", f"{hook_id}:paid:{link_id}"
-            ):
-                return {"status": "duplicate"}
-            return {"status": await _payment(session, account, event)}
-    except NotImplementedError:
-        # TEMPORARY(F5): without an outbox the payment would be lost. Rolled
-        # back, so Razorpay's retry is not taken for a duplicate.
-        logger.error("razorpay event not recorded: the event outbox is not implemented yet")
-        raise HTTPException(503, "Not available yet.") from None
+    now = system_clock.now()
+    async with session_scope() as session:
+        # Event ids are only unique per Razorpay account.
+        if not await first_time(session, "razorpay", f"{hook_id}:{event_id}", now=now):
+            return {"status": "duplicate"}
+        if event.get("event") != "payment_link.paid":
+            return {"status": "ignored"}
+        # Razorpay can report one payment under several event ids. A link
+        # is paid once: partial payments are off.
+        link_id = _dig(event, "payload", "payment_link", "entity", "id")
+        if isinstance(link_id, str) and not await first_time(
+            session, "razorpay", f"{hook_id}:paid:{link_id}", now=now
+        ):
+            return {"status": "duplicate"}
+        return {"status": await _payment(session, account, event)}
 
 
 async def _razorpay_secret(hook_id: str) -> tuple[ConnectorAccount | None, str | None]:
@@ -162,6 +148,8 @@ async def _payment(session: AsyncSession, account: ConnectorAccount | None, even
         # The platform's own keys are always test keys (adapters/razorpay.py).
         test_mode = account is None or (account.settings or {}).get("mode") != "live"
         paid = link.get("amount_paid") or link.get("amount")
+        # Signed, but perhaps with a key its owner chose: any JSON number may come.
+        known_amount = type(paid) is int and 0 < paid <= MAX_PAISE
         await outbox.emit(
             session,
             EventType.PAYMENT_RECEIVED,
@@ -169,7 +157,7 @@ async def _payment(session: AsyncSession, account: ConnectorAccount | None, even
             subject_id=link["id"][:36],
             payload={
                 "payment_link_id": link["id"][:64],
-                "amount_paise": paid if isinstance(paid, int) else None,
+                "amount_paise": paid if known_amount else None,
                 "currency": str(link.get("currency") or "INR")[:3],
                 "call_id": call_id,
                 #: No real money moved.
@@ -205,7 +193,7 @@ async def telegram(request: Request) -> dict[str, Any]:
     if not isinstance(chat_id, int) or not isinstance(text, str) or _dig(message, "chat", "type") != "private":
         return {}
     async with session_scope() as session:
-        if not await _first_time(session, "telegram", str(update_id)):
+        if not await first_time(session, "telegram", str(update_id), now=system_clock.now()):
             return {}
         command, _, argument = text.strip().partition(" ")
         if command == "/start" and argument:
@@ -241,7 +229,7 @@ async def _link(session: AsyncSession, chat_id: int, code: str, now: datetime) -
             k: v for k, v in account.settings.items() if k not in ("link_code_hash", "link_expires_at")
         }
         account.last_ok_at = now
-        # Where notifications go (F5 reads it from the profile).
+        # Where notifications go (notify/ reads it from the profile).
         profile = await _profile(session, account)
         if profile is not None:
             profile.telegram_chat_id = str(chat_id)

@@ -14,6 +14,8 @@ sip_requested, silent for    It may have rung: ``unknown``. Counts as an
 A live call without a        The worker died: failed, ``worker_lost``.
 heartbeat, and no room
 Queued and never claimed     Failed, ``expired``.
+Ended, its analysis pending  The job died: the analysis failed, and the brief
+without a job to do it       is completed without one.
 ===========================  ==============================================
 
 It also covers calls with no attempt: browser and inbound calls, and whatever a
@@ -29,15 +31,15 @@ from typing import Protocol
 
 from sqlalchemy import and_, func, or_, select
 
-from control_plane.briefs import lifecycle
-from control_plane.db.models import BriefAttempt, Call
+from control_plane.briefs import analysis, lifecycle
+from control_plane.db.models import BriefAttempt, Call, Job
 from control_plane.db.session import session_scope
 from control_plane.scheduler.dialer import MAX_QUEUE_S
 from control_plane.scheduler.journal import abandon
 from control_plane.services.telephony import build_room_name, telephony
 from control_plane.tenancy.scope import system_scope, with_scope
 from core.briefs.contract import AttemptState
-from core.config.enums import CallDirection, CallStatus, FinalSource
+from core.config.enums import AnalysisStatus, CallDirection, CallStatus, FinalSource, JobStatus
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 
@@ -73,7 +75,38 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
                 settled += await _settle(call_id, rooms, clock)
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
-    return settled
+    return settled + await _finish_analyses()
+
+
+async def _finish_analyses() -> int:
+    """Calls waiting for an analysis nobody will do any more.
+
+    The job is enqueued in the transaction that makes the analysis pending, so
+    one without a live job has lost it.
+    """
+    alive = select(Job.id).where(
+        Job.idempotency_key
+        == func.concat(Call.workspace_id, ":analyze:", Call.id, ":", Call.analysis_rev),
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    )
+    with system_scope("scheduler.reconcile"):
+        async with session_scope() as session:
+            found = (
+                await session.execute(
+                    select(Call.id, Call.workspace_id, Call.analysis_rev)
+                    .where(Call.analysis_status == AnalysisStatus.PENDING, ~alive.exists())
+                    .order_by(Call.finalised_at)
+                    .limit(BATCH)
+                )
+            ).all()
+    done = 0
+    for call_id, workspace_id, rev in found:
+        try:
+            with with_scope(workspace_id):
+                done += await analysis.give_up(call_id, rev)
+        except Exception:  # noqa: BLE001 - one bad row must not stop the others
+            logger.exception("could not finish the analysis of call %s", call_id)
+    return done
 
 
 def _stale(now: datetime):

@@ -9,6 +9,7 @@ import uuid
 
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -19,6 +20,7 @@ from control_plane.db.session import init_db
 from control_plane.main import app
 from control_plane.services.credentials import upsert
 from core.config.settings import Settings
+from core.utils import outbound
 from tests.db import system_session
 
 _ready = False
@@ -33,6 +35,22 @@ async def _database():
             for provider in ("sarvam", "groq"):  # placeholders: agents need a "ready" chain
                 await upsert(session, provider, "vault-secret")
         _ready = True
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Webhook endpoints answer 200 without a lookup or a connection."""
+
+    async def resolve(_host, _port):
+        return ["93.184.215.14"]
+
+    async def ok():
+        yield b""
+
+    monkeypatch.setattr(outbound, "_system_resolver", resolve)
+    monkeypatch.setattr(
+        outbound, "_transport", httpx.MockTransport(lambda _: httpx.Response(200, content=ok()))
+    )
 
 
 def token(sub: str) -> str:

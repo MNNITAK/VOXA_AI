@@ -7,6 +7,8 @@ are admin-only and never delivered to workspace webhooks.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from core.config.enums import StrEnum
 
 
@@ -39,9 +41,14 @@ class EventType(StrEnum):
     DEFERRED_REPORT_READY = "deferred.report_ready"
     CONNECTOR_ERROR = "connector.error"
     PIN_LOCKED = "pin.locked"
+    #: A webhook endpoint failed too often and was switched off.
+    WEBHOOK_DISABLED = "webhook.disabled"
+    #: A message for the owner that somebody asked for (``notify_owner``).
+    NOTIFICATION_CREATED = "notification.created"
     USAGE_CAP_REACHED = "usage.cap_reached"
     # -- system (admin only) --------------------------------------------------
     SYSTEM_JOB_DEAD = "system.job_dead"
+    SYSTEM_EVENT_DEAD = "system.event_dead"
     SYSTEM_DIALING_PAUSED = "system.dialing_paused"
     SYSTEM_SPIKE_BREAKER = "system.spike_breaker"
     SYSTEM_WORKER_LOST = "system.worker_lost"
@@ -54,3 +61,18 @@ class EventType(StrEnum):
     def family(self) -> str:
         """``call``, ``brief``, … - the prefix subscribers filter on (``call.*``)."""
         return self.value.split(".", 1)[0]
+
+
+#: What a subscription may ask for: ``*``, a family (``call.*``) or one type.
+SUBSCRIBABLE: frozenset[str] = frozenset(
+    {"*"}
+    | {f"{t.family}.*" for t in EventType if not t.admin_only}
+    | {t.value for t in EventType if not t.admin_only}
+)
+
+
+def matches(event_type: str, wanted: Iterable[str]) -> bool:
+    """Whether a subscription to ``wanted`` gets an event of this type."""
+    if event_type.startswith("system."):
+        return False
+    return bool({"*", event_type, f"{event_type.split('.', 1)[0]}.*"} & set(wanted))

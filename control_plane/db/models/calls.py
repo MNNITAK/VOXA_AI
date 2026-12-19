@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -123,4 +124,7 @@ class Call(Base, TimestampMixin, WorkspaceMixin):
         Index("ix_calls_campaign", "campaign_id"),
         Index("ix_calls_workspace_created", "workspace_id", "created_at"),
         Index("ix_calls_phone_created", "phone_number", "created_at"),
+        Index(
+            "ix_calls_analysis_pending", "finalised_at", postgresql_where=text("analysis_status = 'pending'")
+        ),
     )
