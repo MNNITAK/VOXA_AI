@@ -120,7 +120,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | E5 | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
 | E6 | **Postgres CI job.** **Done** (W0-1, W0-6): the suite runs on Postgres only; see §14. |
 | S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2), and an allowlist of other headers. All routers except the public allowlist require `Scope`, attached per row in `api/registry.py`. The old global `API_KEY` is accepted nowhere; `ADMIN_API_KEY` (CLI only, `X-API-Key`) replaces it, and an install that still sets it without Clerk refuses to start. Any `ENVIRONMENT` other than development, dev, local or test is production (the image's default) and refuses to start without `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and `PROXY_SECRET`. **Done (W0-2).** |
-| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; filtering the stream by the ticket's workspace is W0-T. |
+| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; the stream carries only the ticket's workspace (W0-T). |
 | S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2, F1).** |
 | S4 | **LiveKit payload hygiene.** Job metadata is `{call_id, call_token}` only. The worker fetches `GET /internal/v1/calls/{id}/plan`. Credentials come from `GET /internal/v1/credentials` (60 s cache). Room name is `call-<call_id[:12]>` for phone and web calls (no phone digits). Inbound rooms are named by LiveKit's dispatch rule, which puts the caller's number in the name; avoiding that needs `hide_phone_number`, which also hides the caller ID we route on. **Done (W0-2).** |
 | S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise, including a token with no `azp`. **Done (W0-2).** |
@@ -134,9 +134,10 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 ### 2.2 W0-T — Tenancy
 
 **Identity → scope**
-- `security/identity.py` verifies the JWT (iss, exp, azp), resolves the user, then calls `workspace_for_identity(auto_provision=True)`.
+- `api/deps.py` verifies the JWT (iss, exp, azp), resolves the user, then calls `workspace_for_identity`. The workspace is keyed to the verified subject (`user:<sub>`); an organisation in the token is ignored.
+- `ADMIN_API_KEY` has no workspace: it opens `/admin/*` and answers 403 elsewhere.
 - The admin special case in `deps.py` (admins mapped to `default`, provisioning skipped) is **deleted**. Admins provision like everyone else. Cross-workspace power exists only on `/admin/*`.
-- First-login bootstrap is minimal and idempotent: workspace (sandbox), `user_profile` (tz from browser, `+91` notice), default `tool_policies`, and an empty personal-assistant agent from a template.
+- First-login bootstrap is minimal and idempotent: workspace (sandbox), `user_profile` (tz from browser, `+91` notice), default `tool_policies` (one per risk tier, connector `*`), and an empty personal-assistant agent. It commits with a marker in `workspaces.settings` under a row lock (`services/bootstrap.py`), so parallel first requests create it once.
 - Seeding demo content (starter business agent, sample brochure, sample presets) is **not** done here. It is an idempotent `bootstrap:{ws}` job, extended by P1 and B1 (finding 10).
 
 **Scope plumbing (single source of truth)**
@@ -145,7 +146,30 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - `system_scope(reason)` is for scheduler, internal routes and migrations. `with_scope(ws)` re-enters a tenant scope.
 - `platform_read()` is a nested marker that is valid only inside `system_scope` or a tenant scope, and only from allow-listed modules (AST test). It lifts the tenant filter for **reads of platform-wide tables and cross-workspace aggregates** (see §6.2).
 
-**Guard (`tenancy/guard.py`)**
+- A request starts and ends with no scope (`tenancy/middleware.py`, plain ASGI). The auth dependency of the route's class in `api/registry.py` enters it: `U` → the caller's `Scope`; `A` and `S` → `SystemScope`; `WorkerCall` → the call's workspace; `H`, `public` and `ws` → none until the handler enters one.
+- A system scope is **unfiltered**. Use it to find a row (`locate()`), then `with_scope(row.workspace_id)`. The modules that may enter it are listed in `tests/isolation/test_guard.py`.
+- `tenancy.queries.require_scoped(session, Model, id)` resolves every id a client sends; it raises `NotFound`, answered as 404.
+- A spawned task keeps the scope it was started in.
+
+**Guard (`tenancy/guard.py`)**, two layers: the ORM hooks below make statements correct, and `before_cursor_execute` on the engine reads the final SQL and refuses any statement naming a tenant table without its workspace filter. Core tables, raw SQL and bulk helpers therefore fail in a tenant scope.
+- `workspaces` and `users` are confined too: a tenant sees its own one row of each.
+- Links are checked: a flushed or updated column that holds a tenant row's id (foreign key, or listed in `SOFT_REFERENCES`) must name a row of the same workspace, else `CrossTenantReference` (404). A test fails on an `*_id` column nobody classified.
+- The SQL layer reads each query block (SELECT, UPDATE, DELETE) by itself: every tenant table in it needs its own filter as a whole `AND` condition of that block's `WHERE` or `JOIN ... ON`. A filter in an `OR`, a `NOT` or another block does not count.
+- Refused in a tenant scope because they could cancel a filter that is there: raw fragments (`text()`, `literal_column()`), word operators such as `.op("OR")`, `FULL JOIN`, a write inside a SELECT or CTE, and a subquery as an attribute value in a flush. Run the query first, or write it with column expressions; `func.timezone()` replaces `AT TIME ZONE`.
+- A tenant scope cannot set the columns that decide what it may do (`users.is_platform_admin`, `workspaces.trust_level`, …: `_PLATFORM_OWNED`).
+- `jobs.idempotency_key` is unique across workspaces: in a tenant scope it must come from `tenancy.queries.tenant_key()`.
+- Never `yield` from an async generator inside `system_scope`: the consumer's code runs in it too.
+- Accepted forms for the harmless statements it refuses:
+
+  | Refused | Write instead |
+  |---|---|
+  | A select of only `extract()`, `percentile_*()` or an ordered `array_agg()` | the same with `.select_from(Model)` |
+  | `select(exists().where(...))` | `select(select(Model.id).where(...).exists())` |
+  | A label with a table's name (`calls`, `events`) used in `GROUP BY` / `ORDER BY` | another label (`call_count`) |
+  | `joinedload(A.b).joinedload(B.c, innerjoin=True)` | leave `innerjoin` out, or `selectinload()` |
+  | `.op("AT TIME ZONE")`, `text("interval '1 day'")` | `func.timezone(zone, column)`, a `timedelta` |
+- Refused even though harmless, to stay simple: `UPDATE … FROM` / `DELETE … USING` a second tenant table (use an `IN` subquery), `INSERT … SELECT`.
+- Known ways around, all explicit: `system_scope`, `platform_read`, a second engine or `make_transient*` (both banned by test), the database driver itself.
 - `do_orm_execute`:
   - SELECT/UPDATE/DELETE get `with_loader_criteria(WorkspaceMixin, ws filter, include_aliases=True)`.
   - **INSERT statements** (Core `insert(Model)`, `on_conflict_do_*`) are inspected. A row whose `workspace_id` is missing or ≠ scope raises.
@@ -156,7 +180,8 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - `OptionalWorkspaceMixin` marks system tables whose rows may belong to a workspace (`events`, `jobs`; `workspace_id` NULL = platform row). The guard applies the same criteria, INSERT inspection and stamping to it. The filter is plain equality, so a tenant scope never sees NULL rows; only a system scope reads or writes them.
 - Every table carries exactly one marker (test), except `workspaces` and `users`.
 - `PlatformMixin` marks platform tables: `credentials`, `provider_profiles`, `platform_dnc`, `dnd_registry`, `system_flags`, `rate_limits`, `usage_ledger_global` view, `webhook_receipts`.
-- Platform tables are writable only in `system_scope` or by an admin on `/admin/*`.
+- Platform tables are writable only in `system_scope`, which `/admin/*` routes run in. A tenant request that has to write one (rate limits, platform DNC) enters `system_scope` around just that write.
+- A tenant scope may read platform tables, except those that tell one tenant about another (`_CROSS_TENANT`: `platform_dnc`, `pin_attempts`, `rate_limits`): `platform_read()` in `compliance/`, a narrow `system_scope` elsewhere. Call `session.flush()` before entering that `system_scope`: rows still pending would otherwise be written in it, unstamped and unchecked.
 - Raw `text()` SQL on tenant tables is banned except in `scheduler/claim.py` and migrations (AST test). `compliance/` uses the ORM plus `platform_read()`.
 - Child tables gain `workspace_id`: `campaign_contacts`, `vad_chunks`, `vad_sessions` (exists), `brief_attempts`, `webhook_deliveries`, `lead_score_history`, `knowledge_chunks`, `deferred_task_runs`, `sim_results`.
 
@@ -571,7 +596,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 
 **Spoofed inbound.** Unverified inbound minutes (before PIN) are charged to the platform pool, capped at 2 minutes per call and 5 calls per day per caller number.
 
-**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
+**Sign-up abuse.** Clerk bot protection; `MAX_NEW_WORKSPACES_PER_DAY=100`, counted over 24 hours under an advisory lock. New users only: 403 `signup_closed`, 429 `signup_limit`. Platform admins and `SIGNUP_ALLOWED_USERS` are exempt. Sandbox spend is tiny by design, so 100 bot accounts cost at most $3 (pool-capped).
 
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
@@ -869,7 +894,7 @@ All routes are under `/api/v1` except `/internal`.
 
 | Router | Endpoints |
 |---|---|
-| me / account | `GET /me` U; `POST /me/request-approval` U; `GET /account/export` U; `DELETE /account` U (typed confirmation) |
+| me / account | `GET /me` U **(built)**; `POST /me/request-approval` U; `GET /account/export` U; `DELETE /account` U (typed confirmation) |
 | briefs | `POST /briefs` U; `GET /briefs` U; `GET/PATCH /briefs/{id}` U; `POST /briefs/{id}/schedule\|pause\|resume\|cancel\|run-now\|rerun` U; `GET /briefs/{id}/attempts` U; `POST /briefs/bulk` U; `GET /briefs/presets` U |
 | calls | `POST /calls`, `/calls/batch` U (→ briefs); retry endpoints U (idempotent); `/calls/web*` U; `GET /calls*` U |
 | campaigns | scoped; `start` flips status |
@@ -934,7 +959,7 @@ All routes are under `/api/v1` except `/internal`.
 - Image build, migrate and boot (`scripts/smoke_image.sh`), dashboard build, gitleaks, ruff.
 - `lint-imports`: the §1.3 contracts.
 - `python -m scripts.lint_bans`: the §6.8 scan, `platform_read`, `session.get(` in api, raw SQL on tenant tables, SQL `now()` in `scheduler/` and `jobs/`, provider chains outside `metering`. Violations older than the rules are listed in its `EXCEPTIONS` with the workstream that removes each. An entry that no longer matches fails the check, so it is deleted in the PR that fixes the code.
-- **Isolation matrix** (`tests/isolation/test_*.py`, W0-T) and **offline benchmark** (§13, W0-5): the jobs exist but show as *Skipped*, with a warning, until those files are in the tree. GitHub counts a skipped required check as passed, so the PR that adds each suite also deletes that job's `needs` and `if`. If detection itself fails, both jobs run.
+- **Isolation matrix** (`tests/isolation/`) and **offline benchmark** (§13) always run: GitHub counts a skipped required check as passed, so neither job may have `needs` or `if`.
 - Nightly: real-LLM red-team and the bargain 50-run, **budget $2/night** (`SIM_NIGHTLY_USD=2`).
 
 ---
@@ -1013,7 +1038,7 @@ The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DE
 - `ENVIRONMENT=production`, `AUTH_PROVIDER=clerk`, `AUTH_AUTHORIZED_PARTIES`, `PUBLIC_BASE_URL`, `CORS_ORIGINS` and `TRUSTED_PROXIES` are set in the file and cannot be changed from `.env`.
 - **Google credentials:** no service uses any (Gemini and Google speech take API keys). The VM has no service account, or one that may only create objects in the backup bucket. Containers cannot reach the metadata server: `deploy/block_metadata.sh` rejects 169.254.169.254 in `DOCKER-USER`, except port 53, because on GCP that address is also the DNS server.
 - Backups: a nightly systemd timer on the host runs `deploy/backup.sh` (14 days on the server, plus `BACKUP_GCS_BUCKET`).
-- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only via `SIGNUP_OPEN=false`, a Clerk allowlist.
+- **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only through the allowlist in Clerk. `SIGNUP_OPEN` (unset: closed outside local development) keeps new users out, and `SIGNUP_ALLOWED_USERS` lets named Clerk user ids in.
 
 ### 16.2 Environment variables
 New or changed variables are in bold.
@@ -1021,7 +1046,7 @@ New or changed variables are in bold.
 | Group | Variables |
 |---|---|
 | Core | ENVIRONMENT, LOG_*, **POSTGRES_PASSWORD, VOXA_RELEASE** (written by the deploy scripts), DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
-| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN** |
+| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN, SIGNUP_ALLOWED_USERS** |
 | Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
 | Domain | **DOMAIN, ACME_EMAIL**, PUBLIC_BASE_URL (derived from DOMAIN in production) |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |
@@ -1046,7 +1071,7 @@ New or changed variables are in bold.
    - Steps 2–5 run twice: first on a copy, while the old service keeps running, then on the final dump.
 6. Start control plane, worker, dashboard, Caddy, in that order, with no call in progress.
 7. **Admin claim.** The admin signs in once (this auto-provisions an empty `user:<admin>` workspace). Then run `scripts/claim_default_workspace.py <clerk_user_id>`, which in one transaction:
-   - asserts the auto-provisioned workspace has no tenant rows;
+   - asserts the auto-provisioned workspace holds only what sign-in put there (profile, default policies, untouched assistant);
    - deletes it;
    - sets `default.clerk_org_id='user:<admin>'`, `owner_user_id`, `trust_level='approved'`;
    - sets `users.is_platform_admin=true`.

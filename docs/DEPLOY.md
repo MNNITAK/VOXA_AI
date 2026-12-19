@@ -44,7 +44,8 @@ Then `chmod 600 .env`.
 | `AUTH_ISSUER` | Clerk's Frontend API URL |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | from Clerk |
 | `AUTO_PROVISION_WORKSPACE` | `true` |
-| `SIGNUP_OPEN` | `false` until the VM is an e2-standard-4. **Not enforced yet**: the Clerk setting in step 0 is what keeps strangers out |
+| `SIGNUP_OPEN` | `false` until the VM is an e2-standard-4 |
+| `SIGNUP_ALLOWED_USERS` | Clerk user ids that may sign up meanwhile, comma-separated. Yours: see step 6 |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `SIP_TRUNK_ID`, `OUTBOUND_CALLER_ID` | as before |
 | `SHARED_DID` | the shared number exactly as the Numbers page stores it, e.g. `+9180...` |
 
@@ -222,9 +223,11 @@ later: `build`, `rehearse`, `cutover`.
 
 ### 6. Finish
 
-1. Sign in with Google, open Agents, hard-reload. Both must show data or an empty list,
-   not an error.
-   Your agents are **not** there yet; create nothing.
+1. Sign in with Google. It says that sign-up is closed: add your Clerk user id (next
+   point) to `SIGNUP_ALLOWED_USERS` in `.env`, run
+   `docker compose up -d --no-deps control-plane` and reload. Then open Agents and
+   hard-reload. Both must show an empty list, not an error. Your agents are **not** there
+   yet; create nothing.
 2. Claim the existing data. Your user id is in the Clerk dashboard: *Users* → your
    account → *User ID*, `user_...`. Then, in `~/voxa_ai`:
 
@@ -232,6 +235,7 @@ later: `build`, `rehearse`, `cutover`.
    docker compose exec control-plane python -m scripts.claim_default_workspace user_...
    ```
 
+   It shows whose account that is. If it is yours, type `yes`.
    Reload the dashboard: your agents, calls and numbers are there, and so is the Admin menu.
    If the command says "refused", nothing was changed and it says why.
 3. With a second Google account, check that none of your agents or calls are visible.

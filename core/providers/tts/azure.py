@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 from core.config import languages
 from core.config.enums import Modality, TTSProviderId
@@ -96,14 +96,14 @@ class AzureTTS(TTSProvider):
             style = self.options.get("style", "friendly")
             degree = round(0.5 + voice.expressiveness, 2)
             body = (
-                f'<mstts:express-as style="{style}" styledegree="{degree}">{body}</mstts:express-as>'
+                f'<mstts:express-as style={quoteattr(str(style))} styledegree="{degree}">{body}</mstts:express-as>'
             )
 
         return (
             '<speak version="1.0" xmlns="http://www.w3.org/2001/10/Synthesis" '
             'xmlns:mstts="http://www.w3.org/2001/mstts" '
             f'xml:lang="{locale}">'
-            f'<voice name="{name}">'
+            f'<voice name={quoteattr(name)}>'
             f'<prosody rate="{rate}">{body}</prosody>'
             "</voice></speak>"
         )

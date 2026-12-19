@@ -17,13 +17,14 @@ from core.providers.base import (
     AudioChunk,
     AudioFormat,
     Pricing,
+    ProviderBadRequest,
     ProviderError,
     ProviderInfo,
     TTSProvider,
     Voice,
     VoiceSettings,
 )
-from core.providers.http import HTTPClient
+from core.providers.http import HTTPClient, path_segment
 from core.providers.registry import register
 
 logger = logging.getLogger(__name__)
@@ -97,13 +98,20 @@ class ElevenLabsTTS(TTSProvider):
         rate = _nearest_rate(voice.sample_rate)
         # optimize_streaming_latency=3 trades a little prosody quality for a
         # materially lower time-to-first-byte - the right trade on a phone call.
-        return f"?output_format=pcm_{rate}&optimize_streaming_latency={self.options.get('latency_mode', 3)}"
+        latency = self.options.get("latency_mode", 3)
+        if str(latency) not in ("0", "1", "2", "3", "4"):
+            raise ProviderBadRequest("latency_mode must be 0 to 4", provider=self.id)
+        return f"?output_format=pcm_{rate}&optimize_streaming_latency={latency}"
+
+    def _voice_id(self, voice: VoiceSettings) -> str:
+        chosen = voice.voice_id or self.options.get("voice_id") or _DEFAULT_VOICE
+        return path_segment(chosen, what="voice_id", provider=self.id)
 
     async def synthesize(
         self, text: str, *, voice: VoiceSettings | None = None, language: str | None = None
     ) -> AudioChunk:
         voice = voice or VoiceSettings()
-        voice_id = voice.voice_id or self.options.get("voice_id") or _DEFAULT_VOICE
+        voice_id = self._voice_id(voice)
         rate = _nearest_rate(voice.sample_rate)
 
         data = await self._http.post_bytes(
@@ -119,7 +127,7 @@ class ElevenLabsTTS(TTSProvider):
         self, text: str, *, voice: VoiceSettings | None = None, language: str | None = None
     ) -> AsyncIterator[AudioChunk]:
         voice = voice or VoiceSettings()
-        voice_id = voice.voice_id or self.options.get("voice_id") or _DEFAULT_VOICE
+        voice_id = self._voice_id(voice)
         fmt = AudioFormat(sample_rate=_nearest_rate(voice.sample_rate), encoding="pcm_s16le")
 
         async for chunk in self._http.stream_bytes(

@@ -26,6 +26,8 @@ from sqlalchemy import select
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
 from control_plane.security.calltoken import mint_call_token
+from control_plane.tenancy import with_scope
+from control_plane.tenancy.queries import require_scoped
 from core.config.schemas import AgentConfig, ProviderChain, ProviderLink
 from core.config.settings import get_settings
 from core.engine.session import VoiceSession
@@ -86,7 +88,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
 
     async with session_scope() as session:
         agent = (
-            await session.get(Agent, agent_id)
+            await require_scoped(session, Agent, agent_id)
             if agent_id
             else (await session.execute(select(Agent).limit(1))).scalar_one_or_none()
         )
@@ -105,8 +107,6 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
         session.add(
             Call(
                 id=call_id,
-                # TEMPORARY(W0-T): the pre-tenancy default workspace.
-                workspace_id=DEFAULT_WORKSPACE_ID,
                 agent_id=resolved_agent_id,
                 direction="outbound",
                 status="in_progress",
@@ -228,11 +228,17 @@ def main() -> None:
     parser.add_argument("--agent-id", help="Use this agent's name")
     parser.add_argument("--turns", type=int, default=5)
     parser.add_argument(
+        "--workspace",
+        default=DEFAULT_WORKSPACE_ID,
+        help="workspace id to work in (%(default)s is the one local development uses)",
+    )
+    parser.add_argument(
         "--no-failover", action="store_true", help="Do not simulate a provider outage"
     )
     args = parser.parse_args()
 
-    asyncio.run(run(args.agent_id, args.turns, not args.no_failover))
+    with with_scope(args.workspace):
+        asyncio.run(run(args.agent_id, args.turns, not args.no_failover))
 
 
 if __name__ == "__main__":

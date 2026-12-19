@@ -20,7 +20,7 @@ const PREFIX = "/api/proxy/";
  * The only request headers passed on. An allowlist, so that a browser cannot
  * send credentials or client-IP headers of its own, and its cookies stay here.
  */
-const FORWARDED = ["accept", "accept-language", "content-type", "idempotency-key"];
+const FORWARDED = ["accept", "accept-language", "content-type", "idempotency-key", "x-timezone"];
 
 /** The only response headers passed back. */
 const RETURNED = ["content-type", "content-disposition", "cache-control", "retry-after"];
