@@ -64,7 +64,7 @@ def _user(scope: Scope) -> str:
 
 def _connector(connector_id: str) -> Connector:
     connector = registry.available(connector_id)
-    if connector is None:
+    if connector is None or connector.internal:
         raise HTTPException(404, "Unknown connector.")
     return connector
 
@@ -315,6 +315,9 @@ async def test_connection(connector_id: str, scope: Scope, payload: TestIn | Non
 @router.delete("/connectors/{connector_id}/accounts/{account_id}", status_code=204, response_model=None)
 async def disconnect(connector_id: str, account_id: str, scope: Scope) -> None:
     """Delete an account and the credentials stored for it."""
+    adapter = registry.get(connector_id)  # even if its flag is off now
+    if adapter is not None and adapter.internal:
+        raise HTTPException(404, "Unknown account.")
     async with _tenant(scope) as session:
         mine = await accounts.list_accounts(session, connector_id=connector_id)
         if not any(a.id == account_id for a in mine):

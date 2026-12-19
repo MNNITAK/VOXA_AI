@@ -179,6 +179,11 @@ class Connector(ABC):
     hidden_settings: ClassVar[tuple[str, ...]] = ()
     #: Accounts per workspace. More than one needs distinct labels and tool names.
     max_accounts: ClassVar[int] = 1
+    #: False while only its tools are agreed. It then exists for nobody.
+    built: ClassVar[bool] = True
+    #: One of ours, with nothing to connect: every workspace has it and the
+    #: catalogue does not show it (``accounts.ensure_internal``).
+    internal: ClassVar[bool] = False
 
     @abstractmethod
     def tools(self, account: ConnectorAccount | None = None) -> list[ConnectorTool]:

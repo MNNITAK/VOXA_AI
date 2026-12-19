@@ -211,6 +211,27 @@ class Settings(BaseSettings):
     #: ``provider:model`` for post-call analysis, through MeteredLLM (A11).
     analysis_llm: str = "groq:openai/gpt-oss-20b"
     embedder_url: str = "http://embedder:8100"
+    #: Longer than this and a search on a call goes by words alone.
+    embedder_timeout_ms: int = Field(150, ge=10, le=5_000)
+    #: ``provider:model`` for the rest, through MeteredLLM. Blank: ``analysis_llm``.
+    scoring_llm: str | None = None
+    builder_llm: str | None = None
+    knowledge_llm: str | None = None
+
+    # -- notes, tasks, knowledge, builder: limits per workspace (§11) ----------------
+    notes_max: int = Field(2_000, ge=0)
+    tasks_max_open: int = Field(500, ge=0)
+    reminders_max_active: int = Field(50, ge=0)
+    knowledge_max_sources: int = Field(20, ge=0)
+    knowledge_max_bytes: int = Field(5 * 1024 * 1024, ge=0)
+    leads_import_max_rows: int = Field(2_000, ge=0)
+    #: Agents written by the model, per day.
+    builder_daily_drafts: int = Field(5, ge=0)
+    #: Simulated calls per quality check, and checks per day.
+    sim_max_calls: int = Field(10, ge=1, le=50)
+    sim_daily_runs: int = Field(3, ge=0)
+    #: USD a single check may spend on the model. The shared budgets apply as well.
+    sim_run_usd: float = Field(0.02, ge=0, allow_inf_nan=False)
 
     # -- connectors: app-level credentials (§7.1) ----------------------------------
     telegram_bot_token: str | None = None
@@ -273,6 +294,9 @@ class Settings(BaseSettings):
         return v
 
     @field_validator(
+        "scoring_llm",
+        "builder_llm",
+        "knowledge_llm",
         "signup_open",
         "master_key",
         "api_key",

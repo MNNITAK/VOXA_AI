@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane import crypto
@@ -27,7 +28,7 @@ from control_plane.connectors.base import (
     OAuthContext,
     ReconnectRequired,
 )
-from control_plane.db.models import ConnectorAccount, ToolPolicy
+from control_plane.db.models import ConnectorAccount, ToolPolicy, Workspace
 from control_plane.db.session import session_scope
 from control_plane.events import outbox
 from control_plane.events.types import EventType
@@ -102,6 +103,42 @@ def tools_of(accounts: list[ConnectorAccount]) -> dict[str, BoundTool]:
                 continue
             found[tool.name] = BoundTool(connector, account, tool)
     return found
+
+
+async def ensure_internal(session: AsyncSession, *, user_id: str | None) -> None:
+    """Give the workspace its accounts of our own connectors, which make them
+    enabled like any other. They belong to the workspace's owner, or to ``user_id`` when it has none."""
+    wanted = registry.internal()
+    if not wanted:
+        return
+    workspace_id = require_tenant_scope().workspace_id
+    have = set(
+        (
+            await session.execute(
+                select(ConnectorAccount.connector_id).where(
+                    ConnectorAccount.workspace_id == workspace_id,
+                    ConnectorAccount.connector_id.in_([c.id for c in wanted]),
+                )
+            )
+        ).scalars()
+    )
+    missing = [c for c in wanted if c.id not in have]
+    if not missing:
+        return
+    workspace = await session.get(Workspace, workspace_id)
+    owner = workspace.owner_user_id if workspace else None
+    if not (owner or user_id):
+        return
+    for connector in missing:
+        # Two calls may start at once.
+        await session.execute(
+            pg_insert(ConnectorAccount)
+            .values(
+                workspace_id=workspace_id, connector_id=connector.id, user_id=owner or user_id,
+                auth_kind=connector.auth_kind,
+            )
+            .on_conflict_do_nothing()
+        )
 
 
 async def save(

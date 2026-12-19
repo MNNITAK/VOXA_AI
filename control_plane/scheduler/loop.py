@@ -23,6 +23,7 @@ from control_plane.events import dispatcher, retention
 from control_plane.events.webhooks import WebhookSender
 from control_plane.jobs import Handler, JobRunner
 from control_plane.notify import NOTIFY_JOB, jobs_for, run_notify_job
+from control_plane.scheduler import features
 from control_plane.scheduler.dialer import SHUTDOWN_S, Dialer
 from control_plane.scheduler.reconciler import reconcile_once
 from control_plane.scheduler.recurrence import materialise_once
@@ -40,18 +41,24 @@ PING_EVERY_S = 60.0
 STALE_S = 180.0
 #: ...except these, which are slow by nature. All slots may hold long jobs, and old
 #: rows are deleted every few hours; one failed pass of that is no alarm.
-PATIENCE = {"jobs": 900.0, "retention": 2.5 * retention.EVERY_S}
-LOOPS = ("dialer", "reconciler", "series", "jobs", "notify", "dispatcher", "webhooks", "retention")
+PATIENCE = {"jobs": 900.0, "slow_jobs": 3_600.0, "retention": 2.5 * retention.EVERY_S}
+LOOPS = ("dialer", "reconciler", "series", "jobs", "slow_jobs", "notify", "dispatcher", "webhooks", "retention")
 
-#: Job kind -> handler. A workstream adds its kinds here.
+#: Job kind -> handler. A feature's kinds come from its ``Feature`` (scheduler/features.py).
 JOB_HANDLERS: dict[str, Handler] = {
     ANALYSIS_JOB: run_analysis_job,
     ON_COMPLETE_JOB: run_on_complete_job,
+    **features.job_handlers(),
 }
 
 
 def job_runner() -> JobRunner:
     return JobRunner(JOB_HANDLERS, slots=JOB_SLOTS)
+
+
+def slow_job_runner() -> JobRunner:
+    """One at a time, and never in the way of the analysis of a call."""
+    return JobRunner(features.slow_job_handlers(), slots=1)
 
 
 def notify_runner() -> JobRunner:
@@ -125,8 +132,9 @@ async def run_background(
     await asyncio.gather(
         Dialer().run(stop, alive=alive("dialer"), shutdown_s=shutdown_s),
         job_runner().run(stop, alive=alive("jobs")),
+        slow_job_runner().run(stop, alive=alive("slow_jobs")),
         notify_runner().run(stop, alive=alive("notify")),
-        dispatcher.run(stop, [jobs_for], alive=alive("dispatcher")),
+        dispatcher.run(stop, [jobs_for, *features.consumers()], alive=alive("dispatcher")),
         WebhookSender().run(stop, alive=alive("webhooks")),
         retention.run(stop, alive=alive("retention")),
         _every(RECONCILE_EVERY_S, reconcile_once, stop, alive("reconciler")),

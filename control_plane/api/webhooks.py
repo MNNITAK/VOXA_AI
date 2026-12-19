@@ -21,6 +21,7 @@ from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import get_session
 from control_plane.events import dispatcher, webhooks
 from control_plane.events.types import SUBSCRIBABLE, EventType
+from control_plane.scheduler.features import subscribable
 from control_plane.security import ratelimit
 from control_plane.services.live_events import event_view
 from control_plane.tenancy.queries import NotFound, require_scoped, tenant_key
@@ -181,8 +182,8 @@ async def create_webhook(
 
 @router.get("/event-types", response_model=list[str])
 async def list_event_types() -> list[str]:
-    """Everything ``event_types`` accepts."""
-    return sorted(SUBSCRIBABLE)
+    """What there is to subscribe to."""
+    return subscribable()
 
 
 @router.get("/{webhook_id}", response_model=WebhookOut)
