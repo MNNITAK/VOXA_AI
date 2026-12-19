@@ -36,6 +36,7 @@ from core.briefs.contract import (  # noqa: E402
     next_brief_status,
 )
 from core.briefs.plan import CallPlan  # noqa: E402
+from tests.calls import run_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
 API = "/api/v1"
@@ -194,13 +195,7 @@ async def test_stub_gate_allows_and_audits(db):
     assert ReasonCode("ON_DNC") is ReasonCode.ON_DNC
 
 
-async def test_legacy_launch_is_audited(client, monkeypatch):
-    from control_plane.services.telephony import DispatchResult, telephony
-
-    async def fake_place_call(**kwargs):
-        return DispatchResult(room_name="r", call_id=kwargs["call_id"])
-
-    monkeypatch.setattr(telephony, "place_call", fake_place_call)
+async def test_legacy_launch_is_audited(client):
     from core.config.schemas import AgentConfig
 
     config = AgentConfig(name="Contract", goal="Confirm the appointment.")
@@ -212,6 +207,7 @@ async def test_legacy_launch_is_audited(client, monkeypatch):
     created = await client.post(f"{API}/calls", json={"agent_id": agent["id"], "phone_number": "+14155550199"})
     assert created.status_code == 201, created.text
     call_id = created.json()["id"]
+    await run_dials()
 
     async with system_session() as session:
         rows = (
