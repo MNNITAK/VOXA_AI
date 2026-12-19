@@ -23,7 +23,7 @@ x-hardening: &hardening
 
 # One image for control-plane, worker, migrate and embedder, tagged with the
 # git commit: the previous one stays on disk, which is what rollback needs.
-x-app-image: &app-image voxa-app:${VOXA_RELEASE:-unreleased}
+x-release-image: &release-image voxa-ai-app:${VOXA_RELEASE:-unreleased}
 
 x-access: &access
   # Pinned, so that a copied .env.example (ENVIRONMENT=development,
@@ -91,7 +91,7 @@ services:
   migrate:
     <<: *hardening
     restart: "no"
-    image: *app-image
+    image: *release-image
     environment:
       <<: *access
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (voxa_app) in .env (docs/DEPLOY.md)}
@@ -103,7 +103,7 @@ services:
 
   control-plane:
     <<: *hardening
-    image: *app-image
+    image: *release-image
     environment:
       <<: *access
       DATABASE_URL: ${DATABASE_URL}
@@ -121,7 +121,7 @@ services:
 
   worker:
     <<: *hardening
-    image: *app-image
+    image: *release-image
     environment:
       <<: *access
       # The worker has no database access and decrypts nothing (§16.1): it asks
@@ -146,7 +146,7 @@ services:
 
   dashboard:
     <<: *hardening
-    image: voxa-dashboard:${VOXA_RELEASE:-unreleased}
+    image: voxa-ai-dashboard:${VOXA_RELEASE:-unreleased}
     build:
       args:
         NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env (docs/DEPLOY.md)}
@@ -174,7 +174,7 @@ services:
   # and its /health route, and then removes the profile.
   embedder:
     <<: *hardening
-    image: *app-image
+    image: *release-image
     profiles: [embedder]
     command: ["uvicorn", "embedder.app:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
