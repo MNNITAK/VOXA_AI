@@ -19,6 +19,8 @@ Newest first.
 - worker: a dialled call whose `sip.callStatus` is not `active` within 45 s is
   hung up and reported failed, and so is one that closes before the answer
   (it was `completed`). Audio alone (ringback) is not an answer.
+- sim: STT sockets close when idle, transcribe only audio they received, and can
+  be slow to open (`Latency.stt_connect_s`); `ring_s` in scenarios.
 - sim: outbound calls wait for the answer like the worker's, and honour the
   plan's first message and `extra_context`.
 
@@ -45,6 +47,22 @@ Newest first.
 - calls: `overrides.variables` was dropped by `launch()`. Precedence is agent,
   contact, per-call, override, and each source is coerced on its own. Inbound
   calls store coerced variables.
+- engine: after a ring of 10 s or more the agent could be deaf for the whole
+  call. STT is opened at the answer, with caller audio kept until it is ready,
+  and a stream the provider closes is replaced (next provider if it keeps
+  failing) instead of being given up on.
+- engine: speaking over a silence prompt stopped the monitor loop, and with it
+  the silence hangup and the maximum duration.
+- engine: "theek hai", "uh-huh", "haan haan haan" and similar no longer
+  interrupt. New default phrases do not reach agents already saved.
+- engine: a "haan" early in a question is used as the answer if the caller adds
+  nothing, instead of being dropped.
+- engine: no silence prompts during PIN capture, which now expires; key presses
+  reset the idle clock.
+- worker: a call the engine ends is hung up on the callee's side too, once the
+  closing line has played. Not after a transfer; a failed transfer is no longer
+  recorded as one.
+- worker: enforces the plan's `max_duration_s`.
 - sim: a worker exception while the phone rings fails the test instead of
   storing `busy`; an agent-ended call must close its session; a second SIP
   outcome from the dialer is refused; `gethostbyname` is blocked too.

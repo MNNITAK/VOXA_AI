@@ -180,7 +180,8 @@ in full, and never if the caller left or synthesis broke.
 
 A dialled call's session exists while the phone rings (`await_answer=True`).
 Until `mark_answered()` nothing is spoken, caller audio (ringback, carrier
-announcements) is dropped and the silence clock does not run.
+announcements) is dropped and the silence clock does not run. STT is opened at
+the answer, not before: providers close a socket that gets no audio.
 
 ---
 

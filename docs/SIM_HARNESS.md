@@ -32,6 +32,8 @@ async def test_fee_question():
 - `say` waits for the agent to finish. `Interrupt` talks over it. `Do(fn)` runs a hook mid-call.
 - DTMF: `on_session=lambda session, line: line.on("sip_dtmf_received", handler)` receives the same
   event shape as `livekit.rtc.Room`. Connector tools: `connector_dispatcher=`.
+- Simulated STT transcribes only the audio it received and closes a socket that gets none for 10 s.
+  `ring_s=25` (also in scenarios) makes the phone ring first; `stt_connect_s` delays the socket.
 - `Latency(...)` models providers; `line.down.add("sim_llm")` is an outage.
 - In virtual time wrap database access in `with real_io():`. It covers the current task only; other
   connections raise `NetworkBlocked`.
