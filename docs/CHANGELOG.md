@@ -59,8 +59,9 @@ Newest first.
   One said before the caller had heard what was asked never is. If noise hides
   when it was said, the agent repeats the question (at most twice in a row)
   instead of ignoring the caller.
-- engine: bursts of noise no longer hold a caller's finished turn open for up to
-  30 s (`max_turn_ms`): voice without new words for 2 s ends it.
+- engine: bursts of noise no longer hold a lone "haan" open for up to 30 s
+  (`max_turn_ms`). Other turns end as before.
+- engine: logs the STT lag of each turn (end of speech to the final).
 - engine: no silence prompts during PIN capture, which now expires; key presses
   reset the idle clock.
 - worker: a call the engine ends is hung up on the callee's side too, once the

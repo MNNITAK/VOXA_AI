@@ -30,8 +30,8 @@ import time
 
 import pytest
 
-from core.config.schemas import TurnDetectionConfig
-from core.engine.turn import TurnDetector, ends_in_number, looks_complete
+from core.config.schemas import BargeInConfig, TurnDetectionConfig
+from core.engine.turn import BargeInGate, TurnDetector, ends_in_number, looks_complete
 from core.engine.vad import VADResult, VADState
 from core.providers.base import Transcript
 
@@ -531,32 +531,101 @@ def test_agent_activity_does_not_touch_endpointing_silence():
 
 
 # --------------------------------------------------------------------------- #
-#  Voice without words
+#  Voice without words: ends a lone backchannel, and nothing else
 # --------------------------------------------------------------------------- #
 
 
-def _under_noise(det: TurnDetector, text: str, *, interims: bool, for_ms: int) -> str | None:
-    """``text`` arrives, then bursts keep the VAD latched. The commit reason, if any."""
-    if interims:
-        det.on_transcript(Transcript(text=text, is_final=False))
-    det.on_transcript(Transcript(text=text, is_final=True, endpoint=True))
-    for _ in range(0, for_ms, 200):
-        advance(det, 200)
-        # A burst cancels the provider's endpoint: somebody is speaking.
+def _lone_detector() -> TurnDetector:
+    """As the session builds it: told what a backchannel is."""
+    return TurnDetector(config=TurnDetectionConfig(), is_backchannel=BargeInGate(BargeInConfig()).is_backchannel)
+
+
+def _voice(det: TurnDetector, for_ms: int) -> str | None:
+    """The VAD hears a voice without a break. The text of the turn, if it is closed."""
+    for _ in range(0, for_ms, 100):
+        advance(det, 100)
         det.on_vad(speech(consecutive_speech=5))
         if (decision := det.evaluate()).should_commit:
-            return decision.reason
+            return decision.text
     return None
 
 
-def test_noise_does_not_hold_a_finished_turn_open() -> None:
-    assert _under_noise(detector(), "Friday at four.", interims=True, for_ms=1_800) is None
-    assert _under_noise(detector(), "Friday at four.", interims=True, for_ms=2_400) == "wordless_voice"
+def _hear(det: TurnDetector, text: str, *, final: bool = False) -> None:
+    det.on_transcript(Transcript(text=text, is_final=final, endpoint=final))
 
 
-def test_without_interims_a_caller_who_goes_on_is_given_longer() -> None:
-    """Their next words come only when they pause."""
-    assert _under_noise(detector(), "Haan.", interims=False, for_ms=3_800) is None
-    assert _under_noise(detector(), "Haan.", interims=False, for_ms=4_400) == "wordless_voice"
-    long = "So what happened on Friday was this."
-    assert _under_noise(detector(), long, interims=False, for_ms=9_000) is None
+@pytest.mark.parametrize("text", ["Haan.", "ji", "theek hai"])
+def test_noise_does_not_hold_a_lone_backchannel_open(text) -> None:
+    det = _lone_detector()
+    _hear(det, text)
+    _hear(det, text, final=True)
+    assert _voice(det, 1_800) is None
+    assert _voice(det, 400) == text
+
+
+def test_digits_that_join_into_one_word_are_still_coming() -> None:
+    det = _lone_detector()
+    number = "9876543210"
+    for n in range(1, len(number) + 1):
+        _hear(det, f"My number is {number[:n]}")
+        assert _voice(det, 600) is None
+    det = _lone_detector()
+    _hear(det, "Send 5500")
+    assert _voice(det, 2_300) is None
+    _hear(det, "Send 5550 rupees")
+    assert det.current_text == "Send 5550 rupees"
+
+
+@pytest.mark.parametrize("interims", [True, False])
+@pytest.mark.parametrize("text", ["I want to", "Pay Ravi.", "Haan lekin", "Yes, send it."])
+def test_a_pause_an_umm_or_a_slow_provider_does_not_split_a_sentence(text, interims) -> None:
+    det = _lone_detector()
+    if interims:
+        _hear(det, text)
+    _hear(det, text, final=True)
+    assert _voice(det, 12_000) is None
+    _hear(det, "on Friday.")
+    assert det.current_text == f"{text} on Friday."
+
+
+def test_after_a_failover_to_finals_only_the_longer_limit_applies() -> None:
+    det = _lone_detector()
+    _hear(det, "haan")
+    det.reset()
+    det.on_stt_stream()
+    _hear(det, "haan", final=True)
+    assert _voice(det, 4_000) is None
+
+
+def test_haan_ji_and_then_a_long_sentence() -> None:
+    sentence = "main Friday ko aana chahta hoon lekin paise abhi mat bhejna please."
+    # Finals only: 4.5 s of speech, then the silence the provider waits for, then transport.
+    det = _lone_detector()
+    det.on_vad(speech(started=True))
+    _hear(det, "Haan ji,", final=True)
+    assert _voice(det, 4_500 + 1_000) is None
+    _hear(det, sentence, final=True)
+    assert det.current_text == f"Haan ji, {sentence}"
+    # With interims, words keep coming.
+    det = _lone_detector()
+    _hear(det, "Haan ji,")
+    words = sentence.split()
+    for n in range(1, len(words) + 1):
+        _hear(det, " ".join(["Haan ji,", *words[:n]]))
+        assert _voice(det, 4_500 // len(words)) is None
+
+
+def test_stt_lag_runs_from_the_last_voiced_frame_to_the_final() -> None:
+    det = _lone_detector()
+    det.on_vad(speech(started=True))
+    det._last_voiced_at -= 0.7
+    det.on_vad(speech(is_speech=False, ended=True))
+    _hear(det, "Friday at four.", final=True)
+    advance(det, 3_000)
+    decision = det.evaluate()
+    assert decision.should_commit and decision.stt_lag_ms == pytest.approx(700, abs=20)
+    # Somebody still speaking: no telling when these words ended.
+    det.on_vad(speech(started=True))
+    _hear(det, "haan", final=True)
+    advance(det, 9_000)
+    assert det.evaluate().stt_lag_ms is None

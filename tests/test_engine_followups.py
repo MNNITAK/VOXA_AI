@@ -12,7 +12,7 @@ import pytest
 from core.config.prompt import NON_NEGOTIABLE
 from core.engine.events import EventType
 from core.engine.session import SessionState, VoiceSession
-from core.providers.base import AudioChunk, AudioFormat, ProviderError
+from core.providers.base import AudioChunk, AudioFormat, ProviderError, Transcript
 from tests import fakes
 from tests.fakes import quiet, speech, tone
 from tests.test_engine import (  # noqa: F401 - _clean_state is an autouse fixture
@@ -342,6 +342,34 @@ async def test_stt_cost_follows_the_audio_sent_and_the_provider_serving():
         summary = session.metrics.summary()
         assert summary["cost"]["stt"] > 0
         assert summary["stt_audio_s"] == pytest.approx(12.0)
+
+
+async def test_a_new_stt_stream_is_not_assumed_to_send_interims():
+    session = VoiceSession("finals-only", build_config(first_message="Hi."), CREDENTIALS)
+    session._media_ready = True
+    await session.start()
+    async with running(session):
+        session.turn_detector.on_transcript(Transcript(text="haan", is_final=False))
+        assert session.turn_detector._streams_interims
+        fakes.FakeSTT.fail = True
+        await session._reopen_stt()
+        assert session.stt_chain.active_provider == "backup_stt"
+        assert not session.turn_detector._streams_interims
+
+
+async def test_the_stt_lag_of_a_turn_is_logged_without_its_words(caplog):
+    caplog.set_level("INFO", logger="core.engine.session")
+    session = VoiceSession("lag", build_config(first_message=""), CREDENTIALS)
+    session._media_ready = True
+    await session.start()
+    async with running(session):
+        await feed(session, speech(600))
+        await feed(session, quiet(900))
+        session.turn_detector.on_transcript(Transcript(text="Friday at four.", is_final=True, endpoint=True))
+        await live_quiet(session, lambda: "stt lag" in caplog.text, timeout=3)
+    lines = [r.getMessage() for r in caplog.records if "stt lag" in r.getMessage()]
+    assert len(lines) == 1 and "fake_stt" in lines[0]
+    assert "Friday" not in lines[0]
 
 
 # --------------------------------------------------------------------------- #

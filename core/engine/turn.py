@@ -21,6 +21,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -98,6 +99,9 @@ class TurnDecision:
     #: When the first and the last word of :attr:`text` arrived.
     first_word_at: float = 0.0
     last_word_at: float = 0.0
+    #: The caller's last voiced frame → the final transcript. None if unknown:
+    #: no final, no voice, or a voice still going when it came.
+    stt_lag_ms: float | None = None
 
 
 @dataclass
@@ -106,6 +110,8 @@ class TurnDetector:
 
     config: TurnDetectionConfig
     state: TurnState = TurnState.IDLE
+    #: Is this text only a listening noise ("haan")?
+    is_backchannel: Callable[[str], bool] | None = None
 
     _final_segments: list[str] = field(default_factory=list)
     _interim: str = ""
@@ -148,25 +154,26 @@ class TurnDetector:
     #: Last frame of this turn that sounded like speech. Unlike
     #: `_last_speech_at` it does not advance during the hangover.
     _last_voiced_at: float | None = None
+    _voice_now: bool = False
     _first_word_at: float = 0.0
     _last_word_at: float = 0.0
-    #: This call's STT sends words while the caller is still speaking.
+    #: The current STT stream sends words while the caller is still speaking.
     _streams_interims: bool = False
+    _stt_lag_ms: float | None = None
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
     #: the reverse case where background noise keeps VAD latched on.
     VAD_DISAGREEMENT_GRACE_MS: float = 400.0
 
-    #: Voice without new words for this long is not the caller going on, so it
-    #: does not keep their turn open. Otherwise bursts of noise, each of which
-    #: cancels the provider's endpoint, can hold it until ``max_turn_ms``.
-    WORDLESS_VOICE_MS: float = 2_000.0
-    #: The same for an STT that sends only finals: there, a whole sentence can be
-    #: on its way. Longer, and only after a few words, which somebody in the
-    #: middle of a long explanation has usually passed.
-    WORDLESS_VOICE_FINALS_ONLY_MS: float = 4_000.0
-    FEW_WORDS: int = 3
+    #: A lone "haan" with voice but no new words after it for this long is over:
+    #: the voice is noise, each burst of which cancels the provider's endpoint.
+    #: Only then. Anybody else may be pausing, or their digits joining into one
+    #: word, and is left to finish.
+    LONE_BACKCHANNEL_MS: float = 2_000.0
+    #: The same for an STT that sends only finals: a whole sentence may follow,
+    #: and its words come only once it is over.
+    LONE_BACKCHANNEL_FINALS_ONLY_MS: float = 8_000.0
 
     #: After committing a turn, how long a provider endpoint alone is not
     #: trusted to commit another. Stops one continuous utterance being
@@ -188,7 +195,8 @@ class TurnDetector:
         self._audio_silence_ms = 0.0 if result.is_speech else self._audio_silence_ms + delta
 
         self._vad_hangover = result.state_after is VADState.STOPPING
-        if result.state_after is VADState.SPEAKING:
+        self._voice_now = result.state_after is VADState.SPEAKING
+        if self._voice_now:
             self._last_voiced_at = now
 
         # The caller started talking again, so the provider's end-of-utterance
@@ -245,6 +253,10 @@ class TurnDetector:
         words_before = len(self.current_text.split())
         if transcript.is_final:
             self._final_segments.append(transcript.text.strip())
+            voiced_at = None if self._voice_now else self._last_voiced_at
+            self._stt_lag_ms = (
+                (time.monotonic() - voiced_at) * 1000 if voiced_at is not None else None
+            )
             self._interim = ""
             if transcript.endpoint:
                 self._provider_endpoint = True
@@ -256,6 +268,10 @@ class TurnDetector:
             self._last_word_at = time.monotonic()
             if not words_before:
                 self._first_word_at = self._last_word_at
+
+    def on_stt_stream(self) -> None:
+        """Transcription moved to a new stream, perhaps of another provider."""
+        self._streams_interims = False
 
     def _begin_turn(self, now: float) -> None:
         self._final_segments.clear()
@@ -305,17 +321,14 @@ class TurnDetector:
         if not text:
             return TurnDecision()
 
-        if self._vad_speech:
-            wordless_ms = (now - self._last_word_at) * 1000
-            if self._streams_interims:
-                noise = wordless_ms >= max(self.WORDLESS_VOICE_MS, self._endpoint_floor_ms(text))
-            else:
-                noise = (
-                    wordless_ms >= self.WORDLESS_VOICE_FINALS_ONLY_MS
-                    and len(text.split()) <= self.FEW_WORDS
-                )
-            if noise:
-                return self._commit(text, "wordless_voice", duration_ms)
+        if self._vad_speech and self.is_backchannel is not None:
+            limit_ms = (
+                self.LONE_BACKCHANNEL_MS
+                if self._streams_interims
+                else self.LONE_BACKCHANNEL_FINALS_ONLY_MS
+            )
+            if (now - self._last_word_at) * 1000 >= limit_ms and self.is_backchannel(text):
+                return self._commit(text, "lone_backchannel", duration_ms)
 
         # The provider reported end-of-utterance. It is faster than our own
         # timer and worth acting on - but it is *evidence*, not a verdict.
@@ -428,7 +441,9 @@ class TurnDetector:
             endpoint_ms=(self._last_commit_at - voiced_at) * 1000 if voiced_at is not None else 0.0,
             first_word_at=self._first_word_at,
             last_word_at=self._last_word_at,
+            stt_lag_ms=self._stt_lag_ms,
         )
+        self._stt_lag_ms = None
         self._final_segments.clear()
         self._interim = ""
         self._provider_endpoint = False
@@ -480,6 +495,7 @@ class TurnDetector:
         self._audio_silence_ms = 0.0
         self._vad_hangover = False
         self._last_voiced_at = None
+        self._stt_lag_ms = None
 
 
 def looks_complete(text: str) -> bool:

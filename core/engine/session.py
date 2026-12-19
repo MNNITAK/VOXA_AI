@@ -197,8 +197,10 @@ class VoiceSession:
             sample_rate=self.input_format.sample_rate,
             frame_ms=FRAME_MS,
         )
-        self.turn_detector = TurnDetector(config.turn_detection)
         self.barge_in = BargeInGate(config.barge_in)
+        self.turn_detector = TurnDetector(
+            config.turn_detection, is_backchannel=self.barge_in.is_backchannel
+        )
 
         # Per-frame VAD diagnostics. A buffer, not a client: it never awaits,
         # never opens a socket and never touches the database, so the audio
@@ -721,6 +723,12 @@ class VoiceSession:
             return
         decision = self.turn_detector.evaluate()
         if decision.should_commit:
+            if decision.stt_lag_ms is not None:
+                # To check STT_LAG_S against real calls. No words here.
+                logger.info(
+                    "call %s: stt lag %.0f ms (%s, %s)",
+                    self.call_id, decision.stt_lag_ms, self.stt_chain.active_provider, decision.reason,
+                )
             backchannel = self.barge_in.is_backchannel(decision.text)
             if backchannel and self._agent_audible:
                 # "Haan" while the agent talks means "go on", so it is not a
@@ -865,6 +873,7 @@ class VoiceSession:
         if self._stt_caught_up_at == self._stt_opened_at:
             self._stt_caught_up_at = time.monotonic()
         self._stt_stream = stream
+        self.turn_detector.on_stt_stream()
         self._stt_reader = asyncio.create_task(
             self._stt_read_loop(stream), name=f"stt-{self.call_id}"
         )
