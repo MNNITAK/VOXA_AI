@@ -136,6 +136,9 @@ class CallStatus(StrEnum):
     FAILED = "failed"
     NO_ANSWER = "no_answer"
     BUSY = "busy"
+    #: The callee pressed decline. Kept apart from ``failed`` so that nothing
+    #: redials somebody who said no.
+    DECLINED = "declined"
     CANCELED = "canceled"
     TRANSFERRED = "transferred"
 
@@ -149,6 +152,7 @@ _TERMINAL_STATUSES = frozenset(
         CallStatus.COMPLETED,
         CallStatus.FAILED,
         CallStatus.NO_ANSWER,
+        CallStatus.DECLINED,
         CallStatus.BUSY,
         CallStatus.CANCELED,
         CallStatus.TRANSFERRED,
