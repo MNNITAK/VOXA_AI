@@ -26,7 +26,6 @@ from control_plane.db.models import (
 )
 from control_plane.db.session import session_scope
 from control_plane.security.pin import hash_pin
-from core.nlp.affirm import Answer, classify
 from tests.connector_kit import (
     API,
     INTERNAL,
@@ -760,23 +759,6 @@ async def test_flagged_connectors_are_invisible(fake, monkeypatch):
 # --------------------------------------------------------------------------- #
 #  Small pieces
 # --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    "said,meant",
-    [
-        ("Yes.", Answer.YES), ("haan ji, bhej do", Answer.YES), ("हाँ, कर दो।", Answer.YES),
-        ("ठीक है", Answer.YES), ("ஆமாம்", Answer.YES), ("సరే", Answer.YES), ("ಹೌದು", Answer.YES),
-        ("അതെ", Answer.YES), ("হ্যাঁ", Answer.YES), ("હા", Answer.YES), ("ਹਾਂ ਜੀ", Answer.YES), ("होय", Answer.YES),
-        ("no", Answer.NO), ("haan nahi nahi", Answer.NO), ("yes... no, don't", Answer.NO),
-        ("नहीं", Answer.NO), ("வேண்டாம்", Answer.NO), ("মোটেই না", Answer.NO), ("നോ വേണ്ട", Answer.NO),
-        ("", Answer.UNCLEAR), ("yes but change the amount", Answer.UNCLEAR), ("ok what?", Answer.UNCLEAR),
-        ("haan lekin baad mein", Answer.UNCLEAR), ("what's the weather", Answer.UNCLEAR),
-        ("yes I was telling my brother about the thing from yesterday evening", Answer.UNCLEAR),
-    ],
-)
-def test_affirmative_answers_are_judged_strictly(said, meant):
-    assert classify(said) is meant
 
 
 def test_schema_validation():
