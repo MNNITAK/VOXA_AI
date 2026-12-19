@@ -44,7 +44,8 @@ class AgentOut(BaseModel):
     ready: bool = True
     missing_credentials: dict[str, list[str]] = Field(default_factory=dict)
     #: For admins: the agent works, but something it relies on has no backup.
-    warnings: list[str] = Field(default_factory=list)
+    #: ``{code, provider, language}``; the dashboard has the words.
+    warnings: list[dict[str, str]] = Field(default_factory=list)
 
 
 class CredentialIn(BaseModel):

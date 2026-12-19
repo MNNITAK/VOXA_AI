@@ -247,7 +247,7 @@ async def test_a_deepgram_key_is_all_the_stt_backup_needs(client, monkeypatch):
     created = await client.post(f"{API}/agents", json={"name": "One ear", "config": config})
     agent_id = created.json()["id"]
     for (warning,) in await warnings():
-        assert "no backup" in warning and "Deepgram key" in warning
+        assert (warning["code"], warning["provider"]) == ("stt_backup_needs_key", "Sarvam AI")
 
     await store("deepgram")
     assert await warnings() == ([], [])

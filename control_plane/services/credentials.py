@@ -275,28 +275,30 @@ def _usable(rows: Iterable[Credential]) -> set[str]:
     }
 
 
-def stt_backup_warning(config: AgentConfig, usable: set[str]) -> str | None:
-    """Why a failing STT provider would end this agent's calls, or ``None``."""
+def stt_backup_warning(config: AgentConfig, usable: set[str]) -> dict[str, str] | None:
+    """Why a failing STT provider would end this agent's calls, or ``None``.
+
+    The dashboard words it: ``warnings.<code>`` in ``dashboard/messages``.
+    """
     chain = [link.provider for link in with_stt_backup(config).stt.enabled_links()]
     serving = [provider for provider in dict.fromkeys(chain) if provider in usable]
     if len(serving) > 1:
         return None
-    if not serving:
-        return "Speech recognition has no working key. Calls cannot run. Check the Credentials page."
-    name = next(info.name for info in registry.catalogue(Modality.STT) if info.id == serving[0])
-    warning = (
-        f"Speech recognition has no backup: only {name} is available. If it fails during a "
-        "call, the agent apologises and hangs up."
-    )
     spoken = languages.get(config.language.input_language)
-    if STTProviderId.DEEPGRAM in usable:
-        if STTProviderId.DEEPGRAM not in spoken.provider_codes:
-            return f"{warning} Deepgram does not cover {spoken.name}."
-        return f"{warning} Deepgram is switched off for this agent."
-    return f"{warning} Add a working Deepgram key on the Credentials page to switch the backup on."
+    if not serving:
+        code, name = "stt_no_key", ""
+    else:
+        name = next(info.name for info in registry.catalogue(Modality.STT) if info.id == serving[0])
+        if STTProviderId.DEEPGRAM not in usable:
+            code = "stt_backup_needs_key"
+        elif STTProviderId.DEEPGRAM not in spoken.provider_codes:
+            code = "stt_backup_not_for_language"
+        else:
+            code = "stt_backup_off"
+    return {"code": code, "provider": name, "language": spoken.name}
 
 
-async def platform_warnings(session: AsyncSession) -> list[str]:
+async def platform_warnings(session: AsyncSession) -> list[dict[str, str]]:
     """What an admin should know about the keys every agent shares."""
     rows = (await session.execute(select(Credential).where(Credential.is_active))).scalars().all()
     warning = stt_backup_warning(AgentConfig(name="default"), _usable(rows))

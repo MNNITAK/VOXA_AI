@@ -12,6 +12,7 @@ import { useAsync } from "@/lib/hooks";
 
 export default function SettingsPage() {
   const t = useTranslations("pages.settings");
+  const warn = useTranslations("warnings");
   const health = useAsync(() => api.meta.health(), [], { pollMs: 30_000 });
   const languages = useAsync(() => api.meta.languages(), []);
   const credentials = useAsync(() => api.credentials.list(), []);
@@ -138,11 +139,11 @@ export default function SettingsPage() {
               className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3"
             >
               <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
-                Working, but at risk
+                {warn("title")}
               </p>
               <ul className="space-y-1 text-xs text-[var(--warn)] leading-relaxed">
                 {data.warnings.map((warning) => (
-                  <li key={warning}>· {warning}</li>
+                  <li key={warning.code}>· {warn(warning.code, { ...warning })}</li>
                 ))}
               </ul>
             </div>

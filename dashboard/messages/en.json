@@ -63,6 +63,13 @@
       "settings": "System settings"
     }
   },
+  "warnings": {
+    "title": "Working, but at risk",
+    "stt_no_key": "Speech recognition has no working key. Calls cannot run. Check the Credentials page.",
+    "stt_backup_needs_key": "Speech recognition has no backup: only {provider} is available. If it fails during a call, the agent apologises and hangs up. Add a working Deepgram key on the Credentials page to switch the backup on.",
+    "stt_backup_not_for_language": "Speech recognition has no backup: only {provider} is available, because Deepgram does not cover {language}. If it fails during a call, the agent apologises and hangs up.",
+    "stt_backup_off": "Speech recognition has no backup: only {provider} is available, because Deepgram is switched off for this agent. If it fails during a call, the agent apologises and hangs up."
+  },
   "beta": {
     "numbersTitle": "+91 numbers only in this beta",
     "numbersBody": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",

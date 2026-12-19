@@ -357,6 +357,7 @@ function NavLink({
 
 function HealthSummary() {
   const t = useTranslations("shell");
+  const warn = useTranslations("warnings");
   const { data: health } = useAsync(() => api.meta.health(), []);
   if (!health) return null;
 
@@ -374,8 +375,8 @@ function HealthSummary() {
             : t("systemReady")}
       </span>
       {health.warnings.map((warning) => (
-        <span key={warning} className="mt-1 block pl-4 text-[11px] text-[var(--warn)]">
-          {warning}
+        <span key={warning.code} className="mt-1 block pl-4 text-[11px] text-[var(--warn)]">
+          {warn(warning.code, { ...warning })}
         </span>
       ))}
       {health.problems.length > 0 && (
