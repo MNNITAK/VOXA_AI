@@ -6,19 +6,19 @@
  *
  * A server component so it can carry its own <title> and load its own
  * typeface. The console runs on a system stack; the landing page is the one
- * surface a stranger judges on looks, so it gets Manrope — self-hosted by
- * next/font at build time rather than fetched from Google at runtime, which
- * keeps the page free of third-party requests.
+ * surface a stranger judges on looks, so it gets Manrope. The file is in the
+ * repository (Latin subset, SIL OFL, see fonts/OFL.txt), so neither the build
+ * nor the visitor's browser needs Google to be reachable.
  */
 
 import type { Metadata } from "next";
-import { Manrope } from "next/font/google";
+import localFont from "next/font/local";
 
 import { Landing } from "@/components/funnel/Landing";
 
-const manrope = Manrope({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+const manrope = localFont({
+  src: "./fonts/Manrope-latin-variable.woff2",
+  weight: "200 800",
   display: "swap",
 });
 

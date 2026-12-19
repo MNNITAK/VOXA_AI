@@ -4,15 +4,18 @@
 
 import { AlertTriangle, RotateCcw, ScrollText } from "lucide-react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   CardHeader,
   EmptyState,
+  ErrorState,
   Skeleton,
   Tabs,
   useToast,
@@ -22,6 +25,7 @@ import { dateTime, latency, percent, relativeTime } from "@/lib/format";
 import { useAsync } from "@/lib/hooks";
 
 export default function LogsPage() {
+  const t = useTranslations("pages.logs");
   const toast = useToast();
   const [tab, setTab] = useState("failures");
 
@@ -45,8 +49,8 @@ export default function LogsPage() {
   return (
     <>
       <PageHeader
-        title="Logs"
-        description="Failed calls and provider incidents, so problems can be diagnosed without shelling into the worker."
+        title={t("title")}
+        description={t("description")}
       />
 
       <Tabs
@@ -79,6 +83,8 @@ export default function LogsPage() {
                   <Skeleton key={i} className="h-12" />
                 ))}
               </div>
+            ) : failures.error && !failures.data ? (
+              <ErrorState message={failures.error} onRetry={failures.reload} />
             ) : !failures.data?.length ? (
               <EmptyState
                 icon={<ScrollText className="h-8 w-8" />}
@@ -119,7 +125,9 @@ export default function LogsPage() {
 
         {tab === "providers" && (
           <Card padded={false}>
-            {!problematic.length ? (
+            {health.error && !health.data ? (
+              <ErrorState message={health.error} onRetry={health.reload} />
+            ) : !problematic.length ? (
               <EmptyState
                 icon={<ScrollText className="h-8 w-8" />}
                 title="No provider incidents"
@@ -159,11 +167,9 @@ export default function LogsPage() {
                         </p>
                       )}
                     </div>
-                    <Link href="/providers">
-                      <Button size="sm" variant="ghost">
-                        Inspect
-                      </Button>
-                    </Link>
+                    <ButtonLink href="/providers" size="sm" variant="ghost">
+                      Inspect
+                    </ButtonLink>
                   </div>
                 ))}
               </div>

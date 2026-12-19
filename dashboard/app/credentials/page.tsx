@@ -10,14 +10,17 @@
  */
 
 import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { ProviderTabs } from "@/components/layout/ProviderTabs";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
   Card,
   CardHeader,
+  ErrorState,
   Field,
   Input,
   Modal,
@@ -32,8 +35,9 @@ import { useAsync } from "@/lib/hooks";
 import type { CredentialStatus } from "@/lib/types";
 
 export default function CredentialsPage() {
+  const t = useTranslations("pages.credentials");
   const toast = useToast();
-  const { data, loading, reload } = useAsync(() => api.credentials.list(), []);
+  const { data, loading, error, reload } = useAsync(() => api.credentials.list(), []);
 
   const [editing, setEditing] = useState<CredentialStatus | null>(null);
   const [secret, setSecret] = useState("");
@@ -114,14 +118,16 @@ export default function CredentialsPage() {
   return (
     <>
       <PageHeader
-        title="Credentials"
-        description="Provider API keys, encrypted at rest with AES-128 + HMAC. Nothing is hardcoded in the codebase."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Badge tone="accent">
             <ShieldCheck className="h-3 w-3" /> {configured.length} configured
           </Badge>
         }
       />
+
+      <ProviderTabs />
 
       <Card className="mb-4 border-[rgba(56,189,248,0.25)] bg-[var(--info-soft)]">
         <p className="text-xs text-[var(--info)] leading-relaxed">
@@ -137,6 +143,10 @@ export default function CredentialsPage() {
             <Skeleton key={i} className="h-32" />
           ))}
         </div>
+      ) : error && !data ? (
+        <Card>
+          <ErrorState message={error} onRetry={reload} />
+        </Card>
       ) : (
         <div className="space-y-6">
           {configured.length > 0 && (

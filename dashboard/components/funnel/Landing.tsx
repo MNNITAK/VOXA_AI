@@ -26,13 +26,6 @@ import { useEffect, useState } from "react";
 
 import { cx } from "@/components/ui";
 
-/* -------------------------------------------------------------------------
- *  Commercials. Kept together so a price change is one edit.
- * ---------------------------------------------------------------------- */
-
-const RATE = "$0.045";
-const MIN_TOP_UP = "₹500";
-
 /** Where every "create an agent" button goes. The gate is the next step. */
 const SIGNUP = "/start/signup";
 
@@ -117,8 +110,7 @@ const AFTER_STEPS = [
   { label: "Describe your business", time: "2 min" },
   { label: "Hear your agent on a real call", time: "1 min" },
   { label: "Configure it yourself", time: "10 min" },
-  { label: "Buy a phone number", time: "1 min" },
-  { label: "Add credits", time: "1 min" },
+  { label: "Point a phone number at it", time: "1 min" },
   { label: "Start receiving calls", time: "today" },
 ];
 
@@ -231,7 +223,7 @@ const INDUSTRIES = [
 const STEPS = [
   { title: "Tell us about your business", sub: "A paragraph in plain English is the whole brief." },
   { title: "Get your first call", sub: "VOXA rings your phone so you can hear your agent." },
-  { title: "Make it yours", sub: "Pick a number, top up the wallet, go live." },
+  { title: "Make it yours", sub: "Choose its voice and languages, then give it a number." },
   { title: "Let it work", sub: "Calls answered, records written, you get the summary." },
 ];
 
@@ -309,6 +301,21 @@ const tag = (hue: number) => ({
   color: `oklch(45% 0.13 ${hue})`,
 });
 
+const PRODUCTS = [
+  {
+    name: "Voxa Business",
+    status: "Ready to try",
+    hue: 150,
+    desc: "Phone agents that answer and call your customers in Indian languages, and keep a transcript, a summary and a contact record for every conversation.",
+  },
+  {
+    name: "Voxa Personal",
+    status: "Coming during the beta",
+    hue: 40,
+    desc: "Your own assistant on the phone. Call it to note things down; it calls you with reminders and wake-ups, and works through a list while you sleep.",
+  },
+];
+
 const CRM_ROWS = [
   { name: "Rahul Sharma", want: "Root canal consultation", status: "Hot lead", time: "4:32 PM", hue: 40 },
   { name: "Ananya Iyer", want: "Cleaning, asked about Saturday", status: "Booked", time: "3:58 PM", hue: 150 },
@@ -325,7 +332,7 @@ const RECORD_FIELDS = [
       '"Customer wants a root canal consultation and requested an appointment this Saturday. Asked whether EMI is available."',
   },
   { label: "Appointment", value: "Saturday 11:00 AM — pending confirmation" },
-  { label: "Conversation history", value: "2 calls · first contact 9 Aug · transcript and recording saved" },
+  { label: "Conversation history", value: "2 calls · first contact 9 Aug · transcript saved" },
 ];
 
 const LIVE_CALLS = [
@@ -341,7 +348,7 @@ const CONTROLS = [
   { title: "Greeting", help: "How it answers the phone.", value: "Custom" },
   { title: "Memory", help: "What it remembers about callers.", value: "4 fields" },
   { title: "Knowledge", help: "Information about your business.", value: "12 notes" },
-  { title: "Working hours", help: "When it answers calls.", value: "Mon–Sat, 24h" },
+  { title: "Call length", help: "When a call ends by itself.", value: "10 minutes" },
   { title: "Human handoff", help: "When it should transfer to you.", value: "Complaints" },
 ];
 
@@ -387,31 +394,30 @@ const TRAD_COSTS = [
 
 const INCLUDED = [
   "Agent builder and training",
-  "Business phone number",
   "Customer records and call history",
   "Live monitoring and analytics",
-  "Automatic provider failover",
+  "A spare language model",
 ];
 
 const TRUST_ITEMS = [
   {
     title: "Your data stays yours",
-    desc: "Call recordings, transcripts and customer records belong to your business and are never sold or shared.",
+    desc: "Transcripts and customer records belong to your business and are not sold. Outside speech and language services process your calls so that the agent can talk.",
     c: "oklch(65% 0.15 300)",
   },
   {
     title: "Encrypted at rest",
-    desc: "Provider credentials live in an encrypted vault, and there is no endpoint anywhere that hands a stored secret back.",
+    desc: "Provider credentials live in an encrypted vault and are never shown in the dashboard.",
     c: "oklch(68% 0.15 45)",
   },
   {
-    title: "Every modality has a backup",
-    desc: "Speech, voice and language each run as an ordered chain, so one vendor having a bad day does not take your phone down.",
+    title: "A spare language model",
+    desc: "If the main language model fails during a call, a second one takes over. Speech and voice depend on one provider today.",
     c: "oklch(64% 0.13 200)",
   },
   {
-    title: "Failover is already warmed up",
-    desc: "A provider that fails once is benched for the calls that follow, rather than being rediscovered by every caller in the queue.",
+    title: "Failures are remembered",
+    desc: "A language model that fails is rested for the calls that follow, rather than being tried again by every caller.",
     c: "oklch(62% 0.14 145)",
   },
   {
@@ -426,11 +432,11 @@ const TRUST_ITEMS = [
   },
 ];
 
-const FOOTER_COLS = [
-  { title: "Product", links: ["Agent builder", "Customer records", "Live monitoring", "Phone numbers"] },
-  { title: "Use cases", links: ["Clinics", "Real estate", "Restaurants", "Education"] },
-  { title: "Company", links: ["About", "Customers", "Careers", "Contact"] },
-  { title: "Legal", links: ["Privacy", "Terms", "Security", "Status"] },
+const FOOTER_LINKS = [
+  ["How it works", "#how"],
+  ["Use cases", "#usecases"],
+  ["Pricing", "#pricing"],
+  ["Safety", "#trust"],
 ];
 
 /* -------------------------------------------------------------------------
@@ -664,7 +670,7 @@ export function Landing() {
             href="#demo"
             className="hidden whitespace-nowrap rounded-full border border-[var(--v-line-strong)] bg-white px-5 py-2.5 text-sm font-semibold transition-colors hover:border-[var(--v-ink)] sm:inline-block"
           >
-            Talk to an agent
+            See a sample call
           </a>
           <Link
             href={SIGNUP}
@@ -693,14 +699,15 @@ export function Landing() {
               talk, put it on a phone number. That&apos;s the whole setup.
             </p>
             <p className="mt-3.5 text-base text-[var(--v-muted)]">
-              Calling starts at <strong className="text-[var(--v-ink)]">{RATE}/minute</strong>. No
-              setup fee, no maintenance contract.
+              Free during the beta.{" "}
+              <strong className="text-[var(--v-ink)]">+91 numbers only in this beta</strong>;
+              browser calls work from anywhere.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Pill href={SIGNUP} tone="dark">
                 Create my AI agent →
               </Pill>
-              <Pill href="#demo">Talk to an AI agent</Pill>
+              <Pill href="#demo">See a sample call</Pill>
             </div>
           </div>
 
@@ -724,7 +731,7 @@ export function Landing() {
               <div className="text-right">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[oklch(52%_0.14_145)]">
                   <LiveDot />
-                  Live
+                  Sample call
                 </div>
                 <div className="text-xs tabular-nums text-[var(--v-dim)]">{fmt(120 + cyclePos)}</div>
               </div>
@@ -741,6 +748,23 @@ export function Landing() {
               <span className="whitespace-nowrap text-xs text-[var(--v-muted)]">English · Hindi</span>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* ---- two products ---------------------------------------------- */}
+      <section id="products" className="px-6 pb-10 sm:px-10 lg:px-14">
+        <div className="mx-auto grid max-w-[1280px] gap-5 lg:grid-cols-2">
+          {PRODUCTS.map((p) => (
+            <div key={p.name} className="rounded-[22px] border border-[var(--v-line)] bg-white p-8">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-2xl font-bold tracking-[-0.02em]">{p.name}</h2>
+                <span className="rounded-full px-3 py-1 text-xs font-bold" style={tag(p.hue)}>
+                  {p.status}
+                </span>
+              </div>
+              <p className="mt-3 text-pretty leading-relaxed text-[var(--v-muted)]">{p.desc}</p>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -801,7 +825,7 @@ export function Landing() {
       <section id="demo" className="px-6 pb-24 sm:px-10 lg:px-14">
         <div className="mx-auto max-w-[1280px] rounded-[26px] bg-[var(--v-surface-2)] p-6 sm:p-10">
           <h2 className="text-balance text-3xl font-bold leading-[1.08] tracking-[-0.03em] sm:text-4xl lg:text-[48px]">
-            Don&apos;t take our word for it. Hear one.
+            See how one handles a call.
           </h2>
           <p className="mt-3 text-lg text-[var(--v-muted)]">
             Pick a voice and read how it handles a real call — then build your own and talk to it
@@ -859,7 +883,7 @@ export function Landing() {
                       : "border-[var(--v-ink)] bg-[var(--v-ink)] text-[#f7f6f4]",
                   )}
                 >
-                  {calling ? "Stop playback" : "Play this agent"}
+                  {calling ? "Pause" : "Play"}
                 </button>
               </div>
 
@@ -1021,18 +1045,16 @@ export function Landing() {
                   ))}
                 </div>
                 <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                  <div className="mb-3.5 text-sm font-bold">Add credits</div>
-                  <div className="mb-3.5 rounded-2xl bg-[var(--v-surface-3)] p-5">
-                    <div className="text-xs text-[var(--v-dim)]">Wallet balance</div>
-                    <div className="text-[34px] font-extrabold tracking-[-0.03em]">{MIN_TOP_UP}</div>
-                    <div className="mt-1 text-[13px] text-[var(--v-muted)]">≈ 130 minutes of calling</div>
-                  </div>
-                  <span className="block rounded-full bg-[var(--v-ink)] py-3 text-center text-sm font-semibold text-[#f7f6f4]">
-                    Add credits +
-                  </span>
-                  <div className="mt-2.5 text-center text-xs text-[var(--v-dim)]">
-                    Minimum top-up {MIN_TOP_UP}. No monthly fee.
-                  </div>
+                  <div className="mb-3.5 text-sm font-bold">Choose how it sounds</div>
+                  {CONTROLS.slice(0, 4).map((c) => (
+                    <div
+                      key={c.title}
+                      className="mb-2 flex items-center justify-between gap-2.5 rounded-xl border border-[rgba(13,12,11,0.12)] px-4 py-3 text-sm"
+                    >
+                      <span className="text-[var(--v-muted)]">{c.title}</span>
+                      <span className="font-semibold">{c.value}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -1042,7 +1064,7 @@ export function Landing() {
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-sm font-bold">Your AI employee is on duty</div>
                   <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[oklch(52%_0.14_145)]">
-                    <LiveDot />3 live calls
+                    <LiveDot />Sample data
                   </div>
                 </div>
                 <div className="mb-4 grid grid-cols-3 gap-3">
@@ -1060,7 +1082,7 @@ export function Landing() {
                       "repeating-linear-gradient(135deg, #f4f2ee, #f4f2ee 8px, #eceae4 8px, #eceae4 16px)",
                   }}
                 >
-                  calls answered this week — sample data
+                  calls answered this week
                 </div>
               </div>
             )}
@@ -1128,7 +1150,7 @@ export function Landing() {
         <div className="grid gap-5 rounded-[24px] bg-[var(--v-surface-2)] p-5 sm:p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <div className="overflow-hidden rounded-2xl border border-[var(--v-line)] bg-white">
             <div className="border-b border-[rgba(13,12,11,0.07)] px-5 py-4 text-sm font-bold">
-              Today&apos;s callers
+              Today&apos;s callers <span className="font-medium text-[var(--v-dim)]">(sample data)</span>
             </div>
             {CRM_ROWS.map((r, i) => (
               <div
@@ -1184,7 +1206,7 @@ export function Landing() {
                 Follow up tomorrow
               </span>
               <span className="rounded-full border border-[var(--v-line-strong)] px-5 py-2.5 text-[13px] font-semibold">
-                Play recording
+                Read transcript
               </span>
             </div>
           </div>
@@ -1201,7 +1223,7 @@ export function Landing() {
             <div className="mb-5 flex items-center justify-between gap-3">
               <div className="text-lg font-bold">Live calls</div>
               <div className="inline-flex items-center gap-1.5 text-[13px] text-[#b3ada3]">
-                <LiveDot colour="oklch(70% 0.16 145)" />3 in progress
+                <LiveDot colour="oklch(70% 0.16 145)" />Sample data
               </div>
             </div>
             <div className="flex flex-col gap-2.5">
@@ -1250,7 +1272,7 @@ export function Landing() {
       </Section>
 
       {/* ---- use cases --------------------------------------------------- */}
-      <Section id="usecases" title="Businesses already answering every call.">
+      <Section id="usecases" title="Where it helps.">
         <div className="grid gap-px overflow-hidden rounded-[22px] border border-[rgba(13,12,11,0.1)] bg-[rgba(13,12,11,0.1)] sm:grid-cols-2 lg:grid-cols-3">
           {USE_CASES.map((u) => (
             <div key={u.title} className="bg-[var(--v-bg)] px-7 py-8">
@@ -1266,7 +1288,7 @@ export function Landing() {
       <Section
         id="pricing"
         title="An AI employee costs less than you think."
-        lede="No developer. No setup fee. No maintenance contract. Pay only for the minutes your AI actually talks."
+        lede="No developer, no setup fee, no maintenance contract. The beta is free."
       >
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="rounded-[22px] bg-[var(--v-surface-4)] p-8">
@@ -1296,14 +1318,13 @@ export function Landing() {
             />
             <div className="relative">
               <div className="mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[#8d877e]">
-                Pay as you go
+                During the beta
               </div>
               <div className="text-[62px] font-extrabold leading-none tracking-[-0.04em]">
-                {RATE}
-                <span className="text-xl font-semibold text-[#b3ada3]">/min</span>
+                Free
               </div>
               <div className="mb-6 mt-3 text-[15px] text-[#b3ada3]">
-                One simple usage-based bill. Minimum top-up {MIN_TOP_UP}.
+                No card needed.
               </div>
               <div className="mb-7 flex flex-col gap-2.5">
                 {INCLUDED.map((i) => (
@@ -1367,7 +1388,7 @@ export function Landing() {
             <Pill href={SIGNUP} tone="dark">
               Create my AI employee →
             </Pill>
-            <Pill href="#demo">Hear an AI agent →</Pill>
+            <Pill href="#demo">See a sample call</Pill>
           </div>
           <div className="relative mt-5 text-sm text-[#8d877e]">No developer required.</div>
         </div>
@@ -1375,7 +1396,7 @@ export function Landing() {
 
       {/* ---- footer ------------------------------------------------------ */}
       <footer className="border-t border-[rgba(13,12,11,0.1)] px-6 pb-14 pt-12 sm:px-10 lg:px-14">
-        <div className="mx-auto grid max-w-[1280px] gap-7 sm:grid-cols-2 lg:grid-cols-[1.5fr_repeat(4,1fr)]">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-start justify-between gap-7">
           <div>
             <div className="mb-3 flex items-center gap-2.5">
               <Logo size={16} />
@@ -1386,16 +1407,19 @@ export function Landing() {
               developer required.
             </p>
           </div>
-          {FOOTER_COLS.map((col) => (
-            <div key={col.title} className="flex flex-col gap-2.5 text-sm text-[var(--v-muted)]">
-              <span className="mb-1 font-bold text-[var(--v-ink)]">{col.title}</span>
-              {col.links.map((link) => (
-                <a key={link} href="#" className="hover:text-black">
-                  {link}
-                </a>
-              ))}
-            </div>
-          ))}
+          <div className="flex flex-wrap gap-x-7 gap-y-2.5 text-sm text-[var(--v-muted)]">
+            {FOOTER_LINKS.map(([label, href]) => (
+              <a key={href} href={href} className="hover:text-black">
+                {label}
+              </a>
+            ))}
+            <Link href="/legal" className="hover:text-black">
+              Terms and privacy
+            </Link>
+            <Link href="/sign-in" className="hover:text-black">
+              Sign in
+            </Link>
+          </div>
         </div>
         <div className="mx-auto mt-10 max-w-[1280px] border-t border-[rgba(13,12,11,0.08)] pt-5 text-[13px] text-[var(--v-dim)]">
           © 2026 VOXA AI. All rights reserved.

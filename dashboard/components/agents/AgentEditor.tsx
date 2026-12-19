@@ -46,6 +46,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { isRtl } from "@/lib/format";
+import { useSession } from "@/lib/session";
 import type { AgentConfig, EnumOption, Language, ProviderInfo, Voice } from "@/lib/types";
 
 const TABS = [
@@ -82,8 +83,7 @@ export function AgentEditor({
   const [enums, setEnums] = useState<Record<string, EnumOption[]>>({});
   const [languages, setLanguages] = useState<Language[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [voices, setVoices] = useState<Voice[]>([]);
-  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [voiceList, setVoiceList] = useState<{ key: string; voices: Voice[] } | null>(null);
 
   const [preview, setPreview] = useState<{
     prompt: string;
@@ -111,15 +111,23 @@ export function AgentEditor({
   // Reload the voice catalogue whenever the TTS primary or language changes -
   // voice ids are provider-specific, so a stale list would offer invalid ones.
   const ttsPrimary = config.tts.links[0]?.provider;
+  const voicesKey = `${ttsPrimary}:${outputLanguage}`;
+  const loadingVoices = Boolean(ttsPrimary) && voiceList?.key !== voicesKey;
+  const voices = voiceList?.key === voicesKey ? voiceList.voices : [];
   useEffect(() => {
     if (!ttsPrimary) return;
-    setLoadingVoices(true);
+    let cancelled = false;
+    const settle = (voices: Voice[]) => {
+      if (!cancelled) setVoiceList({ key: voicesKey, voices });
+    };
     api.providers
       .voices(ttsPrimary, outputLanguage)
-      .then(setVoices)
-      .catch(() => setVoices([]))
-      .finally(() => setLoadingVoices(false));
-  }, [ttsPrimary, outputLanguage]);
+      .then(settle)
+      .catch(() => settle([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [ttsPrimary, outputLanguage, voicesKey]);
 
   const openPreview = async () => {
     try {
@@ -793,6 +801,8 @@ function ToolsTab({
   transferNumber: string | null;
   onTransferNumber: (value: string | null) => void;
 }) {
+  const { isAdmin } = useSession();
+  const hasWebhook = config.tools.some((tool) => tool.kind === "webhook");
   const [builtins, setBuiltins] = useState<Array<Record<string, unknown>>>([]);
 
   useEffect(() => {
@@ -880,65 +890,75 @@ function ToolsTab({
             <Input
               value={transferNumber ?? ""}
               onChange={(v) => onTransferNumber(v || null)}
-              placeholder="+14155550142"
+              placeholder="+918012345678"
             />
           </Field>
         </div>
       </Card>
 
-      <Card>
-        <CardHeader
-          title="Webhook tools"
-          subtitle="Point the agent at your own API — no code required."
-          action={
-            <Button size="sm" onClick={addWebhook}>
-              <Sparkles className="h-3 w-3" /> Add
-            </Button>
-          }
-        />
-        <div className="space-y-3">
-          {config.tools.filter((t) => t.kind === "webhook").length === 0 && (
-            <p className="py-6 text-center text-xs text-[var(--text-dim)]">
-              No webhook tools. Add one to let the agent look up or write data mid-call.
-            </p>
-          )}
-          {config.tools.map((tool, index) =>
-            tool.kind !== "webhook" ? null : (
-              <div key={index} className="space-y-2 rounded-lg border bg-[var(--surface-2)] p-3">
-                <div className="flex gap-2">
-                  <Input
-                    value={tool.name}
-                    onChange={(v) => updateTool(index, { name: v.replace(/[^a-z0-9_]/gi, "_") })}
+      {/* Webhooks are for admins. Others see the card only to remove a saved one,
+          without which the API refuses to save the agent. */}
+      {(isAdmin || hasWebhook) && (
+        <Card>
+          <CardHeader
+            title="Webhook tools"
+            subtitle={
+              isAdmin
+                ? "Point the agent at your own API — no code required."
+                : "Not available in the beta. Remove these to save the agent."
+            }
+            action={
+              isAdmin && (
+                <Button size="sm" onClick={addWebhook}>
+                  <Sparkles className="h-3 w-3" /> Add
+                </Button>
+              )
+            }
+          />
+          <div className="space-y-3">
+            {!hasWebhook && (
+              <p className="py-6 text-center text-xs text-[var(--text-dim)]">
+                No webhook tools. Add one to let the agent look up or write data mid-call.
+              </p>
+            )}
+            {config.tools.map((tool, index) =>
+              tool.kind !== "webhook" ? null : (
+                <div key={index} className="space-y-2 rounded-lg border bg-[var(--surface-2)] p-3">
+                  <div className="flex gap-2">
+                    <Input
+                      value={tool.name}
+                      onChange={(v) => updateTool(index, { name: v.replace(/[^a-z0-9_]/gi, "_") })}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onChange(config.tools.filter((_, i) => i !== index))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                  <Textarea
+                    rows={2}
+                    value={tool.description}
+                    onChange={(v) => updateTool(index, { description: v })}
+                    placeholder="When should the agent call this?"
                   />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onChange(config.tools.filter((_, i) => i !== index))}
-                  >
-                    Remove
-                  </Button>
+                  <Input
+                    value={tool.url ?? ""}
+                    onChange={(v) => updateTool(index, { url: v })}
+                    placeholder="https://your-api.example.com/lookup"
+                  />
+                  <Input
+                    value={tool.filler_phrase ?? ""}
+                    onChange={(v) => updateTool(index, { filler_phrase: v || null })}
+                    placeholder="Spoken while the tool runs, so the line does not go silent"
+                  />
                 </div>
-                <Textarea
-                  rows={2}
-                  value={tool.description}
-                  onChange={(v) => updateTool(index, { description: v })}
-                  placeholder="When should the agent call this?"
-                />
-                <Input
-                  value={tool.url ?? ""}
-                  onChange={(v) => updateTool(index, { url: v })}
-                  placeholder="https://your-api.example.com/lookup"
-                />
-                <Input
-                  value={tool.filler_phrase ?? ""}
-                  onChange={(v) => updateTool(index, { filler_phrase: v || null })}
-                  placeholder="Spoken while the tool runs, so the line does not go silent"
-                />
-              </div>
-            ),
-          )}
-        </div>
-      </Card>
+              ),
+            )}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }
