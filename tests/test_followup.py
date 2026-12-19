@@ -388,7 +388,8 @@ async def test_the_owner_plans_a_call_instead(client, mine):
     assert (await client.post(f"{API}/{lead.id}/schedule", json={"at": "2020-01-01T10:00:00Z"})).status_code == 200
 
 
-async def test_call_now_asks_the_gate(client, mine):
+async def test_call_now_asks_the_gate(client, mine, monkeypatch):
+    monkeypatch.setattr(get_settings(), "calling_window", "00:00-23:59:59.999999")  # tests also run at night
     lead_id = await make_lead(mine, phone=a_phone(), at=system_clock.now())
     with fake_telephony() as fake:
         answer = await client.post(f"{API}/{lead_id}/call-now")

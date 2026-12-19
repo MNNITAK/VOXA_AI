@@ -21,7 +21,7 @@ from control_plane.briefs import completion, lifecycle
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.gate import ReasonCode
 from control_plane.compliance.signals import notify
-from control_plane.db.models import Call, CallBrief, ComplianceAudit, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
+from control_plane.db.models import Call, CallBrief, ComplianceAudit, ConsentRecord, Contact, DncEntry, DndRegistry, PlatformDnc
 from control_plane.db.locks import lock_lines
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -248,6 +248,17 @@ async def consent_again(call_id: str, *, question: str, reply: str, now: datetim
     return True
 
 
+async def _stop_leads(phone: str, *, now: datetime) -> None:
+    """Whoever this number is a lead of learns it at once, not with the next refused call."""
+    with system_scope("compliance.opt_out_leads"):
+        async with session_scope() as session:
+            found = await session.execute(select(Contact.workspace_id).where(Contact.phone_number == phone).distinct())
+            workspaces = list(found.scalars())
+    for workspace_id in workspaces:
+        with with_scope(workspace_id):
+            await followup.consent_changed(phone, now=now)
+
+
 async def cancel_everywhere(phone: str, *, now: datetime, keep_brief_id: str | None = None) -> int:
     """Cancel every planned call to ``phone``, whoever planned it. Returns how many.
 
@@ -272,7 +283,7 @@ async def cancel_everywhere(phone: str, *, now: datetime, keep_brief_id: str | N
                 cancelled += await _cancel(brief_id, phone, now)
         except Exception:  # noqa: BLE001 - the gate refuses it anyway
             logger.exception("brief %s was not cancelled after an opt-out", brief_id)
-    await followup.consent_changed_everywhere(phone, now=now)
+    await _stop_leads(phone, now=now)
     return cancelled
 
 

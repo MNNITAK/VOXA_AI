@@ -29,7 +29,7 @@ from control_plane.db.session import session_scope
 from control_plane.leads import calls, service
 from control_plane.leads.schemas import FollowUpPolicy
 from control_plane.tenancy.queries import get_scoped, require_scoped
-from control_plane.tenancy.scope import require_tenant_scope, system_scope, with_scope
+from control_plane.tenancy.scope import require_tenant_scope
 from core.briefs.contract import TERMINAL_BRIEF_STATUSES, BriefCreate, BriefStatus
 from core.briefs.outcome import UNANSWERED_STATUSES
 from core.briefs.schedule import into_window
@@ -380,18 +380,6 @@ async def _consent_changed(phone: str, *, now: datetime) -> None:
             await review(session, lead, now=now)
     for lead_id in lead_ids:
         await sweep(lead_id, now=now)
-
-
-async def consent_changed_everywhere(phone: str, *, now: datetime) -> None:
-    with system_scope("leads.opt_out"):
-        async with session_scope() as session:
-            found = await session.execute(
-                select(Contact.workspace_id).where(Contact.phone_number == phone).distinct()
-            )
-            workspaces = list(found.scalars())
-    for workspace_id in workspaces:
-        with with_scope(workspace_id):
-            await consent_changed(phone, now=now)
 
 
 # --------------------------------------------------------------------------- #
