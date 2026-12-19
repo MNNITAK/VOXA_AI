@@ -24,7 +24,7 @@ from control_plane.db.models.base import Vector
 from control_plane.db.models.personal import EMBEDDING_DIM
 from control_plane.db.session import session_scope
 from control_plane.knowledge.embedder import EmbedderUnavailable, get_embedder
-from control_plane.knowledge.terms import Term, holds, normal, terms, words_of
+from control_plane.knowledge.terms import Term, holds, judges, key_nouns, normal, terms, words_of
 from control_plane.tenancy import require_tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -120,11 +120,10 @@ async def _search(
     where = and_(KnowledgeChunk.workspace_id == workspace_id, for_agent)
 
     found: dict[str, _Found] = {}
-    for question in questions:
-        await _by_words(session, where, question, found)
+    unknown = [await _by_words(session, where, question, found) for question in questions]
     vectors = await meaning
-    for question, vector in zip(questions, vectors, strict=False):
-        await _by_meaning(session, where, question, vector, found)
+    for question, missing, vector in zip(questions, unknown, vectors, strict=False):
+        await _by_meaning(session, where, terms(question), missing, vector, found)
 
     best = sorted(found.values(), key=lambda f: (f.grounded, f.score), reverse=True)
     result = SearchResult(
@@ -155,11 +154,19 @@ class _Found:
     def holds(self, asked: list[Term]) -> set[Term]:
         return {term for term in asked if holds(term, self._holds)}
 
-    def fits(self, asked: list[Term]) -> bool:
-        """It has every number of the question, and the word that goes with it.
+    def fits(self, asked: list[Term], unknown: set[Term]) -> bool:
+        """It is about what was asked. If not, the result is unsure however alike it reads.
 
-        "Fee for class 9" reads much like "fee for class 10", in words and in
-        meaning, and is no answer to it. Nor are "10 bus routes"."""
+        It has the noun beside the fee or date: "hostel fee" is not answered by the
+        tuition fee. It has every number and the word that goes with it: "fee for
+        class 9" is no answer to "fee for class 10", nor are "10 bus routes". As a
+        number makes any row about class 10 look right, a question with one may not
+        have a noun that no passage has (``unknown``): "hostel for class 10"."""
+        needed = key_nouns(asked)
+        if any(t.number for t in asked):
+            needed |= {t for t in unknown if not t.number}
+        if any(not holds(t, self._holds) and judges(t, self.row.text) for t in needed):
+            return False
         for at, term in enumerate(asked):
             if not term.number:
                 continue
@@ -183,7 +190,8 @@ class _Found:
         return Passage(row.source_id, row.title, row.heading, text, self.score)
 
 
-async def _by_words(session: AsyncSession, where: Any, question: str, found: dict[str, _Found]) -> None:
+async def _by_words(session: AsyncSession, where: Any, question: str, found: dict[str, _Found]) -> set[Term]:
+    """Returns the nouns that no passage has."""
     asked = terms(question)
     alike = func.coalesce(func.similarity(KnowledgeChunk.question, question), 0.0)
     queries = [func.to_tsquery("simple", term.tsquery) for term in asked]
@@ -195,7 +203,8 @@ async def _by_words(session: AsyncSession, where: Any, question: str, found: dic
         )
     ).one()
     if not total:
-        return
+        return set()
+    unknown = {term for term, n in zip(asked, having, strict=True) if not n and not term.generic}
     weights = [_weight(term, total, n) for term, n in zip(asked, having, strict=True)]
     coverage = sum((case((m, w), else_=0.0) for m, w in zip(matches, weights, strict=True)), start=cast(0.0, Float))
     rows = await session.execute(
@@ -207,12 +216,13 @@ async def _by_words(session: AsyncSession, where: Any, question: str, found: dic
     )
     for row in rows:
         entry = found.setdefault(row.id, _Found(row))
-        fits, held = entry.fits(asked), entry.holds(asked)
+        fits, held = entry.fits(asked, unknown), entry.holds(asked)
         if weights:
             share = sum(w for term, w in zip(asked, weights, strict=True) if term in held) / sum(weights)
-            entry.words = max(entry.words, share if fits else share / 2)
+            entry.words = max(entry.words, share if fits else min(share / 2, WORDS_GROUNDED - 0.01))
         if fits:
             entry.faq = max(entry.faq, float(row.alike))
+    return unknown
 
 
 def _weight(term: Term, total: int, having: int) -> float:
@@ -221,9 +231,9 @@ def _weight(term: Term, total: int, having: int) -> float:
 
 
 async def _by_meaning(
-    session: AsyncSession, where: Any, question: str, vector: list[float], found: dict[str, _Found]
+    session: AsyncSession, where: Any, asked: list[Term], unknown: set[Term], vector: list[float],
+    found: dict[str, _Found],
 ) -> None:
-    asked = terms(question)
     distance = KnowledgeChunk.embedding.op("<=>", return_type=Float)(cast(vector, Vector(EMBEDDING_DIM)))
     rows = await session.execute(
         select(*_COLUMNS, distance.label("distance"))
@@ -237,7 +247,7 @@ async def _by_meaning(
     for row in rows:
         entry = found.setdefault(row.id, _Found(row))
         cosine = 1 - float(row.distance)
-        entry.cosine = max(entry.cosine, cosine if entry.fits(asked) else min(cosine, _MEANING_ZERO))
+        entry.cosine = max(entry.cosine, cosine if entry.fits(asked, unknown) else min(cosine, _MEANING_ZERO))
 
 
 async def approved_facts(session: AsyncSession, agent_id: str) -> str | None:

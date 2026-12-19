@@ -23,6 +23,7 @@ _EMPTY = frozenset(
     i me my mine we us our you your yours he she it its they them their this that these those there here
     what which one who whom whose how why whether if then than so and or but not no yes of in on at to for from by
     with about into as any some all also just only very much many more please tell know want need give get let
+    when where offer provide available facility there's buy see use work happen per each every other another
     say ask like okay ok hello hi sir madam thanks thank information info details detail question
 
     hai hain tha thi the ho hoga hogi honge hota hoti hote hua hui kya kaun kaunsa kaunsi kab kahan kaise kitna
@@ -94,7 +95,17 @@ _NUMBERS = [
 ]
 _GROUP = {word: tuple(group) for group in (*_SAME, *_NUMBERS) for word in group}
 #: What is asked rather than what about. Missing from a passage, they prove little.
-_GENERIC = frozenset(word for group in _SAME[:5] for word in group)
+_TOPICS = frozenset(word for group in _SAME[:5] for word in group)
+#: Words for the business itself and for "a year" or "in all". A passage about
+#: "school fees" seldom says which school.
+_LOOSE = frozenset(
+    """
+    school vidyalaya स्कूल विद्यालय college कॉलेज coaching कोचिंग institute academy centre center संस्थान अकादमी
+    clinic hospital क्लिनिक अस्पताल shop store दुकान office business company your
+    annual yearly year monthly month total full saal mahina mahine salana साल महीना महीने वार्षिक मासिक कुल पूरी
+    pay payment पेमेंट भुगतान online ऑनलाइन student students child children kid kids morning evening subah shaam सुबह शाम bachche बच्चे छात्र
+    """.split()
+)
 
 _DIGITS = {ord(d): str(i % 10) for i, d in enumerate("०१२३४५६७८९")}
 
@@ -119,6 +130,8 @@ class Term:
     #: Any of these will do.
     words: tuple[str, ...]
     generic: bool = False
+    #: A fee, a date, a time: "the hostel fee" is a question about the hostel.
+    topic: bool = False
 
     @property
     def number(self) -> bool:
@@ -140,10 +153,27 @@ def terms(question: str) -> list[Term]:
         # "10th" and "10वीं" are asked of a passage that says "Class 10".
         if ordinal := re.fullmatch(r"(\d+)(?:st|nd|rd|th|वीं|वी|vi|vin)", stem):
             stem = ordinal.group(1)
-        words = _GROUP.get(stem) or _GROUP.get(word)
-        term = Term(words, words[0] in _GENERIC) if words else Term((stem,))
+        words = _GROUP.get(stem) or _GROUP.get(word) or (stem,)
+        topic = words[0] in _TOPICS
+        term = Term(words, topic or word in _LOOSE or stem in _LOOSE, topic)
         found.setdefault(term.words, term)
     return list(found.values())[:16]
+
+
+def key_nouns(asked: list[Term]) -> set[Term]:
+    """What a fee, date or time is asked of: the noun next to it, before rather than after."""
+    nouns = [t for t in asked if t.topic or not (t.generic or t.number)]
+    keys = set()
+    for at, term in enumerate(nouns):
+        if term.topic:
+            keys.update([t for t in (*nouns[:at][-1:], *nouns[at + 1:][:1]) if not t.topic][:1])
+    return keys
+
+
+def judges(term: Term, text: str) -> bool:
+    """Whether ``text`` would show the term if it were about it. A Hindi text does
+    not say "scholarship"; the words listed above are known in both."""
+    return len(term.words) > 1 or any(ch.isascii() == term.words[0].isascii() for ch in text if ch.isalpha())
 
 
 def holds(term: Term, words: frozenset[str]) -> bool:
