@@ -163,6 +163,7 @@ class SimCall:
             if answered is None:
                 answered = asyncio.Event()
                 answered.set()
+                session.mark_answered()  # before any audio, as on a line that is already up
             while_ringing: list[Event] = []
 
             def unheard(event: Event) -> None:
