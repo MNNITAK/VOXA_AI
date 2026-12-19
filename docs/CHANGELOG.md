@@ -14,6 +14,19 @@ Newest first.
 - api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
   `lead.scored` and `lead.updated`; an import and changed weights send none.
 - dashboard: leads list and lead page, in English and Hindi.
+### Added (B2 agent builder)
+- Describe the business in plain words, or pick one of six templates, and get a draft
+  agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
+  words are the agent's only facts. `BUILDER_DAILY_DRAFTS` a day; without the model
+  the draft is the template.
+- Quality check: simulated callers, played by the model, talk to the agent through the
+  real engine, and the result says what went well and what to fix. No phone is dialled
+  and tools only pretend. It stops at `SIM_RUN_USD`, can be cancelled, and goes on
+  after a restart from the last stored call.
+- An agent saved in the wizard is switched off until it is published.
+- api: `POST /agents` takes `is_active`, and a `request_key` that makes a retry safe.
+- api: `/builder/*`. `industry`, `purpose` and `business_name` of a draft are optional.
+- events: `quality_check.completed`. Migration 0026: `sim_runs.owner_language`.
 
 ### Added (F8 inbound routing)
 - routing: a number with `by_caller_id` brings each user to their own assistant. It asks for the
