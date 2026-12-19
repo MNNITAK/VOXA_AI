@@ -26,7 +26,6 @@ _POLL_S = 0.02
 CALLER_FINISHES_S = 3.0
 #: Above the engine's own allowance for audio still in the transport (0.35 s).
 DELIVERY_GRACE_S = 1.0
-FASTEST_TRANSCRIPT_S = 0.15
 _OVER = (SessionState.ENDING, SessionState.ENDED)
 
 
@@ -72,6 +71,7 @@ class Speaker:
         self.readback_id: str | None = None
         #: Set by :func:`install`, which needs a speaker to build one.
         self.bridge: ConnectorBridge | None = None
+        self.caller = CallerSpeech()
 
     def readback(self, readback_id: str, text: str) -> None:
         """Speak a question that needs an answer, and tell the bridge how it went."""
@@ -94,6 +94,7 @@ class Speaker:
                 return
             self._heard.clear()
             self.readback_id = readback_id
+            self.caller.clear()
             bridge.readback_started(readback_id)
             try:
                 await self._session.say(
@@ -133,31 +134,28 @@ class Speaker:
 
 
 class CallerSpeech:
-    """When each caller turn began, from the voice detector.
+    """When the caller turn in progress began, from the voice detector.
 
     A transcript arrives up to a second after the words, so its own time would
-    make a "yes" spoken over the read-back look like an answer to it.
+    make a "yes" spoken over the read-back look like an answer to it. Nor can it
+    be told which of several sounds it belongs to, so the earliest counts: a
+    cough before the "yes" costs one more question, the reverse would cost a
+    wrong yes.
     """
 
     def __init__(self) -> None:
-        self._starts: tuple[float | None, float | None] = (None, None)
         self._began: float | None = None
-        self._has_text = False
 
     def on_speech(self) -> None:
-        self._starts = (self._starts[1], time.monotonic())
+        if self._began is None:
+            self._began = time.monotonic()
 
-    def on_text(self) -> None:
-        if self._has_text:
-            return
-        self._has_text = True
-        before, latest = self._starts
-        # No recogniser is this fast: the words are from the speech before.
-        too_soon = latest is not None and time.monotonic() - latest < FASTEST_TRANSCRIPT_S
-        self._began = before if too_soon else latest
+    def clear(self) -> None:
+        """Forget sounds that never became a turn."""
+        self._began = None
 
     def take(self) -> float | None:
-        began, self._began, self._has_text = self._began, None, False
+        began, self._began = self._began, None
         return began
 
 
@@ -210,7 +208,7 @@ def install(
 
 def _listen(session: VoiceSession, bridge: ConnectorBridge, speaker: Speaker) -> None:
     """Report to the bridge who said what after what. Synchronous, so in order."""
-    speech = CallerSpeech()
+    speech = speaker.caller
 
     def on_delivered(event: Event) -> None:  # noqa: ARG001
         if speaker.readback_id:
@@ -219,8 +217,6 @@ def _listen(session: VoiceSession, bridge: ConnectorBridge, speaker: Speaker) ->
 
     subscribe = session.events.subscribe
     subscribe(EventType.USER_SPEECH_STARTED, lambda _: speech.on_speech())
-    subscribe(EventType.USER_TRANSCRIPT_INTERIM, lambda _: speech.on_text())
-    subscribe(EventType.USER_TRANSCRIPT_FINAL, lambda _: speech.on_text())
     subscribe(EventType.TURN_COMPLETED, lambda e: bridge.caller_spoke(e.data["text"], speech.take()))
     subscribe(EventType.AGENT_SPEECH_STARTED, lambda _: bridge.agent_spoke())
     subscribe(EventType.READBACK_DELIVERED, on_delivered)
