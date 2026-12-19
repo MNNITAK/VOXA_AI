@@ -7,7 +7,6 @@ it answers is then checked by fixed rules, which have the last word.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -21,14 +20,13 @@ from core.config.enums import AnalysisStatus, CallOutcome, CaptureType, Speaker
 from core.config.schemas import AgentConfig, CaptureField
 from core.engine.analysis import coerce_captures
 from core.engine.guards import PriceLine
+from core.nlp.cards import mask, mask_value
 
 #: Captured fields that hold the agreed price. Asked for as the first of these.
 PRICE_FIELDS = ("final_price", "agreed_price", "price", "final_offer")
 PRICE_LIMIT = "PRICE_LIMIT"
 #: The agent agreed to or promised something the owner had not allowed.
 AUTHORITY = "AUTHORITY"
-#: Thirteen digits or more, however they are grouped: a card, not a phone.
-CARD_NUMBER = re.compile(r"(?:\d[ -]?){12,18}\d")
 
 _TYPES = {"integer": CaptureType.NUMBER}
 
@@ -152,7 +150,7 @@ def evaluate(spec: BriefCreate | None, call: Call, *, now: datetime) -> BriefRes
             required |= set(spec.success_criteria.required_fields)
         if missing := sorted(name for name in required if captured.get(name) is None):
             problems.append(f"not captured: {', '.join(missing)}")
-        captured = {k: v for k, v in captured.items() if not CARD_NUMBER.search(str(v))}
+        captured = mask_value(captured)
         if spec.constraints.price:
             final_values = {name: captured[name] for name in PRICE_FIELDS if name in captured}
         violations, overstepped = _overstepped(spec, call, captured)
@@ -170,7 +168,7 @@ def evaluate(spec: BriefCreate | None, call: Call, *, now: datetime) -> BriefRes
     return BriefResult(
         success=success,
         outcome=outcome,
-        summary=call.summary or "",
+        summary=mask(call.summary or ""),
         captured=captured,
         final_values=final_values,
         reason=reason,

@@ -1131,7 +1131,7 @@ class VoiceSession:
                 error="echo suppressed",
                 text=transcript.text,
             )
-            logger.debug("call %s: dropped echo transcript %r", self.call_id, transcript.text)
+            logger.debug("call %s: dropped an echo transcript", self.call_id)
             return
 
         self.turn_detector.on_transcript(transcript)

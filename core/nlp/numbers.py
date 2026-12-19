@@ -11,9 +11,13 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 
+#: What a hidden card number is replaced with, before its last four digits (``cards.py``).
+MASK = "••••"
+_MASKED = re.compile(rf"{MASK}(?: \d{{4}})?")
+
 _HINDI = """
 शून्य;एक;दो;तीन;चार;पांच पाँच;छह छः छे;सात;आठ;नौ;
-दस;ग्यारह;बारह;तेरह;चौदह;पंद्रह पन्द्रह;सोलह;सत्रह;अठारह अट्ठारह;उन्नीस;
+दस;ग्यारह ग्यारा;बारह बारा;तेरह;चौदह;पंद्रह पन्द्रह;सोलह;सत्रह;अठारह अट्ठारह;उन्नीस;
 बीस;इक्कीस;बाईस बाइस;तेईस तेइस;चौबीस;पच्चीस;छब्बीस;सत्ताईस सत्ताइस;अट्ठाईस अट्ठाइस अठाईस;उनतीस उन्तीस;
 तीस;इकतीस इकत्तीस;बत्तीस;तैंतीस;चौंतीस;पैंतीस;छत्तीस;सैंतीस;अड़तीस;उनतालीस;
 चालीस;इकतालीस;बयालीस;तैंतालीस;चौवालीस चवालीस;पैंतालीस;छियालीस;सैंतालीस;अड़तालीस;उनचास;
@@ -25,7 +29,7 @@ _HINDI = """
 """
 _HINGLISH = """
 shunya;ek;do;teen;char chaar;paanch panch paach;chhe chhah chheh;saat;aath;nau;
-das dus;gyarah gyaarah;barah baarah;terah;chaudah;pandrah pandra;solah;satrah;atharah athaarah;unnis;
+das dus;gyarah gyaarah gyara gyaara;barah baarah;terah;chaudah;pandrah pandra;solah;satrah;atharah athaarah;unnis;
 bees;ikkis;bais baees;teis;chaubis;pachis pachchis pacchis;chhabbis;sattais;atthais;untis;
 tees;ikattis;battis;taintis;chauntis;paintis;chhattis;saintis;adtis;untalis;
 chalis chaalis;iktalis;bayalis;taintalis;chauvalis;paintalis;chhiyalis;saintalis;adtalis;unchas;
@@ -105,11 +109,25 @@ class Amount:
     percent: bool = False
     #: It counts something else: days, kilos, o'clock.
     counted: bool = False
+    #: A hundred or thousand of something we do not know: "gyaraa sau".
+    unsure: bool = False
+
+
+#: What may stand before a bare "hundred".
+_BEFORE = frozenset(
+    ", a an one the only just for at is to of per it pay give in ek bas sirf mein बस सिर्फ़ सिर्फ में".split()
+)
+#: "1 200" and "1 5 0 0", as speech recognition writes them.
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d]|[.,]\d)")
+_ONE_BY_ONE = re.compile(r"(?<![\d.,])\d(?:[ -]\d(?!\d)){2,}")
 
 
 def _digits(text: str) -> str:
-    """Digits of every script as 0-9."""
-    return "".join(str(unicodedata.digit(c)) if c.isdigit() and not c.isascii() else c for c in text)
+    """Digits of every script as 0-9, and numbers written in pieces as one."""
+    text = "".join(str(unicodedata.digit(c)) if c.isdigit() and not c.isascii() else c for c in text)
+    for pieces in (_THOUSANDS, _ONE_BY_ONE):
+        text = pieces.sub(lambda found: re.sub(r"[ -]", "", found[0]), text)
+    return text
 
 
 class _Number:
@@ -122,6 +140,7 @@ class _Number:
         self.last_times = 0
         self.words: list[int] = []  # single digits read out one by one
         self.started = False
+        self.unsure = False
 
     def add(self, value: Decimal, *, digits: bool) -> bool:
         """False if this begins another number."""
@@ -167,6 +186,7 @@ class _Number:
 def amounts(text: str) -> list[Amount]:
     """Every number in ``text``, in order. ``do`` and ``दो`` also mean "give", so a
     bare one counts as 2; the reader ignores such small numbers."""
+    text = _MASKED.sub(" . ", text)
     tokens = [_key(t) for t in _TOKEN.findall(_HALF_MORE.sub(" +half ", _digits(text)).replace("+half", "andahalf"))]
     found: list[Amount] = []
     number, rupees_before = _Number(), False
@@ -177,7 +197,7 @@ def amounts(text: str) -> list[Amount]:
             found.append(
                 Amount(
                     number.value, rupees=rupees_before or after in _RUPEES, percent=after in _PERCENT,
-                    counted=after in _COUNTED,
+                    counted=after in _COUNTED, unsure=number.unsure,
                 )
             )
             rupees_before = False
@@ -206,6 +226,8 @@ def amounts(text: str) -> list[Amount]:
         elif token in _TIMES:
             if number.last_times > 100 and number.current is None and _TIMES[token] >= number.last_times:
                 close(None)
+            if not number.started and at and tokens[at - 1] not in _BEFORE and tokens[at - 1] not in _RUPEES:
+                number.unsure = True
             number.times(_TIMES[token])
         elif token == "and" and number.last_times:
             continue  # "one thousand and fifty"
@@ -222,8 +244,16 @@ def amounts(text: str) -> list[Amount]:
     return found
 
 
+def digit_word(word: str) -> str | None:
+    """The digits of a number word below a hundred, as one says them in a phone or card number."""
+    if word.lower() in ("oh", "o"):
+        return "0"
+    value = _UNITS.get(_key(word))
+    return None if value is None else str(value)
+
+
 def _numeric(token: str) -> bool:
     return token[0].isdigit() or token in _UNITS or token in _TIMES or token in _WHOLE or token == "andahalf"
 
 
-__all__ = ["Amount", "amounts"]
+__all__ = ["MASK", "Amount", "amounts", "digit_word"]

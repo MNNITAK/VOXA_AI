@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.config.enums import StrEnum
+from core.nlp.cards import CardFilter
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,8 @@ class EventBus:
         self._handlers: dict[EventType | None, list[Handler]] = {}
         #: Recent events, replayed to a monitor that connects mid-call.
         self._history: deque[Event] = deque(maxlen=history_size)
+        #: No subscriber and no record ever gets a payment card number.
+        self._cards = CardFilter()
         self._tasks: set[asyncio.Task[None]] = set()
         self._closed = False
 
@@ -154,6 +157,8 @@ class EventBus:
 
         if self._closed:
             return event
+
+        self._cards.apply(event_type, data)
 
         self._history.append(event)
 
