@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from typing import Any
 
 from livekit import agents, api, rtc
@@ -33,7 +34,6 @@ from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
-from core.engine.analysis import analyse_call
 from core.engine.session import VoiceSession
 from core.providers.registry import (
     ChainedCredentialResolver,
@@ -42,6 +42,8 @@ from core.providers.registry import (
 )
 from core.utils.logging import configure_logging
 from worker.bridge import ControlPlaneClient, ControlPlaneError
+from worker.delivery import Delivery, start_drainer
+from worker.line import Line
 from worker.reporter import MonitorReporter
 from worker.transport import LiveKitTransport
 
@@ -211,8 +213,14 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     )
 
     # -- monitoring --------------------------------------------------------
+    delivery = Delivery(control_plane_url, settings.service_token, settings.worker_spool_dir)
+    line = Line(ctx.room, delivery, call_id, call_token, dialled=plan.direction == "outbound")
+    line.start()
     reporter = MonitorReporter(
-        control_plane_url, service_token=settings.service_token, call_token=call_token
+        control_plane_url,
+        service_token=settings.service_token,
+        call_token=call_token,
+        delivery=delivery,
     )
     await reporter.start()
 
@@ -249,8 +257,10 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         caller_gone = asyncio.create_task(transport.wait_for_caller_hangup())
         engine_done = asyncio.create_task(_wait_until_closed(session))
 
+        unanswered = asyncio.create_task(line.wait_unanswered())
+
         done, pending = await asyncio.wait(
-            {caller_gone, engine_done}, return_when=asyncio.FIRST_COMPLETED
+            {caller_gone, engine_done, unanswered}, return_when=asyncio.FIRST_COMPLETED
         )
         for task in pending:
             task.cancel()
@@ -268,8 +278,15 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         error = str(exc)
 
     finally:
+        if line.failure is not None:
+            # Nobody answered. The dialer deletes the room too, if it is alive.
+            with contextlib.suppress(Exception):
+                await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+        # Also gives the dialer's SIP code, which says why, time to arrive first.
         await asyncio.sleep(SHUTDOWN_GRACE_S)
-        result = await _finalise(session, config, status=status, error=error)
+        result = _finalise(session, status=status, error=error)
+        result["answered_at"] = line.answered_at
+        result["ended_at"] = time.time() - SHUTDOWN_GRACE_S
 
         await transport.aclose()
         await session.aclose()
@@ -282,7 +299,11 @@ async def entrypoint(ctx: agents.JobContext) -> None:
             await reporter.report_vad_final(session)
 
         with contextlib.suppress(Exception):
-            await reporter.report_call_ended(call_id, result)
+            if line.failure is not None:
+                await line.report_not_answered()
+            else:
+                await reporter.report_call_ended(call_id, result)
+        await line.aclose()
         await reporter.aclose()
         with contextlib.suppress(Exception):
             await lkapi.aclose()
@@ -309,27 +330,13 @@ def _find_caller(room: rtc.Room) -> str | None:
     return None
 
 
-async def _finalise(
-    session: VoiceSession,
-    config: AgentConfig,
-    *,
-    status: str,
-    error: str | None,
-) -> dict[str, Any]:
-    """Build the durable call record, including post-call analysis."""
+def _finalise(session: VoiceSession, *, status: str, error: str | None) -> dict[str, Any]:
+    """Build the durable call record.
+
+    Without the summary: the control plane analyses the transcript afterwards,
+    so a slow model cannot hold up, or lose, the record itself.
+    """
     session.metrics.finalise()
-    transcript_text = session.context.transcript_text()
-
-    analysis: dict[str, Any] = {}
-    if transcript_text.strip():
-        try:
-            analysis = await asyncio.wait_for(
-                analyse_call(session.llm_chain, config, transcript_text), timeout=35.0
-            )
-        except Exception as exc:  # noqa: BLE001
-            # Analysis is a nicety; the call record itself is not.
-            logger.warning("call %s: post-call analysis failed: %s", session.call_id, exc)
-
     metrics = session.metrics.summary()
     metrics["providers"] = {
         "stt": session.stt_chain.active_provider,
@@ -342,13 +349,6 @@ async def _finalise(
         "transcript": [entry.to_dict() for entry in session.context.transcript],
         "events": [event.to_dict() for event in session.events.history()],
         "metrics": metrics,
-        "summary": analysis.get("summary"),
-        "outcome": analysis.get("outcome"),
-        "sentiment": analysis.get("sentiment"),
-        "extracted": {
-            **(analysis.get("extracted") or {}),
-            **({"follow_up": analysis["follow_up"]} if analysis.get("follow_up") else {}),
-        },
         "error": error,
         "language": session.context.active_language,
     }
@@ -381,6 +381,11 @@ def main() -> None:
 
     # Importing registers every provider adapter.
     import core.providers  # noqa: F401
+
+    # Reports that did not get through, from this worker or one before it.
+    start_drainer(
+        Delivery(_control_plane_url(settings), settings.service_token, settings.worker_spool_dir)
+    )
 
     # livekit-agents reads its connection details from the process environment
     # by default. Ours come from .env via pydantic-settings, which never touches

@@ -83,6 +83,12 @@ def test_only_migrate_receives_the_owner_credentials(project: Path) -> None:
             assert "voxa_owner" not in json.dumps(service), name
 
 
+def test_undelivered_reports_outlive_the_worker_container(project: Path) -> None:
+    worker = _services(project)["worker"]
+    mounts = {m["target"]: m["source"] for m in worker["volumes"] if m["type"] == "volume"}
+    assert mounts[worker["environment"]["WORKER_SPOOL_DIR"]].endswith("worker-spool")
+
+
 def test_an_override_may_put_postgres_behind_a_profile(project: Path) -> None:
     """The live override does; a hard dependency makes every compose command fail."""
     (project / "docker-compose.override.yml").write_text(

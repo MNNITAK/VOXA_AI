@@ -438,14 +438,16 @@ async def test_payload_matches_the_worker_report():
         original = sim._payload
 
         async def both(session, status):
-            captured["worker"] = await _finalise(session, sim.config, status=status, error=None)
+            captured["worker"] = _finalise(session, status=status, error=None)
             return await original(session, status)
 
         sim._payload = both
         return await sim.run()
 
     result = await in_virtual_time(main)
-    assert result.payload == captured["worker"]
+    # A simulated call brings its analysis; a real one gets it from the control plane.
+    analysis = ("summary", "outcome", "sentiment", "extracted")
+    assert {k: v for k, v in result.payload.items() if k not in analysis} == captured["worker"]
     assert result.payload["summary"] == "Said hello."
 
 
