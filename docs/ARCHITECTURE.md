@@ -967,12 +967,13 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   | Signal | Score effect |
   |---|---|
   | Opt-out | 0 |
-  | Booked | ≥ 85 |
+  | Booked (firmly agreed in the call, or set by the owner) | ≥ 85 |
   | 3 no-answers in a row | −10 |
   | Explicitly not interested | ≤ 20 |
 
 - Temperature: hot ≥ 70, warm 40–69, cold < 40.
-- Output also includes a short "why" and a next action. `lead.rescore` runs `SELECT … FOR UPDATE` on the lead.
+- Output also includes a short "why" and a next action. `lead.rescore` runs `SELECT … FOR UPDATE` on the lead, once per call and `analysis_rev`.
+- What a call does not mention keeps its earlier value; doubts and refusals are those of the latest call. Voicemail counts as no answer.
 
 **B4 — Follow-up (finding 17)**
 - `followup.evaluate` locks the lead with `SELECT … FOR UPDATE` and is idempotent per `(lead, rule, step)`.

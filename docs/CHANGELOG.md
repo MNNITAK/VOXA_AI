@@ -4,6 +4,17 @@ Newest first.
 
 ## Unreleased
 
+### Added (B3 leads)
+- Every business call makes or updates a lead. The call analysis also reads how
+  ready the caller is to buy; fixed weights turn that into a score of 0 to 100
+  with its reason and a next step. Declined, booked, opted out and three missed
+  calls in a row override it. Personal calls make no lead, self-demos one apart.
+- The owner can change stage, tags and notes, pause follow-up and mark a lead lost;
+  calls only move a lead forward. Changed weights score all open leads again.
+- api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
+  `lead.scored` and `lead.updated`; an import and changed weights send none.
+- dashboard: leads list and lead page, in English and Hindi.
+
 ### Added (F8 inbound routing)
 - routing: a number with `by_caller_id` brings each user to their own assistant. It asks for the
   PIN on the keypad first and knows nothing about them until then. Other callers are refused or

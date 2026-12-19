@@ -18,6 +18,7 @@ from control_plane.db.models import Agent, BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
 from control_plane.jobs import ClaimedJob
+from control_plane.leads import calls as leads
 from control_plane.metering import llm
 from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import require_tenant_scope
@@ -51,11 +52,13 @@ async def analyse(call_id: str, rev: int) -> None:
         text = transcript_text(call.transcript or [])
         attempt = await get_scoped(session, BriefAttempt, call.attempt_id) if call.attempt_id else None
         pool = await lifecycle.usage_pool(session, call, attempt)
+        # A phone call that may have been with a customer (§11.2 B3).
+        lead = bool(call.phone_number) and await leads.excluded(session, call) is None
     if not text:
         await _set_status(call_id, rev, AnalysisStatus.SKIPPED)
         return
 
-    messages, max_tokens = analysis_request(config, text)
+    messages, max_tokens = analysis_request(config, text, lead=lead)
     client = llm.MeteredLLM(require_tenant_scope(), pool, purpose="analysis")
     # A stable id: running the job again rewrites its ledger row.
     reply = await client.generate(
@@ -91,6 +94,8 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
         call.sentiment = result["sentiment"]
         follow_up = {"follow_up": result["follow_up"]} if result["follow_up"] else {}
         call.extracted = {**result["extracted"], **follow_up}
+        if "lead" in result:  # not in ``extracted``, which describes the contact
+            call.call_metadata = {**(call.call_metadata or {}), leads.SIGNALS_KEY: result["lead"]}
         call.analysis_status = AnalysisStatus.DONE
         await lifecycle.update_contact(session, call, count=False)
         now = system_clock.now()
