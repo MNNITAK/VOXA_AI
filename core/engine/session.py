@@ -104,6 +104,14 @@ STT_BACKLOG_CHUNK = 8_000
 STT_MIN_LIFE_S = 5.0
 STT_MAX_RETRY_S = 15.0
 
+#: How long after the agent finishes a question a "haan" said during it is taken
+#: as the answer, unless the caller says more.
+HELD_ANSWER_MS = 700.0
+#: A "haan" this soon after a question starts reacts to what came before it.
+HELD_ANSWER_REACTION_MS = 300.0
+
+
+_SENTENCE_END = frozenset(".!?।॥。！？؟۔…")
 
 
 class SessionState(str, Enum):
@@ -252,6 +260,11 @@ class VoiceSession:
         #: Part of the current utterance could not be synthesised.
         self._synthesis_failed = False
         self._pin_capture = False
+        #: ``played_ms`` when the caller last started speaking.
+        self._speech_onset_ms = 0.0
+        #: A backchannel set aside while the agent was asking something:
+        #: ``(text, language, played_ms at its onset)``.
+        self._held_answer: tuple[str, str | None, float] | None = None
         #: What one input frame costs on the STT provider currently serving.
         self._stt_pricing = Pricing()
         #: Incremented on every new response; stale tasks compare against it.
@@ -466,6 +479,7 @@ class VoiceSession:
             return
         self._pin_capture = enabled
         self._stt_backlog.clear()
+        self._held_answer = None
         self.turn_detector.reset()
 
     async def _greet_when_audible(self, greeting: str) -> None:
@@ -625,6 +639,8 @@ class VoiceSession:
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
             self._silence_prompts_sent = 0
+            self._speech_onset_ms = self.playback.played_ms
+            self._held_answer = None
         elif vad_result.speech_ended:
             self.events.emit(EventType.USER_SPEECH_ENDED)
 
@@ -671,10 +687,45 @@ class VoiceSession:
                 # turn: committing it would cut the agent off. Once the agent
                 # has finished, the same word is an answer.
                 self.turn_detector.reset()
+                self._held_answer = (decision.text, decision.language, self._speech_onset_ms)
                 return
             await self._on_turn_committed(
                 decision.text, decision.reason, decision.language, decision.endpoint_ms
             )
+        elif self._held_answer is not None:
+            await self._settle_held_answer()
+
+    async def _settle_held_answer(self) -> None:
+        """Use a "haan" said during a question, once nothing else has followed it."""
+        if self.state is not SessionState.LISTENING or self.playback.is_draining:
+            return
+        if self.turn_detector.has_pending_text:
+            self._held_answer = None
+            return
+        if (time.monotonic() - self.playback.drained_at) * 1000 < HELD_ANSWER_MS:
+            return
+        text, language, onset_ms = self._held_answer or ("", None, 0.0)
+        self._held_answer = None
+        question_ms = self._question_start_ms()
+        if question_ms is None:
+            return
+        if question_ms and onset_ms < question_ms + HELD_ANSWER_REACTION_MS:
+            return
+        await self._on_turn_committed(text, "held_backchannel", language)
+
+    def _question_start_ms(self) -> float | None:
+        """Where in the last utterance its closing question began, if it has one."""
+        texts = [s["text"].rstrip(" \"'”’)") for s in self._segments]
+        if not texts or not texts[-1].endswith(("?", "？", "؟")):
+            return None
+        first = len(texts) - 1
+        while first and texts[first - 1][-1:] not in _SENTENCE_END:
+            first -= 1
+        return sum(s["audio_ms"] for s in self._segments[:first])
+
+    # ------------------------------------------------------------------ #
+    #  Audio output
+    # ------------------------------------------------------------------ #
 
     async def read_audio(self, size: int, *, timeout: float | None = 0.1) -> bytes:
         """Pull synthesised audio for the transport."""
@@ -1304,6 +1355,8 @@ class VoiceSession:
         self._pushed_audio_ms = 0.0
         self._utterance_recorded = False
         self._synthesis_failed = False
+        self._held_answer = None
+        self._speech_onset_ms = 0.0
         self.playback.reset()
         self.barge_in.arm()
         self.events.emit(EventType.AGENT_SPEECH_STARTED)

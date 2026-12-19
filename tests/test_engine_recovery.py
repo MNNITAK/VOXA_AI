@@ -296,3 +296,31 @@ def test_an_objection_that_starts_like_agreement_interrupts(words):
             brain=ScriptedAgent([LONG])).run
     )
     assert result.of_type(EventType.USER_INTERRUPTED_AGENT) and result.lines("user")[-1] == words
+
+
+QUESTION = "Would you like me to book the appointment for this coming Thursday at four in the afternoon?"
+
+
+def answers(reply: str, *steps) -> list[str]:
+    result = run_virtual(
+        sim(["Tell me.", *steps, HangUp()], brain=ScriptedAgent([reply, "Booked."])).run
+    )
+    return result.lines("user")[1:]
+
+
+def test_an_early_yes_to_a_question_is_its_answer():
+    assert answers(QUESTION, Interrupt("haan", after_s=1.5), Silence(9)) == ["haan"]
+
+
+def test_an_early_yes_is_not_an_answer_when_something_else_follows():
+    # The question has just ended when the caller goes on.
+    steps = Interrupt("haan", after_s=1.5), Silence(3.3), Say("Thursday ko nahi.", wait=False)
+    assert answers(QUESTION, *steps) == ["Thursday ko nahi."]
+
+
+def test_a_yes_to_the_statement_before_the_question_is_not_an_answer():
+    assert answers(f"{LONG} {QUESTION}", Interrupt("haan", after_s=1.5), Silence(15)) == []
+
+
+def test_a_yes_to_a_statement_is_not_an_answer():
+    assert answers(LONG, Interrupt("haan", after_s=1.5), Silence(8)) == []
