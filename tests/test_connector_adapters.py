@@ -57,7 +57,7 @@ def platform(monkeypatch):
         "spotify_client_id": "spotify-client",
         "connector_spotify": True,
         "platform_rapidapi_key": "rapid-key",
-        "platform_razorpay_key_id": "rzp_test_platform1",
+        "platform_razorpay_key_id": "rzp_test_xxxxxxxx",
         "platform_razorpay_key_secret": "platform-secret",
         "platform_razorpay_webhook_secret": "platform-hook-secret",
     }.items():
@@ -368,7 +368,7 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
 
     (request,) = provider.requests
     body = json.loads(request.content)
-    assert request.headers["authorization"] == _basic("rzp_test_platform1", "platform-secret")
+    assert request.headers["authorization"] == _basic("rzp_test_xxxxxxxx", "platform-secret")
     assert body["amount"] == 149950 and body["currency"] == "INR"
     assert body["customer"] == {"contact": PHONE} and body["notify"] == {"sms": True, "email": False}
     assert body["notes"] == {"voxa_workspace": person.workspace_id, "voxa_call": call[0]}
@@ -495,7 +495,7 @@ async def test_the_shared_test_account_stops_at_thirty_links(provider, monkeypat
 
 async def test_platform_live_keys_are_never_used_for_a_user(provider, monkeypatch):  # noqa: F811
     """Money paid on the platform's live keys would not reach the user."""
-    monkeypatch.setattr(get_settings(), "platform_razorpay_key_id", "rzp_live_platform1")
+    monkeypatch.setattr(get_settings(), "platform_razorpay_key_id", "rzp_live_xxxxxxxx")
     person = await new_person()
     async with http_client() as client:
         await connect(client, person, "razorpay_links", status=422)
