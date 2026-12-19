@@ -36,8 +36,8 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       Tell anyone you sent one to.
 - [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
-      code), or open a Vobiz support ticket quoting origination URI
-      `2oymtjihuj9.india.sip.livekit.cloud`.
+      code), or open a Vobiz support ticket quoting our
+      origination URI (shown in the Vobiz trunk settings).
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
 - [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
