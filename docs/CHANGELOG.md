@@ -36,7 +36,7 @@ Newest first.
 
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
-  presets), `/webhooks…`, `/events`, `/admin/events`. No route dials.
+  presets), `/webhooks…`, `/events`, `/admin/events`. Only run now dials.
 - briefs: a finished call is judged against its brief's goal, fields and price
   limit, and `on_complete` actions run once each.
 - events: outbox in the same transaction as the change, without PINs, keys or
