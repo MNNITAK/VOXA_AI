@@ -59,8 +59,8 @@ worker. Engine design rationale: [ENGINE_DESIGN.md](ENGINE_DESIGN.md).
 5. On hang-up: transcript saved, post-call analysis, CRM contact updated.
 
 **Inbound (configured, not reaching us)**
-1. Caller dials +918071582859; Vobiz should forward to `2oymtjihuj9.india.sip.livekit.cloud`.
-2. LiveKit inbound trunk `ST_TUQpjn6aNzbU` + dispatch rule `SDR_cQTZYg2sApNE` start the worker,
+1. Caller dials +918071582859; Vobiz should forward to our LiveKit SIP address (in the LiveKit console).
+2. The LiveKit inbound trunk and dispatch rule start the worker,
    which asks the control plane (`/numbers/inbound/resolve`) which agent owns the number.
 3. No call has arrived at LiveKit. LiveKit and server config verified; fault is on Vobiz inbound routing.
 
@@ -126,5 +126,5 @@ Secrets live in the server vault and the server's private `.env`; never in the r
 - No domain/HTTPS; API reachable only via SSH tunnel.
 - No STT backup key (Deepgram skipped).
 - Not built: calendar booking, SMS, scheduler process for campaigns/retries, self-serve signup/billing, outbound integrations.
-- Security: LiveKit inbound trunk accepts any source IP; keys pasted in chat need rotation.
+- Security: the inbound trunk must be restricted to Vobiz before launch; keys pasted in chat need rotation.
 - Git: `main` lacks the `indian-languages` work (Sarvam stack, Groq model fix); production runs `indian-languages`.
