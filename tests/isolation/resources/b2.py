@@ -44,4 +44,4 @@ plan(
 )
 plan_without_id(("GET", f"{B}/templates"), ("GET", f"{B}/personas"), why="constants")
 plan_without_id(("POST", f"{B}/draft"), why="works on its own body")
-plan_without_id(("POST", f"{B}/quality-checks"), why="tested in test_references.py")
+plan_without_id(("POST", f"{B}/quality-checks"), why="tested in test_builder.py")

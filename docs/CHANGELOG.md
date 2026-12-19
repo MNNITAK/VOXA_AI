@@ -40,6 +40,19 @@ Newest first.
 - api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
   `lead.scored` and `lead.updated`; an import and changed weights send none.
 - dashboard: leads list and lead page, in English and Hindi.
+### Added (B2 agent builder)
+- Describe the business in plain words, or pick one of six templates, and get a draft
+  agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
+  words are the agent's only facts. `BUILDER_DAILY_DRAFTS` a day; without the model
+  the draft is the template.
+- Quality check: simulated callers, played by the model, talk to the agent through the
+  real engine, and the result says what went well and what to fix. No phone is dialled
+  and tools only pretend. It stops at `SIM_RUN_USD`, can be cancelled, and goes on
+  after a restart from the last stored call.
+- An agent saved in the wizard is switched off until it is published.
+- api: `POST /agents` takes `is_active`, and a `request_key` that makes a retry safe.
+- api: `/builder/*`. `industry`, `purpose` and `business_name` of a draft are optional.
+- events: `quality_check.completed`. Migration 0026: `sim_runs.owner_language`.
 
 ### Added (F8 inbound routing)
 - routing: a number with `by_caller_id` brings each user to their own assistant. It asks for the
@@ -50,6 +63,7 @@ Newest first.
 - **Changed:** numbers without `+` are read as Indian; others need `+` and their country code.
 - caps: unverified calls on the shared number are 2 minutes, 5 a day per caller, paid by the platform.
 - re-consent: a caller who had stopped all calls can ask the info agent to get them again.
+  Blocks by an admin stay, and so does the one for the workspace they opted out of.
 - api: `POST /personal/call-me`, `GET /numbers/{id}/selftest`, `GET /admin/numbers/{id}/selftest`;
   worker: `/reconsent`, `/worker/heartbeat`; the PIN answer can carry a new plan.
 - scripts: `sip_trunk inbound-allow` restricts a trunk to the carrier's addresses, `inbound-status`
@@ -103,6 +117,22 @@ Newest first.
 - No try of a wake-up or a reminder rings more than 15 minutes after it was due. One that calling
   hours or its window would move ends as `MISSED`, and its owner is told.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
+
+
+### Added (P2 Connectors page)
+- dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
+  disconnect services, choose per tool whether the assistant asks first, and see what it
+  did. Signing in to a service now returns there.
+- api: tools in `GET /connectors` carry `agent_opt_in`.
+
+### Fixed (connectors)
+- `contact.resolve` says when only an address matched the name, instead of giving that
+  person as the answer.
+- A confirmation lasts 3 minutes from the end of the read-back, not from its start.
+  `/internal/v1/tools/confirm` takes an optional `waited_s`; deploy the control plane
+  before the worker.
+- A failed look at the calendar, or a failed song search, no longer "may have gone
+  through".
 
 ### Added (F4c, F4d Google)
 - connectors: Google Calendar (list, free/busy, add), Google Contacts (find by name)
