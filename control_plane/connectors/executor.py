@@ -273,7 +273,7 @@ async def _decide(
     if not bound.connector.configured(account):
         return deny("not_configured", f"{bound.connector.name} is not set up on this platform yet.", "failed")
 
-    limits = _limits(call, tool)
+    limits = _limits(call, tool, args)
     action_id = None
     if decision.verdict is policy.Verdict.CONFIRM:
         if confirmation_token is None:
@@ -331,7 +331,7 @@ class _Limit:
     text: str
 
 
-def _limits(call: Call, tool: ConnectorTool) -> list[_Limit]:
+def _limits(call: Call, tool: ConnectorTool, args: dict[str, Any]) -> list[_Limit]:
     limits = []
     if tool.daily_quota is not None:
         text = "Today's limit for this action is used up. It works again tomorrow."
@@ -340,6 +340,8 @@ def _limits(call: Call, tool: ConnectorTool) -> list[_Limit]:
     if tool.call_quota is not None:
         text = "That is as often as this can be done in one call. The caller can ask the business for more."
         limits.append(_Limit(f"tool-call:{call.id}:{tool.name}", tool.call_quota, ratelimit.DAY_S, "quota", text))
+    for quota in tool.quotas(args):
+        limits.append(_Limit(quota.key, quota.count, ratelimit.DAY_S, "quota", quota.text))
     if tool.shared_limit is not None:
         key, count, text = tool.shared_limit
         limits.append(_Limit(key, count, ratelimit.FOREVER_S, "shared_limit", text))
@@ -407,26 +409,27 @@ async def _run(
     call: Call, bound: accounts.BoundTool, args: dict[str, Any], action_id: str | None, clock: Clock
 ) -> Outcome:
     started = time.perf_counter()
-    result, reason = await run_tool(
-        bound,
-        args,
-        ConnectorContext(
-            workspace_id=call.workspace_id,
-            user_id=bound.account.user_id,
-            principal=Principal(call.principal),
-            call_id=call.id,
-            account=bound.account,
-            clock=clock,
-            counterpart_phone=call.phone_number,
-            action_id=action_id,
-        ),
+    ctx = ConnectorContext(
+        workspace_id=call.workspace_id,
+        user_id=bound.account.user_id,
+        principal=Principal(call.principal),
+        call_id=call.id,
+        account=bound.account,
+        clock=clock,
+        counterpart_phone=call.phone_number,
+        action_id=action_id,
     )
+    result, reason = await run_tool(bound, args, ctx)
     async with session_scope() as session:
-        if result.event is not None:
-            await _emit_once(session, call, result.event)
-        if not result.ok and not result.uncertain and bound.tool.shared_limit is not None:
-            key = bound.tool.shared_limit[0]
-            await ratelimit.give_back(session, key, window_s=ratelimit.FOREVER_S, now=clock.now())
+        event = bound.tool.on_unknown(ctx, args) if result.uncertain else result.event
+        if event is not None:
+            await _emit_once(session, call, event)
+        if not result.ok and not result.uncertain:
+            for quota in bound.tool.quotas(args):
+                await ratelimit.give_back(session, quota.key, window_s=ratelimit.DAY_S, now=clock.now())
+            if bound.tool.shared_limit is not None:
+                key = bound.tool.shared_limit[0]
+                await ratelimit.give_back(session, key, window_s=ratelimit.FOREVER_S, now=clock.now())
         audit.record(
             session,
             workspace_id=call.workspace_id,

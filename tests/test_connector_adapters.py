@@ -35,6 +35,7 @@ from tests.connector_kit import (
     http_client,
     new_call,
     new_person,
+    no_links_today,  # noqa: F401 - fixture
     provider,  # noqa: F401 - fixture
     run,
     run_confirmed,
@@ -362,7 +363,7 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
         call = await new_call(
             person, principal="third_party", direction="outbound", call_metadata={"plan": plan}
         )
-        args = {"amount_rupees": 1499.5, "description": "Cleaning"}
+        args = {"amount_rupees": 1499.5}
         readback, sent = await run_confirmed(client, call, "payment_link.create", args)
         assert "1,499.50 rupees" in readback and "the number on this call" in readback
         # Nobody is to take a test link for a real one.

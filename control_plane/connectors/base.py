@@ -94,6 +94,20 @@ class AgentSetup:
     actions: CallerActionsConfig
     #: The workspace's, an IANA name.
     timezone: str
+    workspace_id: str
+    agent_id: str | None
+    #: The number on this call.
+    phone: str | None
+
+
+@dataclass(frozen=True)
+class Quota:
+    """So many uses a day of ``key``, counted over all calls at once."""
+
+    key: str
+    count: int
+    #: For the model, once it is reached.
+    text: str
 
 
 @dataclass(frozen=True)
@@ -187,6 +201,14 @@ class ConnectorTool(ABC):
         copy; the limits then also hold where the arguments are checked.
         """
         return self
+
+    def quotas(self, args: dict[str, Any]) -> tuple[Quota, ...]:
+        """Daily limits that depend on the agent or the arguments, always in the same order."""
+        return ()
+
+    def on_unknown(self, ctx: ConnectorContext, args: dict[str, Any]) -> Emit | None:
+        """What the owner has to know when nobody can say whether it happened."""
+        return None
 
     def problem(self, args: dict[str, Any], now: datetime) -> str | None:
         """What is wrong with arguments that fit the schema, e.g. an end before

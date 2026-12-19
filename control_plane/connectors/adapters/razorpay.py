@@ -21,12 +21,14 @@ from control_plane.connectors.base import (
     ConnectorTool,
     OAuthContext,
     ProviderUnauthorized,
+    Quota,
     RiskTier,
     ToolResult,
 )
 from control_plane.connectors.http import ProviderError, check, json_object
 from core.config.enums import Principal
 from core.config.settings import get_settings
+from core.utils.phone import to_e164
 
 API = "https://api.razorpay.com/v1/payment_links/"
 LINK_TTL = timedelta(days=3)
@@ -34,6 +36,10 @@ LINK_TTL = timedelta(days=3)
 PLATFORM_QUOTA, OWN_QUOTA = 10, 100
 #: For somebody other than the account's owner.
 LINKS_PER_CALL = 2
+#: A day, to one person: from one workspace to a caller, and from the whole platform.
+LINKS_TO_CALLER, LINKS_TO_ANYONE = 2, 3
+TOO_MANY_LINKS = "This person has been sent as many payment links as they may get in one day. Offer another way."
+PLAIN_DESCRIPTION = "Payment requested on a call"
 CARD_NUMBER = re.compile(r"(?:\d[ -]?){12,18}\d")
 #: Razorpay allows this many test-mode links per business, ever.
 TEST_MODE_LINKS = 30
@@ -97,6 +103,10 @@ class CreatePaymentLink(ConnectorTool):
         "required": ["amount_rupees", "description"],
     }
 
+    setup: AgentSetup | None = None
+    #: Replaces ``description``.
+    fixed_description: str | None = None
+
     def __init__(self, *, own_keys: bool = False, test_mode: bool = True) -> None:
         self.daily_quota = OWN_QUOTA if own_keys else PLATFORM_QUOTA
         self.shared_limit = None if own_keys else _shared_limit()
@@ -105,20 +115,43 @@ class CreatePaymentLink(ConnectorTool):
     def for_agent(self, setup: AgentSetup) -> ConnectorTool | None:
         """Others get a link for themselves, up to the amount the owner allowed this agent."""
         limit = setup.actions.payment_limit_rupees
-        if setup.owner and limit is None:
-            return self
-        if limit is None:
+        if limit is None and not setup.owner:
             return None
         tool = copy.copy(self)
-        properties = dict(self.parameters["properties"])
-        properties["amount_rupees"] = {
-            **properties["amount_rupees"], "maximum": limit, "description": f"Amount in INR, at most {limit}.",
-        }
+        tool.setup = setup
+        properties, required = dict(self.parameters["properties"]), self.parameters["required"]
+        if limit is not None:
+            properties["amount_rupees"] = {
+                **properties["amount_rupees"], "maximum": limit, "description": f"Amount in INR, at most {limit}.",
+            }
         if not setup.owner:
+            # The number may be faked and the link reach somebody else, so none of
+            # the caller's words may be in it.
             tool.call_quota = LINKS_PER_CALL
-            del properties["customer_phone"], properties["customer_email"]
-        tool.parameters = {**self.parameters, "properties": properties}
+            tool.fixed_description = setup.actions.payment_description.strip() or PLAIN_DESCRIPTION
+            properties, required = {"amount_rupees": properties["amount_rupees"]}, ["amount_rupees"]
+        tool.parameters = {**self.parameters, "properties": properties, "required": required}
         return tool
+
+    def quotas(self, args: dict[str, Any]) -> tuple[Quota, ...]:
+        """Per person who gets the link, whichever calls it was asked for in."""
+        if self.setup is None:
+            return ()
+        phone, email = args.get("customer_phone"), args.get("customer_email")
+        if not phone and not email:
+            phone = self.setup.phone
+        people = [to_e164(phone) or phone] if phone else []
+        people += [email.casefold()] if email else []
+        found = []
+        for person in people:
+            who = hashlib.sha256(person.encode()).hexdigest()[:32]
+            if not self.setup.owner:
+                found.append(Quota(f"link-from:{self.setup.workspace_id}:{who}", LINKS_TO_CALLER, TOO_MANY_LINKS))
+            found.append(Quota(f"link-to:{who}", LINKS_TO_ANYONE, TOO_MANY_LINKS))
+        return tuple(found)
+
+    def _about(self, args: dict[str, Any]) -> str:
+        return self.fixed_description or args["description"]
 
     def problem(self, args: dict[str, Any], now: datetime) -> str | None:
         if any(CARD_NUMBER.search(args.get(k) or "") for k in ("description", "customer_name")):
@@ -129,7 +162,7 @@ class CreatePaymentLink(ConnectorTool):
         to = [args[k] for k in ("customer_phone", "customer_email") if args.get(k)]
         name = f"{args['customer_name']}, " if args.get("customer_name") else ""
         return (
-            f"I will send a {'test ' if self.test_mode else ''}payment link for {_amount(args)} rupees, for {args['description']}, "
+            f"I will send a {'test ' if self.test_mode else ''}payment link for {_amount(args)} rupees, for {self._about(args)}, "
             f"to {name}{' and '.join(to) or 'the number on this call'}."
         )
 
@@ -155,7 +188,7 @@ class CreatePaymentLink(ConnectorTool):
                 "amount": round(args["amount_rupees"] * 100),  # paise
                 "currency": "INR",
                 "accept_partial": False,
-                "description": args["description"],
+                "description": self._about(args),
                 # Razorpay refuses a second link with the same one.
                 "reference_id": ctx.action_id or uuid.uuid4().hex,
                 "customer": {k: v for k, v in customer.items() if v},

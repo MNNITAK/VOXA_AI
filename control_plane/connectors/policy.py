@@ -86,6 +86,9 @@ def for_agent(
             allowed=frozenset(config.third_party_tools),
             actions=config.caller_actions,
             timezone=timezone or get_settings().default_timezone,
+            workspace_id=call.workspace_id,
+            agent_id=call.agent_id,
+            phone=call.phone_number,
         )
     )
 
@@ -138,6 +141,9 @@ def decide(
         return Decision(Verdict.CONFIRM, "money")
     if mode is PolicyMode.CONFIRM:
         return Decision(Verdict.CONFIRM, "policy_confirm")
+    if tool.tier.requires_readback and not is_owner(account, call):
+        # "Without asking" is the owner's word about their own calls.
+        return Decision(Verdict.CONFIRM, "not_owner_confirms")
     if tainted and tool.tier.requires_readback:
         return Decision(Verdict.CONFIRM, "external_content_in_call")
     return Decision(Verdict.ALLOW, "policy_auto")

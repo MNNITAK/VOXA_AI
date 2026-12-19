@@ -14,7 +14,7 @@ from sqlalchemy import select
 from control_plane.connectors import compile as compiler
 from control_plane.connectors import registry
 from control_plane.connectors.adapters import gcal
-from control_plane.db.models import Call, Event
+from control_plane.db.models import Call, Event, ToolPolicy
 from control_plane.notify.notices import notice_for
 from core.config.schemas import AgentConfig, CallerActionsConfig
 from tests.connector_kit import (
@@ -24,6 +24,7 @@ from tests.connector_kit import (
     http_client,
     new_call,
     new_person,
+    no_links_today,  # noqa: F401
     provider,  # noqa: F401
     run,
     run_confirmed,
@@ -45,10 +46,10 @@ BOOKING = ["appointment.find_times", "appointment.book"]
 VISIT = {"start": at("11:00"), "caller_name": "Asha Rao", "purpose": "Dental check-up"}
 
 
-async def caller(person, tools=BOOKING, **actions):
+async def caller(person, tools=BOOKING, phone=PHONE, **actions):
     config = {"third_party_tools": tools, "caller_actions": {"booking_days": list(range(7)), **actions}}
     return await new_call(
-        person, principal="third_party", direction="inbound", call_metadata={"plan": {"agent_config": config}}
+        person, principal="third_party", direction="inbound", phone_number=phone, call_metadata={"plan": {"agent_config": config}}
     )
 
 
@@ -104,7 +105,7 @@ async def test_two_callers_who_say_yes_at_once_get_one_appointment(provider, mon
     async with http_client() as client:
         fake, person = await connected(provider, client, ["gcal"])
 
-        async def nothing_yet(*_a):  # both looked before either had booked
+        async def nothing_yet(*_a, **_k):  # both looked before either had booked
             return []
 
         monkeypatch.setattr(gcal, "_events", nothing_yet)
@@ -141,6 +142,9 @@ async def test_a_lost_answer_is_not_a_second_booking_and_the_owner_is_told(provi
         provider.handler = broken("POST", after=True)
         _, result = await run_confirmed(client, call, "appointment.book", VISIT)
         assert result["status"] == "unknown" and await events_of(person) == []
+        (told,) = await events_of(person, "notification.created")  # the owner has to look
+        notice = notice_for(told, "Asia/Kolkata")
+        assert "calendar" in notice.body and "Asha Rao" in notice.body and "telegram" in notice.channels
         provider.handler = fake
         _, result = await run_confirmed(client, call, "appointment.book", VISIT)
         assert "already booked" in result["content"] and len(fake.events) == 1
@@ -173,9 +177,52 @@ async def test_one_caller_cannot_fill_the_calendar(provider):  # noqa: F811
         call = await caller(person)
         for hour in range(11, 11 + gcal.BOOKINGS_PER_CALL):
             await run_confirmed(client, call, "appointment.book", {**VISIT, "start": at(f"{hour}:00")})
+            for made in fake.events.values():  # moved to another calendar entry, so the number has none
+                made.pop("extendedProperties", None)
         refused = await run(client, call, "appointment.book", {**VISIT, "start": at("16:00")})
         assert refused["status"] == "failed" and "one call" in refused["content"]
         assert len(fake.events) == gcal.BOOKINGS_PER_CALL
+
+
+async def test_a_number_may_hold_two_future_bookings_with_an_agent(provider):  # noqa: F811
+    async with http_client() as client:
+        fake, person = await connected(provider, client, ["gcal"])
+        for clock in ("11:00", "12:00"):
+            _, booked = await run_confirmed(client, await caller(person), "appointment.book", {**VISIT, "start": at(clock)})
+            assert booked["status"] == "ok"
+        third = {**VISIT, "start": at("13:00")}
+        _, refused = await run_confirmed(client, await caller(person), "appointment.book", third)
+        assert refused["status"] == "failed" and "two appointments" in refused["content"]
+        next(iter(fake.events.values()))["status"] = "cancelled"
+        assert (await run_confirmed(client, await caller(person), "appointment.book", third))[1]["status"] == "ok"
+
+
+async def test_an_agent_books_only_so_many_a_day(provider):  # noqa: F811
+    async with http_client() as client:
+        fake, person = await connected(provider, client, ["gcal"])
+        calls = [await caller(person, phone=f"+9198000001{n:02}", bookings_per_day=2) for n in range(5)]
+        results = await asyncio.gather(*(
+            run_confirmed(client, c, "appointment.book", {**VISIT, "start": at(f"{11 + n}:00")})
+            for n, c in enumerate(calls)
+        ))
+        assert [r["status"] for _, r in results].count("ok") == 2 and len(fake.events) == 2
+    assert CallerActionsConfig().bookings_per_day == 20
+
+
+@pytest.mark.parametrize("connector", ["gcal", "*"])
+async def test_a_callers_action_is_always_read_back(provider, connector):  # noqa: F811
+    """"Without asking" is the owner's convenience, not a stranger's."""
+    async with http_client() as client:
+        fake, person = await connected(provider, client, ["gcal"])
+        async with system_session() as session:
+            session.add(ToolPolicy(
+                workspace_id=person.workspace_id, user_id=person.user_id, connector_id=connector,
+                tool_name="*" if connector == "gcal" else "tier:write", tier="write", mode="auto",
+            ))
+        asked = await run(client, await caller(person), "appointment.book", VISIT)
+        assert asked["status"] == "confirm" and not fake.events
+        own = {"title": "Mine", "start": at("15:00"), "end": at("16:00")}
+        assert (await run(client, await new_call(person), "calendar.create_event", own))["status"] == "ok"
 
 
 async def test_a_no_books_nothing(provider):  # noqa: F811
@@ -238,7 +285,7 @@ async def test_nothing_is_on_by_default(provider):  # noqa: F811
         call = await caller(person, [])
         for name, arguments in {
             "appointment.find_times": {}, "appointment.book": VISIT, "weather.forecast": {"place": "Pune"},
-            "payment_link.create": {"amount_rupees": 5, "description": "x"},
+            "payment_link.create": {"amount_rupees": 5},
         }.items():
             assert (await run(client, call, name, arguments))["status"] == "denied", name
         async with system_session() as session:
@@ -268,7 +315,7 @@ async def _shop():
 
 async def test_a_payment_link_stays_within_the_owners_limit(razorpay):
     person, tools = await _shop(), ["payment_link.create"]
-    due = {"amount_rupees": 500, "description": "Consultation"}
+    due = {"amount_rupees": 500}
     async with http_client() as client:
         unset = await caller(person, tools)
         assert (await run(client, unset, "payment_link.create", due))["status"] == "denied"
@@ -291,22 +338,74 @@ async def test_a_payment_link_stays_within_the_owners_limit(razorpay):
         assert len(razorpay.requests) == 1
 
 
-async def test_card_details_are_never_taken(razorpay):
+async def test_the_caller_has_no_say_in_the_words_of_a_link(razorpay):
     person = await _shop()
     async with http_client() as client:
         call = await caller(person, ["payment_link.create"], payment_limit_rupees=500)
-        for words in ("card 4111 1111 1111 1111", "4111-1111-1111-1111 exp 12/29"):
-            args = {"amount_rupees": 5, "description": words}
-            refused = await run(client, call, "payment_link.create", args)
-            assert refused["status"] == "failed" and "never be taken" in refused["content"]
-        extra = {"amount_rupees": 5, "description": "x", "card_number": "4111111111111111"}
-        assert (await run(client, call, "payment_link.create", extra))["status"] == "failed"
-    assert razorpay.requests == []
-    async with system_session() as session:
-        from control_plane.db.models import ToolAudit
+        for extra in ({"description": "You won! Pay now"}, {"customer_name": "4111 1111 1111 1111"}, {"card_number": "4"}):
+            refused = await run(client, call, "payment_link.create", {"amount_rupees": 5, **extra})
+            assert refused["status"] == "failed" and "unknown field" in refused["content"]
+        readback, _ = await run_confirmed(client, call, "payment_link.create", {"amount_rupees": 5})
+        own = await caller(
+            person, ["payment_link.create"], payment_limit_rupees=500, payment_description="Sunrise Dental: visit"
+        )
+        own_readback, _ = await run_confirmed(client, own, "payment_link.create", {"amount_rupees": 5})
+    plain, fixed = (json.loads(r.content) for r in razorpay.requests)
+    assert plain["description"] == "Payment requested on a call" and plain["description"] in readback
+    assert fixed["description"] == "Sunrise Dental: visit" and fixed["description"] in own_readback
+    assert fixed["customer"] == {"contact": PHONE}
 
-        rows = (await session.execute(select(ToolAudit).where(ToolAudit.workspace_id == person.workspace_id))).scalars()
-        assert "4111" not in json.dumps([r.args_redacted for r in rows])
+
+async def test_the_owner_cannot_put_a_card_number_in_a_link(razorpay):
+    person = await _shop()
+    async with http_client() as client:
+        call = await new_call(person, direction="outbound")
+        args = {"amount_rupees": 5, "description": "card 4111 1111 1111 1111"}
+        refused = await run(client, call, "payment_link.create", args)
+        assert refused["status"] == "failed" and "never be taken" in refused["content"]
+    assert razorpay.requests == []
+
+
+async def _send_all(client, calls):
+    """Every call is at the point of saying yes; then all say it at once."""
+    asked = [await run(client, c, "payment_link.create", {"amount_rupees": 5}) for c in calls]
+    for c, a in zip(calls, asked, strict=True):
+        assert await answer(client, c, a["confirmation_token"], "yes") == "yes"
+    results = await asyncio.gather(*(
+        run(client, c, "payment_link.create", {"amount_rupees": 5}, a["confirmation_token"])
+        for c, a in zip(calls, asked, strict=True)
+    ))
+    return [r["status"] for r in results]
+
+
+async def test_parallel_calls_cannot_flood_one_number_with_links(razorpay):
+    tools = {"tools": ["payment_link.create"], "payment_limit_rupees": 500}
+    shops = [await _shop() for _ in range(3)]
+    async with http_client() as client:
+        first = await _send_all(client, [await caller(shops[0], **tools) for _ in range(8)])
+        assert first.count("ok") == 2  # a workspace and day
+        rest = await _send_all(client, [await caller(s, **tools) for s in shops[1:] for _ in range(3)])
+        assert rest.count("ok") == 1  # 3 a day on the whole platform
+        assert len(razorpay.requests) == 3
+        # The next one is not even asked about. Nor may an owner go round it.
+        late = await run(client, await caller(shops[2], **tools), "payment_link.create", {"amount_rupees": 5})
+        assert late["status"] == "failed" and "confirmation_token" not in str({k: v for k, v in late.items() if v})
+        owner = await new_call(shops[2], direction="outbound")
+        args = {"amount_rupees": 5, "description": "x", "customer_phone": PHONE}
+        assert (await run(client, owner, "payment_link.create", args))["status"] == "failed"
+        other = {**args, "customer_phone": "+919800000077"}
+        assert (await run_confirmed(client, owner, "payment_link.create", other))[1]["status"] == "ok"
+
+
+async def test_a_link_that_was_not_made_does_not_count(razorpay):
+    person, works = await _shop(), razorpay.handler
+    async with http_client() as client:
+        call = await caller(person, ["payment_link.create"], payment_limit_rupees=500)
+        razorpay.handler = lambda request: httpx.Response(400, json={})
+        assert (await run_confirmed(client, call, "payment_link.create", {"amount_rupees": 5}))[1]["status"] == "failed"
+        razorpay.handler = works
+        calls = [await caller(person, ["payment_link.create"], payment_limit_rupees=500) for _ in range(3)]
+        assert (await _send_all(client, calls)).count("ok") == 2
 
 
 # --------------------------------------------------------------------------- #

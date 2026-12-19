@@ -13,9 +13,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from control_plane.connectors.adapters.google import GoogleConnector, auth, check
-from control_plane.connectors.base import AgentSetup, ConnectorContext, ConnectorTool, Emit, RiskTier, ToolResult
+from control_plane.connectors.base import (
+    AgentSetup,
+    ConnectorContext,
+    ConnectorTool,
+    Emit,
+    Quota,
+    RiskTier,
+    ToolResult,
+)
 from control_plane.connectors.http import json_object
 from core.config.schemas import CallerActionsConfig
+from core.utils.phone import to_e164
 
 EVENTS = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 #: Longest stretch to look at, and how much of it fits an answer.
@@ -34,6 +43,9 @@ MAX_OFFERED = 6
 #: Times one slot can be cancelled and booked again.
 MAX_REBOOKED = 6
 BOOKINGS_PER_CALL = 3
+#: Yet to come, for one caller's number with one agent.
+BOOKINGS_PER_NUMBER = 2
+FULL_DAY = "No more appointments can be booked by phone today. Offer to take a message instead."
 
 _TIME = {
     "type": "string",
@@ -108,12 +120,19 @@ def _booked_in(event: dict[str, Any]) -> str | None:
     return ((event.get("extendedProperties") or {}).get("private") or {}).get(BOOKED_IN)
 
 
-async def _events(ctx: ConnectorContext, start: datetime, end: datetime) -> list[_Event] | None:
-    """In order of their start. None if there are too many to look at."""
+async def _events(
+    ctx: ConnectorContext, start: datetime, end: datetime, *, marked: dict[str, str] | None = None
+) -> list[_Event] | None:
+    """In order of their start. None if there are too many to look at.
+
+    ``marked``: only those this app has marked with all of these.
+    """
     params = {
         "timeMin": start.isoformat(), "timeMax": end.isoformat(),
         "singleEvents": "true", "orderBy": "startTime", "maxResults": "250",
     }
+    if marked:
+        params["privateExtendedProperty"] = [f"{k}={v}" for k, v in marked.items()]
     found: list[_Event] = []
     for _ in range(MAX_PAGES):
         body = json_object(check(await ctx.http.get(EVENTS, params=params, headers=auth(ctx))))
@@ -290,13 +309,14 @@ class _Appointment(ConnectorTool):
     returns_content = False
     actions: CallerActionsConfig
     zone: ZoneInfo
+    setup: AgentSetup
 
     def for_agent(self, setup: AgentSetup) -> ConnectorTool | None:
         # Also for the owner trying the agent out, but not in their own assistant.
         if self.name not in setup.allowed:
             return None
         tool = copy.copy(self)
-        tool.actions, tool.zone = setup.actions, ZoneInfo(setup.timezone)
+        tool.setup, tool.actions, tool.zone = setup, setup.actions, ZoneInfo(setup.timezone)
         return tool
 
     @property
@@ -414,6 +434,28 @@ class BookAppointment(_Appointment):
             return "That is not one of the appointment times. Use appointment.find_times and offer one it gives."
         return None
 
+    def quotas(self, args: dict[str, Any]) -> tuple[Quota, ...]:
+        key = f"bookings:{self.setup.workspace_id}:{self.setup.agent_id or 'none'}"
+        return (Quota(key, self.actions.bookings_per_day, FULL_DAY),)
+
+    def on_unknown(self, ctx: ConnectorContext, args: dict[str, Any]) -> Emit:
+        start, name = _at(args["start"]), " ".join(args["caller_name"].split())
+        return Emit(
+            "notification.created",
+            {
+                "title": "Please check your calendar for an appointment",
+                "body": f"Your agent tried to book {name}, {self.spoken(start)}, but Google gave no clear answer. "
+                f"Look in your calendar, and call them back if it is missing: {ctx.counterpart_phone or 'no number'}.",
+                "channels": ["telegram", "email", "dashboard"],
+            },
+            key=f"unknown:{start.astimezone(timezone.utc).isoformat()}",
+        )
+
+    def _marks(self, phone: str) -> dict[str, str]:
+        """Whose an appointment is, for counting. Not the number itself."""
+        whose = f"{self.setup.agent_id}:{to_e164(phone) or phone}"
+        return {"voxa_for": hashlib.sha256(whose.encode()).hexdigest()[:40]}
+
     def readback(self, args: dict[str, Any]) -> str:
         start = _at(args["start"])
         when = self.spoken(start) if start else args["start"]
@@ -449,13 +491,22 @@ class BookAppointment(_Appointment):
             return already
         if over:
             return taken
+        marks = self._marks(phone) if phone else {}
+        if phone:
+            now = ctx.clock.now()
+            theirs = await _events(ctx, now, now + AHEAD + timedelta(days=2), marked=marks)
+            if theirs is None or len(theirs) >= BOOKINGS_PER_NUMBER:
+                return ToolResult(
+                    ok=False, error="too_many",
+                    content="This number already has two appointments to come, which is the most. Nothing was booked.",
+                )
 
         event = {
             "summary": f"{purpose} ({name})",
             "description": f"Booked on a call by your Voxa agent.\nName: {name}\nPhone: {phone or 'not known'}",
             "start": {"dateTime": start.isoformat()},
             "end": {"dateTime": end.isoformat()},
-            "extendedProperties": {"private": {BOOKED_IN: ctx.call_id or ""}},
+            "extendedProperties": {"private": {BOOKED_IN: ctx.call_id or "", **marks}},
         }
         event_id = _event_id("appointment", start.astimezone(timezone.utc).isoformat())
         for _ in range(MAX_REBOOKED):

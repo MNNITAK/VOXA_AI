@@ -580,6 +580,10 @@ class CallerActionsConfig(_Base):
     booking_opens: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     booking_closes: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     booking_minutes: int = Field(default=30, ge=10, le=240)
+    #: Appointments this agent may book in a day, for all callers together.
+    bookings_per_day: int = Field(default=20, ge=1, le=200)
+    #: What a payment link says it is for. Callers have no say in it. Empty: a plain sentence.
+    payment_description: str = Field(default="", max_length=100)
     #: The most one payment link may ask for. None: callers get no payment links.
     payment_limit_rupees: int | None = Field(default=None, ge=1, le=100_000)
 

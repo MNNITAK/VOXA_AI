@@ -102,9 +102,13 @@ class Google:
         ) else (None, None)
         items = [
             e for e in self.events.values()
-            if low is None or "date" in e["start"]
+            if all(
+                (e.get("extendedProperties") or {}).get("private", {}).get(k) == v
+                for k, v in (p.split("=", 1) for p in request.url.params.get_list("privateExtendedProperty"))
+            )
+            and (low is None or "date" in e["start"]
             or (datetime.fromisoformat(e["end"]["dateTime"]) > low
-                and datetime.fromisoformat(e["start"]["dateTime"]) < high)
+                and datetime.fromisoformat(e["start"]["dateTime"]) < high))
         ]
         return httpx.Response(200, json={"timeZone": "Asia/Kolkata", "items": items})
 
