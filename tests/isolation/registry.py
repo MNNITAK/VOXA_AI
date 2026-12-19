@@ -49,6 +49,11 @@ class Resource:
     path_params: tuple[str, ...] = field(default=())
     #: JSON bodies for the ``routes`` that need a valid one to get past validation.
     bodies: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    #: Other placeholders in ``routes`` that name something public, and what to put there.
+    public_names: dict[str, str] = field(default_factory=dict)
+
+    def url(self, path: str, id: str) -> str:
+        return path.format(id=id, **self.public_names)
 
 
 RESOURCE_FACTORIES: dict[str, Resource] = {}
@@ -248,5 +253,33 @@ register(
             ("DELETE", f"{API}/calls/{{id}}/vad"),
         ),
         path_params=("call_id",),
+    ),
+)
+
+
+# --------------------------------------------------------------------------- #
+#  Connectors (F4)
+# --------------------------------------------------------------------------- #
+
+
+async def create_connector_account(client: AsyncClient) -> str:
+    """Weather needs neither credentials nor network, so any install can connect it."""
+    made = await client.post(f"{API}/connectors/weather/connect", json={})
+    assert made.status_code == 201, made.text
+    policies = [{"connector_id": "weather", "tool_name": "*", "mode": "never"}]
+    changed = await client.put(f"{API}/tool-policies", json={"policies": policies})
+    assert changed.status_code == 200, changed.text
+    return made.json()["account"]["id"]
+
+
+register(
+    "connector_account",
+    Resource(
+        factory=create_connector_account,
+        routes=(("DELETE", f"{API}/connectors/{{connector_id}}/accounts/{{id}}"),),
+        listings=(f"{API}/connectors", f"{API}/tool-audit", f"{API}/tool-policies"),
+        # connector_id names a catalogue entry, not a tenant's row.
+        path_params=("account_id", "connector_id"),
+        public_names={"connector_id": "weather"},
     ),
 )
