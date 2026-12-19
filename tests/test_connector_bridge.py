@@ -237,6 +237,107 @@ async def test_a_no_after_the_yes_hears_what_really_happens(outcome):
     assert "Nothing is waiting" in await talk.confirm()
 
 
+async def _fail_to_ask(talk):
+    """The read-back never plays, until the bridge gives up."""
+    for _ in range(MAX_READBACKS):
+        talk.start()
+        talk.bridge.readback_lost(talk.spoken[-1])
+
+
+async def _interrupted_send(talk, **arguments):
+    """Confirmed and running, and the caller has cut in."""
+    talk.backend.gate = asyncio.Event()
+    await talk.send(**arguments)
+    talk.ask()
+    talk.caller("yes")
+    running = asyncio.create_task(talk.confirm())
+    await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+async def test_an_action_that_could_not_be_asked_is_not_taken_for_the_one_before():
+    talk = Conversation()
+    await talk.confirmed_send()
+    await talk.send(text="payment")
+    await _fail_to_ask(talk)
+    assert await talk.confirm() == "Nothing is waiting for confirmation."
+    assert talk.sends == ["hello"] and "(t.send) was not done" in talk.notes[0]
+
+
+async def test_an_action_that_failed_is_not_taken_for_the_one_before():
+    talk = Conversation()
+    await talk.confirmed_send()
+    talk.backend.result = {"status": "failed", "content": "No."}
+    assert await talk.send("t.pay", amount=5) == "No."
+    assert await talk.confirm() == "Nothing is waiting for confirmation."
+
+
+@pytest.mark.parametrize("over_the_readback", [True, False])
+async def test_an_action_that_was_refused_is_not_taken_for_the_one_before(over_the_readback):
+    talk = Conversation()
+    await talk.confirmed_send()
+    await talk.send(text="payment")
+    talk.start()
+    if not over_the_readback:
+        talk.deliver()
+    talk.caller("no")
+    assert "said no" in await talk.confirm()
+    assert await talk.confirm() == "Nothing is waiting for confirmation."
+    assert talk.sends == ["hello"]
+
+
+async def test_another_action_while_one_still_runs_keeps_them_apart():
+    talk = Conversation()
+    await _interrupted_send(talk)
+    assert await talk.send(text="payment") == "Not done yet."
+    assert await talk.confirm() == WAITING
+    await _fail_to_ask(talk)
+    during = await talk.confirm()
+    assert "Nothing is waiting" in during and 't.send {"text": "hello"}' in during
+    assert "already being carried out" in during and "payment" not in during
+    talk.backend.gate.set()
+    await asyncio.sleep(0.01)
+    # The result arrives by itself, and as that of the first.
+    assert "(t.send) was done" in talk.notes[-1] and "before the latest request" in talk.notes[-1]
+    assert await talk.confirm() == "Nothing is waiting for confirmation."
+    assert talk.sends == ["hello"]
+
+
+async def test_a_second_confirmed_action_reports_itself():
+    talk = Conversation()
+    await _interrupted_send(talk)
+    first = talk.backend.gate
+    await _interrupted_send(talk, text="two")
+    first.set()
+    await asyncio.sleep(0.01)
+    during = await talk.confirm()
+    assert '{"text": "two"}' in during and "hello" not in during and "cannot be stopped" in during
+    talk.backend.gate.set()
+    await asyncio.sleep(0.01)
+    after = await talk.confirm()
+    assert '{"text": "two"}' in after and "Done." in after
+    assert talk.sends == ["hello", "two"] and len(talk.notes) == 2
+
+
+async def test_the_same_action_again_after_one_that_finished_or_still_runs():
+    talk = Conversation()
+    await _interrupted_send(talk)
+    joined = asyncio.create_task(talk.send())  # the model repeats it: the same run
+    await asyncio.sleep(0.01)
+    assert "cannot be stopped" in await talk.confirm()
+    talk.backend.gate.set()
+    assert await joined == "Done."
+    assert "already done" in await talk.send()
+    assert "Done." in await talk.confirm()  # still about the only one there is
+    talk.caller("send it again")
+    assert await talk.send() == "Not done yet."
+    await _fail_to_ask(talk)
+    assert await talk.confirm() == "Nothing is waiting for confirmation."
+    assert talk.sends == ["hello"]
+
+
 async def test_a_lost_answer_is_reported_as_uncertain_and_not_retried():
     talk = Conversation()
     talk.backend.fails = TimeoutError("secret detail")
@@ -342,7 +443,7 @@ async def test_a_readback_that_did_not_play_is_spoken_again_and_never_confirmed(
         talk.caller("yes")
         talk.bridge.readback_lost(lost)
         talk.bridge.readback_delivered(lost)  # too late: that one is void
-    assert talk.notes == ["The caller could not be asked to confirm the last action, so it was not done."]
+    assert talk.notes == ["The caller could not be asked to confirm, so the action (t.send) was not done."]
     assert "Nothing is waiting" in await talk.confirm()
     assert talk.sends == []
 

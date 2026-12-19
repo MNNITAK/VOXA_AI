@@ -50,11 +50,8 @@ NO_ANSWER = (
     "Do not try it again unless they ask you to."
 )
 WAITING = "The caller is still being asked to confirm this. Say nothing more about it and wait for their answer."
-IN_PROGRESS = (
-    "The caller said yes and it is already being carried out, so it cannot be stopped. Tell them that, and "
-    "do not say it was cancelled. You will be told the result."
-)
-REFUSED = "The caller said no, so it was not done. Ask what they would like instead."
+#: Of an action's description in a message to the model.
+MAX_LABEL = 300
 
 
 class ToolBackend(Protocol):
@@ -103,8 +100,33 @@ class _Done:
     window_s: float
 
 
+@dataclass
+class _Run:
+    """An action the caller confirmed, from its start."""
+
+    tool: str
+    label: str
+    task: asyncio.Task[dict[str, Any]]
+    ended_at: float | None = None
+    #: Another action was asked for since.
+    superseded: bool = False
+
+
 def _key(tool: str, arguments: dict[str, Any]) -> str:
     return f"{tool} {json.dumps(arguments, sort_keys=True, default=str)}"
+
+
+def _label(tool: str, arguments: dict[str, Any]) -> str:
+    """Names one action to the model, which may have asked for several with one tool."""
+    text = f"{tool} {json.dumps(arguments, ensure_ascii=False, default=str)}"
+    return text if len(text) <= MAX_LABEL else text[:MAX_LABEL] + "…"
+
+
+def _refusal(pending: _Pending) -> str:
+    return (
+        f"The caller said no, so this was not done: {_label(pending.tool, pending.arguments)}. "
+        "Ask what they would like instead."
+    )
 
 
 class ConnectorBridge:
@@ -128,13 +150,12 @@ class ConnectorBridge:
         self._note = note or (lambda text: None)
         self._clock = clock
         self._pending: _Pending | None = None
-        #: The caller refused while the read-back was playing.
-        self._refused = False
+        #: What to say of an action refused while its read-back was playing.
+        self._refused: str | None = None
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._done: dict[str, _Done] = {}
-        #: The last action the caller confirmed, and when its result came.
-        self._confirmed: asyncio.Task[dict[str, Any]] | None = None
-        self._confirmed_at = 0.0
+        #: The last action the caller confirmed.
+        self._confirmed: _Run | None = None
         self._asked_again_at: float | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
@@ -155,8 +176,9 @@ class ConnectorBridge:
     def readback_lost(self, readback_id: str) -> None:
         """Some of it never played. The caller cannot answer what they did not hear."""
         if self.wants(readback_id) and self._pending.delivered_at is None:
+            tool = self._pending.tool
             if not self._ask_again():
-                self._note("The caller could not be asked to confirm the last action, so it was not done.")
+                self._note(f"The caller could not be asked to confirm, so the action ({tool}) was not done.")
 
     def agent_spoke(self) -> None:
         """The agent began to say something. After it, a yes may be an answer to that instead."""
@@ -184,7 +206,7 @@ class ConnectorBridge:
         # agreed to all of it, but they can have refused it.
         if answer is Answer.NO:
             self._pending = None
-            self._refused = True
+            self._refused = _refusal(pending)
             self._spawn(self._backend.confirm_tool(pending.token, text))
         else:
             pending.overlapped = True
@@ -202,19 +224,22 @@ class ConnectorBridge:
         if pending and (pending.tool, pending.arguments) == (tool, arguments):
             # The model repeated the request instead of calling confirm_action.
             return await self.confirm_action({}, context)
-        if (earlier := self._earlier(_key(tool, arguments))) is not None:
+        key = _key(tool, arguments)
+        if (earlier := self._earlier(key)) is not None:
             return (
-                "This was already done a moment ago and was not repeated. The result was: "
+                f"This was already done a moment ago and was not repeated: {_label(tool, arguments)}. The result was: "
                 f"{earlier}\nIf the caller wants it done a second time, they have to ask for it again."
             )
+        if key not in self._running:
+            self._supersede()
         return await self._execute(tool, arguments)
 
     async def confirm_action(self, arguments: dict[str, Any], context: ToolExecutionContext) -> str:  # noqa: ARG002
         """Handler of the ``confirm_action`` builtin."""
         pending = self._pending
         if pending is None:
-            refused, self._refused = self._refused, False
-            return REFUSED if refused else self._confirmed_outcome()
+            refused, self._refused = self._refused, None
+            return refused or self._confirmed_outcome()
         if not pending.replies:
             if pending.overlapped or pending.stale:
                 return self._repeat_question()
@@ -235,7 +260,7 @@ class ConnectorBridge:
             return await self._execute(pending.tool, pending.arguments, pending.token)
         if answer == "no":
             self._pending = None
-            return REFUSED
+            return _refusal(pending)
         return self._repeat_question()
 
     def request_pin(self) -> str:
@@ -249,19 +274,21 @@ class ConnectorBridge:
     async def _execute(self, tool: str, arguments: dict[str, Any], token: str | None = None) -> str:
         key = _key(tool, arguments)
         task = self._running.get(key)
+        run: _Run | None = None
         if task is None:
             task = self._spawn(self._request(key, tool, arguments, token))
             self._running[key] = task
             task.add_done_callback(lambda _: self._running.pop(key, None))
             if token:
-                self._confirmed = task
+                run = self._confirmed = _Run(tool, _label(tool, arguments), task)
+                task.add_done_callback(lambda _: setattr(run, "ended_at", self._clock()))
         try:
             # The caller may interrupt while it runs. It still happens, so its
             # result must still be remembered.
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
-            if token:
-                task.add_done_callback(lambda done: self._report_late(tool, done))
+            if run:
+                task.add_done_callback(lambda _: self._report_late(run))
             raise
 
         status = result.get("status")
@@ -269,7 +296,7 @@ class ConnectorBridge:
         if status == "confirm":
             if self._pending is not None:
                 content += " The question before it was dropped: ask for that action again afterwards."
-            self._refused = False
+            self._refused = None
             self._ask(_Pending(tool, arguments, result["readback"], result["confirmation_token"]))
         elif status == "pin_required":
             self.request_pin()
@@ -292,28 +319,50 @@ class ConnectorBridge:
         # ``acted``: it changed something even though no confirmation was needed.
         if result.get("status") == "unknown" or (result.get("status") == "ok" and (token or result.get("acted"))):
             self._done[key] = _Done(str(result.get("content") or ""), self._clock(), window)
-        if token:
-            self._confirmed_at = self._clock()
         return result
+
+    def _supersede(self) -> None:
+        """Another action begins, so "what became of it?" is no longer about the one before.
+
+        One that still runs stays known until it ends: it cannot be stopped, and
+        its result arrives as a note (:meth:`_report_late`).
+        """
+        if (run := self._confirmed) is None:
+            return
+        run.superseded = True
+        if run.task.done():
+            self._confirmed = None
 
     def _confirmed_outcome(self) -> str:
         """Nothing is waiting, perhaps because the caller said yes a moment ago and then "no wait"."""
-        task = self._confirmed
-        if task is not None and not task.done():
-            return IN_PROGRESS
-        if task is None or task.cancelled() or task.exception() or self._clock() - self._confirmed_at > LOST_WINDOW_S:
-            return "Nothing is waiting for confirmation."
+        nothing = "Nothing is waiting for confirmation."
+        run = self._confirmed
+        if run is None:
+            return nothing
+        if not run.task.done():
+            return (
+                f"{nothing} The caller said yes to this earlier action and it is already being carried out, "
+                f"so it cannot be stopped: {run.label}. Do not say that it was cancelled. "
+                "You will be told its result."
+            )
+        stale = run.ended_at is not None and self._clock() - run.ended_at > LOST_WINDOW_S
+        if run.superseded or stale or run.task.cancelled() or run.task.exception():
+            return nothing
         return (
-            "The caller had already said yes and it was carried out at once, so nothing was cancelled. "
-            f"The result was: {task.result().get('content') or UNAVAILABLE}"
+            f"The caller had already said yes to this action and it was carried out at once: {run.label}. "
+            f"It was not cancelled. The result was: {run.task.result().get('content') or UNAVAILABLE}"
         )
 
-    def _report_late(self, tool: str, task: asyncio.Task[dict[str, Any]]) -> None:
-        if not task.cancelled() and task.exception() is None:
-            outcome = {"ok": "was done", "unknown": "may or may not have gone through"}.get(
-                str(task.result().get("status")), "was not done"
-            )
-            self._note(f"The action the caller confirmed ({tool}) {outcome}.")
+    def _report_late(self, run: _Run) -> None:
+        if run.task.cancelled() or run.task.exception():
+            return
+        outcome = {"ok": "was done", "unknown": "may or may not have gone through"}.get(
+            str(run.task.result().get("status")), "was not done"
+        )
+        # A note has more weight with the model than a tool result, so it does
+        # not repeat arguments, which can hold text written by others.
+        which = " This is the one from before the latest request." if run.superseded else ""
+        self._note(f"The action the caller confirmed ({run.tool}) {outcome}.{which}")
 
     def _earlier(self, key: str) -> str | None:
         """The result of the same action moments ago, unless the caller has asked for it again since."""
