@@ -19,7 +19,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -31,13 +30,12 @@ from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
+from core.utils.phone import to_e164
 
 logger = logging.getLogger(__name__)
 
 #: Re-exported: the worker registers under this name (defined in core, §1.2).
 AGENT_NAME = _AGENT_NAME
-
-_E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 
 
 class TelephonyError(Exception):
@@ -65,21 +63,14 @@ class DispatchResult:
 
 
 def normalise_number(raw: str) -> str:
-    """Coerce user input into E.164, or explain why it cannot be.
-
-    Operators paste numbers with spaces, dashes and brackets; a demo that
-    rejects "+91 98765 43210" looks broken.
-    """
-    cleaned = re.sub(r"[\s\-().]", "", (raw or "").strip())
-    if cleaned.startswith("00"):
-        cleaned = "+" + cleaned[2:]
-    if not cleaned.startswith("+"):
+    """Coerce user input into E.164 (:mod:`core.utils.phone`), or explain why it cannot be."""
+    number = to_e164(raw)
+    if number is None:
         raise TelephonyError(
-            f"'{raw}' is missing a country code. Use E.164 format, e.g. +14155551234."
+            f"'{raw}' is not a phone number we can read. Give ten digits for an Indian number, "
+            "or the country code for another one, e.g. +14155551234."
         )
-    if not _E164.fullmatch(cleaned):
-        raise TelephonyError(f"'{raw}' is not a valid E.164 phone number.")
-    return cleaned
+    return number
 
 
 def build_room_name(call_id: str) -> str:
