@@ -8,8 +8,8 @@ import hmac
 import httpx
 import pytest
 
-from control_plane.security import outbound
-from control_plane.security.outbound import ResponseTooLarge, UnsafeURL, check_url, is_public, post, sign
+from core.utils import outbound
+from core.utils.outbound import ResponseTooLarge, UnsafeURL, check_url, is_public, post, sign
 
 PUBLIC = "93.184.215.14"
 

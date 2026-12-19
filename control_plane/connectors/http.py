@@ -1,7 +1,7 @@
 """The HTTP client adapters use to reach their (fixed) provider hosts.
 
 URLs a *user* supplied never go through here: see
-:mod:`control_plane.security.outbound`.
+:mod:`core.utils.outbound`.
 
 Provider errors are reduced to a status code. Their bodies and URLs can hold
 tokens (Telegram puts the bot token in the path), so they are never put in an

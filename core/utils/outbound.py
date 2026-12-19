@@ -6,7 +6,8 @@ answer changes between the check and the connection. So: HTTPS only, resolve
 address that was checked while TLS still verifies the original host name. No
 redirects, no proxy from the environment, and the time and size are bounded.
 
-Shared by the ``webhook`` connector (F4) and event deliveries (F5).
+The one implementation: agent webhook tools use it in the worker, the
+``webhook`` connector (F4) and event deliveries (F5) in the control plane.
 """
 
 from __future__ import annotations
@@ -28,11 +29,18 @@ MAX_URL_LENGTH = 2_000
 #: ``host, port -> addresses``. Replaced in tests.
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 
+#: Ours to set. A caller's ``Host`` would pick another site behind the same address.
+_OWN_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "accept-encoding"}
+
 #: Ranges that embed an IPv4 address, so a public-looking IPv6 answer could
 #: still reach a private IPv4 one through a gateway.
 _EMBEDDING = tuple(
     ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")
 )
+
+#: Retired ranges that ``is_global`` calls public: site-local IPv6, which old
+#: networks still route internally, and the 6to4 relay anycast addresses.
+_RETIRED = tuple(ipaddress.ip_network(n) for n in ("fec0::/10", "192.88.99.0/24"))
 
 #: Replaces the network in tests.
 _transport: httpx.AsyncBaseTransport | None = None
@@ -56,6 +64,8 @@ def is_public(address: str) -> bool:
             return is_public(str(ip.ipv4_mapped))
         if any(ip in network for network in _EMBEDDING):
             return False
+    if any(ip in network for network in _RETIRED):
+        return False
     # ``is_global`` is False for private, loopback, link-local (cloud metadata),
     # CGNAT, documentation and reserved ranges.
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
@@ -136,7 +146,11 @@ async def post(
                 pinned,
                 content=body,
                 # ``identity``: a compressed body could expand past the cap.
-                headers={**headers, "Host": host_header, "Accept-Encoding": "identity"},
+                headers={
+                    **{k: v for k, v in headers.items() if k.strip().lower() not in _OWN_HEADERS},
+                    "Host": host_header,
+                    "Accept-Encoding": "identity",
+                },
                 # The certificate is checked against the real name, not the address.
                 extensions={"sni_hostname": parsed.raw_host.decode("ascii").strip("[]")},
             )
