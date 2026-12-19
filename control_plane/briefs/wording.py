@@ -63,6 +63,29 @@ RECORDING = {
 }
 
 
+#: The key of ``context.facts`` that holds what a reminder is about, in the user's words.
+REMINDER_FACT = "what to remind them of"
+#: How a call to oneself opens. Other languages keep the agent's own opening.
+_REMINDER = {
+    "en": "Hello, here is your reminder: {text}. Is it done, or shall I call again later?",
+    "hi": "नमस्ते, आपको याद दिलाना था: {text}. यह हो गया, या थोड़ी देर में फिर कॉल करूँ?",
+}
+_WAKEUP = {
+    "en": "Hello, this is your wake-up call. Are you awake?",
+    "hi": "नमस्ते, यह आपकी जगाने वाली कॉल है। क्या आपकी नींद खुल गई?",
+}
+
+
+def reminder_opening(language: str | None, *, kind: str, text: str) -> str | None:
+    """Says the reminder itself first, whatever the model does next."""
+    base = get(spoken_language(language)).base
+    if kind == "wakeup":
+        return _WAKEUP.get(base)
+    if not text or base not in _REMINDER:
+        return None
+    return _REMINDER[base].replace("{text}", text.rstrip(" .।!"))
+
+
 def disclosure(language: str | None, *, name: str, owner: str, recording: bool) -> str:
     """Says that an AI is calling, for whom, and that it may be recorded."""
     base = get(spoken_language(language)).base
@@ -73,4 +96,4 @@ def disclosure(language: str | None, *, name: str, owner: str, recording: bool) 
     return f"{said} {RECORDING[base]}" if recording else said
 
 
-__all__ = ["DISCLOSURE", "RECORDING", "disclosure"]
+__all__ = ["DISCLOSURE", "RECORDING", "REMINDER_FACT", "disclosure", "reminder_opening"]

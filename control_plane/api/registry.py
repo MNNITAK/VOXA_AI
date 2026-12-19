@@ -51,6 +51,7 @@ from control_plane.api import (
     personal,
     providers,
     public,
+    reminder_calls,
     reminders,
     vad,
     webhooks,
@@ -117,6 +118,7 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "hooks": Mounted(hooks.router, auth="H"),
     "internal": Mounted(internal.router, auth="S", prefix=INTERNAL_PREFIX),
     "internal_tools": Mounted(connector_tools.router, auth="S", prefix=INTERNAL_PREFIX),
+    "internal_reminders": Mounted(reminder_calls.router, auth="S", prefix=INTERNAL_PREFIX),
     "internal_ingest": Mounted(internal.ingest_router, auth="ws", prefix=INTERNAL_PREFIX),
 }
 

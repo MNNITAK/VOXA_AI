@@ -22,7 +22,7 @@ from sqlalchemy import func, select, update  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
 
 from control_plane.briefs import cancel as cancelling  # noqa: E402
-from control_plane.briefs import analysis, completion, lifecycle, service, settle  # noqa: E402
+from control_plane.briefs import analysis, completion, lifecycle, service, settle, wording  # noqa: E402
 from control_plane.briefs.cancel import cancel_and_hang_up  # noqa: E402
 from control_plane.compliance.gate import Decision, ReasonCode  # noqa: E402
 from control_plane.compliance.gate import can_dial as real_gate  # noqa: E402
@@ -1270,7 +1270,7 @@ async def test_a_brief_is_dialled_and_talked_through_in_the_simulator(kind):
 
     opening = talk.lines("agent")[0]
     if kind == "wakeup":  # your own call: no disclosure
-        assert plan.first_message is None and opening == "Are you up?"
+        assert plan.first_message is None and opening == wording.reminder_opening("en", kind=kind, text="")
     else:
         assert opening == plan.first_message and opening.endswith("Are you up?")
         assert "Asha Dental" in opening and not plan.first_message_interruptible

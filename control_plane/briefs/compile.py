@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs.wording import disclosure
+from control_plane.briefs.wording import REMINDER_FACT, disclosure, reminder_opening
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
     Agent,
@@ -37,6 +37,7 @@ from core.config.enums import Principal, TrustLevel
 from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
+from core.engine.tools.builtins import snooze
 
 #: The contract's ceiling (``CallPlan.max_duration_s``).
 MAX_PLAN_S = 900
@@ -52,6 +53,20 @@ _OPT_OUT = (
     '"Stop calling": ask whether all calls to this number should stop. After a clear yes, call opt_out; '
     "if you have no such tool, say the request is passed on. Then say goodbye."
 )
+
+
+#: What to do in a call to oneself, after its opening line (§11.1 P5).
+_SCRIPTS = {
+    "wakeup": (
+        "Find out that they are awake: a hello or a murmur is not enough. Ask something short that needs an "
+        "answer, such as what they have to do first today. If they want more sleep ('5 minute aur'), call snooze. "
+        "If they are awake, or tell you to stop, do not argue: call reminder_done, one friendly line, then end_call."
+    ),
+    "reminder": (
+        "The opening line has said the reminder. If they did it or will do it now, call reminder_done. If they "
+        "want it later, call snooze. Then one friendly line and end_call. Do not start another subject."
+    ),
+}
 
 
 class CannotCompile(Exception):
@@ -115,6 +130,8 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
         lines.append(f"Capture: {wanted}")
     if not to_self:
         lines.append(_OPT_OUT)
+    elif spec.kind in _SCRIPTS:
+        lines.append(_SCRIPTS[spec.kind])
     return "\n".join(lines)
 
 
@@ -142,7 +159,7 @@ def _transfer_labels(
     return [*labels, "helpline"] if to_self else labels
 
 
-def _with_tools(config: AgentConfig, *, can_transfer: bool) -> AgentConfig:
+def _with_tools(config: AgentConfig, *, can_transfer: bool, reminds: bool = False) -> AgentConfig:
     """The agent's tools, as far as this call may use them, and those every call needs.
 
     The owner's connector tools are added by :func:`plan_for`.
@@ -150,6 +167,9 @@ def _with_tools(config: AgentConfig, *, can_transfer: bool) -> AgentConfig:
     tools = [t for t in config.tools if can_transfer or not (t.kind == "builtin" and t.name == _TRANSFER)]
     present = {tool.name for tool in tools}
     tools += [BUILTIN_TOOL_CONFIGS[name] for name in _ALWAYS if name not in present]
+    if reminds:
+        tools = [t for t in tools if t.name not in (snooze.NAME, snooze.DONE)]
+        tools += [snooze.CONFIG, snooze.DONE_CONFIG]
     return config.model_copy(update={"tools": tools})
 
 
@@ -180,10 +200,17 @@ def compile_call_plan(
     )
     spec.target.name = contact_facts["name"] or None
     labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self)
-    config = _with_tools(config, can_transfer=bool(labels))
+    config = _with_tools(
+        config, can_transfer=bool(labels), reminds=to_self and spec.kind in PERSONAL_KINDS
+    )
     can_transfer = any(tool.name == _TRANSFER for tool in config.tools)
 
     first_message = None
+    if to_self and spec.kind in PERSONAL_KINDS:
+        opening = reminder_opening(
+            config.language.output_language, kind=spec.kind, text=_line(spec.context.facts.get(REMINDER_FACT))
+        )
+        config = config.model_copy(update={"first_message": opening or config.first_message})
     if limits.disclose_ai or not to_self:
         first_message = disclosure(
             config.language.output_language, name=config.name, owner=owner, recording=limits.recording_notice

@@ -41,7 +41,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import connector_tools
+from worker import connector_tools, reminders
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
 from worker.line import SIP_STATUS, Line
@@ -274,6 +274,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
+    for name, handler in reminders.handlers(client, plan, call_token).items():
+        session.tools.register(name, handler)
 
     await reporter.attach(session)
 

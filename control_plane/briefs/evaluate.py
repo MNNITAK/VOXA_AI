@@ -15,13 +15,16 @@ from pydantic import ValidationError
 
 from control_plane.db.models import Call, CallBrief
 from core.briefs.contract import BriefCreate, BriefResult, PriceLimits
-from core.config.enums import AnalysisStatus, CallOutcome, CaptureType, Speaker
+from core.config.enums import AnalysisStatus, CallOutcome, CaptureType
 from core.config.schemas import AgentConfig, CaptureField
 from core.engine.analysis import coerce_captures
+from core.nlp.awake import answered
 
 #: Captured fields that hold the agreed price. Asked for as the first of these.
 PRICE_FIELDS = ("final_price", "agreed_price", "price", "final_offer")
 PRICE_LIMIT = "PRICE_LIMIT"
+#: In ``calls.call_metadata`` of a reminder or wake-up call: ``snoozed`` or ``done``.
+REMINDER_ANSWER = "reminder_answer"
 
 _TYPES = {"integer": CaptureType.NUMBER}
 
@@ -69,10 +72,14 @@ def analysis_config(config: AgentConfig, spec: BriefCreate | None) -> AgentConfi
     )
 
 
-def caller_spoke(call: Call) -> bool:
-    return any(
-        entry.get("speaker") == Speaker.USER and str(entry.get("text") or "").strip()
+def is_awake(call: Call) -> bool:
+    """Whether they asked for a later call, or gave an answer rather than a murmur."""
+    if (getattr(call, "call_metadata", None) or {}).get(REMINDER_ANSWER):
+        return True
+    return answered(
+        (str(entry.get("speaker")), str(entry.get("text") or ""))
         for entry in call.transcript or []
+        if isinstance(entry, dict)
     )
 
 
@@ -121,8 +128,8 @@ def evaluate(spec: BriefCreate | None, call: Call, *, now: datetime) -> BriefRes
                     violations.append(PRICE_LIMIT)
                     problems.append("the price is beyond the limit")
                     break
-        if spec.kind == "wakeup" and not caller_spoke(call):
-            problems.append("nobody spoke, so nobody is known to be awake")
+        if spec.kind == "wakeup" and not is_awake(call):
+            problems.append("nobody spoke clearly, so nobody is known to be awake")
 
     if problems:
         success, reason = False, "; ".join(problems)

@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import completion
+from control_plane.briefs.evaluate import REMINDER_ANSWER, is_awake
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.events.types import EventType
 from core.briefs.contract import (
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 UNKNOWN_OUTCOME = "unknown_outcome"
 #: The compliance gate refused the dial.
 BLOCKED = "blocked"
+
+#: A wake-up whose last call was picked up, but not answered. The brief is ``done``.
+NOT_AWAKE = "NOT_AWAKE"
 
 #: Attempts that never reached the phone do not count as attempts. This many of
 #: them mean that something is broken.
@@ -249,14 +253,19 @@ async def _after_answer(
     policy = retry_policy(brief)
     if "answered" not in schedule_of(brief).stop_conditions:
         outcome: RetryOn | None = None
-        if not _heard(call):
+        # A phone can be picked up in one's sleep.
+        asleep = brief.kind == "wakeup" and not is_awake(call)
+        if asleep or not _heard(call):
             outcome = "no_response"
-        elif "voicemail" in policy.only_if:
+        elif "voicemail" in policy.only_if and REMINDER_ANSWER not in (call.call_metadata or {}):
             if call.analysis_status == AnalysisStatus.PENDING:
                 return None  # only the analysis can tell; it calls settle_analysed()
             outcome = "voicemail" if call.outcome == CallOutcome.VOICEMAIL else None
         if outcome and should_retry(outcome, policy, brief.attempts_made):
             return await _again(session, brief, now + retry_delay(policy, brief.attempts_made), now=now)
+        if asleep or (outcome == "voicemail" and brief.kind == "wakeup"):
+            brief.failure_reason = NOT_AWAKE
+            await completion.tell_not_awake(session, brief, now=now)
     _done(brief, call.ended_at)
 
 

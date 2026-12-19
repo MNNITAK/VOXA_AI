@@ -1,7 +1,7 @@
 """Builtin tools: one module per tool, each exporting ``HANDLER`` and ``CONFIG``.
 
 Registered here (and only here) by name. Modules for builtins planned by
-later workstreams (``opt_out``, ``confirm``, ``pin``, ``snooze``) are added
+later workstreams (``opt_out``, ``confirm``, ``pin``) are added
 by their owners; an unregistered module is never offered to the model.
 """
 

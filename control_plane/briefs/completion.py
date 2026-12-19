@@ -64,6 +64,22 @@ async def closed(session: AsyncSession, brief: CallBrief, *, now: datetime) -> N
         await _queue_actions(session, brief, now=now)
 
 
+async def tell_not_awake(session: AsyncSession, brief: CallBrief, *, now: datetime) -> None:
+    """The last call of a wake-up was picked up and nobody answered it."""
+    await emit(
+        session,
+        EventType.NOTIFICATION_CREATED,
+        subject_type="brief",
+        subject_id=brief.id,
+        payload={
+            "title": "You may have slept through your wake-up call",
+            "body": "Your phone was picked up, but nobody answered clearly. There are no more calls for this one.",
+            "channels": ["telegram", "email", "dashboard"],
+        },
+        occurred_at=now,
+    )
+
+
 async def record_result(session: AsyncSession, call: Call, brief: CallBrief | None, *, now: datetime) -> None:
     """Evaluate a finished brief once its call's analysis is over, however that went.
 
