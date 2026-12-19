@@ -52,6 +52,8 @@ logger = logging.getLogger("worker")
 #: Grace period after the caller hangs up, so the tail of the last sentence and
 #: the final metrics are not lost.
 SHUTDOWN_GRACE_S = 2.0
+#: How long the last voice-activity trace may hold up the call record.
+FINAL_TRACE_S = 5.0
 
 
 class CannotRun(Exception):
@@ -278,43 +280,74 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         error = str(exc)
 
     finally:
-        if line.failure is not None:
-            # Nobody answered. The dialer deletes the room too, if it is alive.
-            with contextlib.suppress(Exception):
-                await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
-        # Also gives the dialer's SIP code, which says why, time to arrive first.
-        await asyncio.sleep(SHUTDOWN_GRACE_S)
-        result = _finalise(session, status=status, error=error)
-        result["answered_at"] = line.answered_at
-        result["ended_at"] = time.time() - SHUTDOWN_GRACE_S
-
-        await transport.aclose()
-        await session.aclose()
-
-        # Trace first: the call-ended message is what removes the call from
-        # the live monitor, and a trace that arrives after that has nowhere to
-        # attach. Suppressed separately so a failed upload cannot stop the
-        # durable call record from being written.
-        with contextlib.suppress(Exception):
-            await reporter.report_vad_final(session)
-
-        with contextlib.suppress(Exception):
-            if line.failure is not None:
-                await line.report_not_answered()
-            else:
-                await reporter.report_call_ended(call_id, result)
-        await line.aclose()
-        await reporter.aclose()
-        with contextlib.suppress(Exception):
-            await lkapi.aclose()
-
-        logger.info(
-            "call %s: ended (%s, %.1fs, $%.4f)",
-            call_id,
-            status,
-            session.metrics.duration_s,
-            session.metrics.cost.total,
+        await _wind_down(
+            session, transport, line, reporter, delivery, lkapi, status=status, error=error
         )
+
+
+async def _wind_down(
+    session: VoiceSession,
+    transport: LiveKitTransport,
+    line: Line,
+    reporter: MonitorReporter,
+    delivery: Delivery,
+    lkapi: api.LiveKitAPI,
+    *,
+    status: str,
+    error: str | None,
+) -> None:
+    """Report the call and close everything.
+
+    livekit-agents cancels this 15 s after the room is gone, so the report goes to
+    disk before anything that waits. If it is cut short, a later worker sends it.
+    """
+    call_id = line.call_id
+    ended_at = time.time()
+
+    def final_record() -> dict[str, Any]:
+        record = _finalise(session, status=status, error=error)
+        return {**record, "answered_at": line.answered_at, "ended_at": ended_at}
+
+    if line.failure is not None:
+        line.hold_not_answered()
+    else:
+        delivery.hold(call_id, line.call_token, "ended", final_record())
+
+    if line.failure is not None:
+        # Nobody answered. The dialer deletes the room too, if it is alive.
+        with contextlib.suppress(Exception):
+            await lkapi.room.delete_room(api.DeleteRoomRequest(room=line.room.name))
+    # Also gives the dialer's SIP code, which says why, time to arrive first.
+    await asyncio.sleep(SHUTDOWN_GRACE_S)
+    result = final_record()
+
+    await transport.aclose()
+    await session.aclose()
+
+    # Trace first: the call-ended message is what removes the call from
+    # the live monitor, and a trace that arrives after that has nowhere to
+    # attach. Suppressed separately so a failed upload cannot stop the
+    # durable call record from being written.
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(reporter.report_vad_final(session), FINAL_TRACE_S)
+
+    with contextlib.suppress(Exception):
+        if line.failure is not None:
+            await line.report_not_answered()
+        else:
+            await reporter.report_call_ended(call_id, result)
+    await line.aclose()
+    await reporter.aclose()
+    with contextlib.suppress(Exception):
+        await lkapi.aclose()
+
+    logger.info(
+        "call %s: ended (%s, %.1fs, $%.4f)",
+        call_id,
+        status,
+        session.metrics.duration_s,
+        session.metrics.cost.total,
+    )
 
 
 async def _wait_until_closed(session: VoiceSession) -> None:

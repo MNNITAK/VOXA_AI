@@ -44,6 +44,7 @@ class Line:
         self.answered_at: float | None = None
         #: Why nobody answered: LiveKit's disconnect reason, or ``timeout``.
         self.failure: str | None = None
+        self._failed_at: float | None = None
         self._failed = asyncio.Event()
         self._answered = asyncio.Event()
         self._tasks: list[asyncio.Task[Any]] = []
@@ -65,13 +66,15 @@ class Line:
         """Returns if the call ends before it is answered; otherwise never."""
         await self._failed.wait()
 
+    def _not_answered(self) -> dict[str, Any]:
+        return {"reason": self.failure or "", "ended_at": self._failed_at}
+
+    def hold_not_answered(self) -> None:
+        """Keep the report on disk until :meth:`report_not_answered` has sent it."""
+        self.delivery.hold(self.call_id, self.call_token, "not-answered", self._not_answered())
+
     async def report_not_answered(self) -> None:
-        await self.delivery.send(
-            self.call_id,
-            self.call_token,
-            "not-answered",
-            {"reason": self.failure or "", "ended_at": time.time()},
-        )
+        await self.delivery.send(self.call_id, self.call_token, "not-answered", self._not_answered())
 
     async def aclose(self) -> None:
         for task in self._tasks:
@@ -115,6 +118,7 @@ class Line:
         if self.answered_at is not None or self.failure is not None:
             return
         self.failure = reason or "UNKNOWN_REASON"
+        self._failed_at = time.time()
         logger.info("call %s: not answered (%s)", self.call_id, self.failure)
         self._failed.set()
 

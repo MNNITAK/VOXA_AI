@@ -214,3 +214,87 @@ async def test_the_limit_is_off_once_answered():
         return watched.failure
 
     assert await in_virtual_time(main) is None
+
+
+# --------------------------------------------------------------------------- #
+#  The end of a call
+# --------------------------------------------------------------------------- #
+
+
+def ended_session():
+    metrics = SimpleNamespace(
+        finalise=lambda: None, summary=lambda: {"duration_s": 42.0}, duration_s=42.0,
+        cost=SimpleNamespace(total=0.1),
+    )
+    chain = SimpleNamespace(active_provider="p")
+    trace = SimpleNamespace(
+        flush=lambda: None, header=lambda: {},
+        drain_chunks=lambda: [SimpleNamespace(to_wire=lambda: {})],
+    )
+    return SimpleNamespace(
+        call_id="c1", metrics=metrics, stt_chain=chain, tts_chain=chain, llm_chain=chain, vad_trace=trace,
+        context=SimpleNamespace(
+            transcript=[SimpleNamespace(to_dict=lambda: {"speaker": "user", "text": "Yes."})],
+            active_language="hi-IN",
+        ),
+        events=SimpleNamespace(history=lambda: []), aclose=_nothing,
+    )
+
+
+async def _nothing(*_args, **_kwargs) -> None: ...
+
+
+@pytest.mark.parametrize("cut_off_after", [0.1, 15])
+@pytest.mark.parametrize("answered", [True, False])
+async def test_the_report_outlives_a_worker_cut_off_while_the_control_plane_hangs(
+    tmp_path, answered, cut_off_after
+):
+    """livekit-agents cancels the job 15 s after the room is gone, or sooner in a shutdown."""
+    from worker import agent
+    from worker.reporter import MonitorReporter
+
+    async def hang(_request):
+        await asyncio.sleep(3_600)
+
+    async def main():
+        delivery = Delivery("http://cp", "svc", tmp_path / "spool", transport=httpx.MockTransport(hang))
+        reporter = MonitorReporter("http://cp", call_token="tok", delivery=delivery)
+        reporter._session = SimpleNamespace(closed=False, post=lambda *_a, **_k: Hanging(), close=_nothing)
+        reporter._queue.put_nowait({"type": "event"})
+        watched = Line(Room(), delivery, "c1", "tok", dialled=True)
+        watched.room.name = "call-c1"
+        if answered:
+            watched.answered_at = 1_000.0
+        else:
+            watched.failure = "USER_REJECTED"
+        lkapi = SimpleNamespace(room=SimpleNamespace(delete_room=_nothing), aclose=_nothing)
+        ending = asyncio.create_task(
+            agent._wind_down(
+                ended_session(), SimpleNamespace(aclose=_nothing), watched, reporter, delivery, lkapi,
+                status="completed", error=None,
+            )
+        )
+        done, _ = await asyncio.wait({ending}, timeout=cut_off_after)
+        assert not done
+        ending.cancel()
+        await asyncio.gather(ending, return_exceptions=True)
+
+    await in_virtual_time(main)
+    kind = "ended" if answered else "not-answered"
+    report = json.loads((tmp_path / "spool" / f"c1.{kind}.json").read_text())
+    assert report["call_token"] == "tok"
+    if answered:
+        assert report["body"]["transcript"] == [{"speaker": "user", "text": "Yes."}]
+        assert report["body"]["answered_at"] == 1_000.0
+    else:
+        assert report["body"]["reason"] == "USER_REJECTED"
+
+
+class Hanging:
+    """An aiohttp request whose answer never comes."""
+
+    async def __aenter__(self):
+        await asyncio.sleep(20)
+        raise TimeoutError
+
+    async def __aexit__(self, *_exc) -> None: ...

@@ -54,6 +54,13 @@ class Delivery:
         self._service_headers = {"X-Service-Token": service_token} if service_token else {}
         self._transport = transport
 
+    def hold(self, call_id: str, call_token: str, kind: Kind, body: dict[str, Any]) -> None:
+        """Spool a report without sending it. A later :meth:`send` of its kind replaces it.
+
+        If this process dies first, a later worker sends what is here.
+        """
+        self._spool({"call_id": call_id, "call_token": call_token, "kind": kind, "body": json_safe(body)})
+
     async def send(
         self, call_id: str, call_token: str, kind: Kind, body: dict[str, Any], *, durable: bool = True
     ) -> bool:
