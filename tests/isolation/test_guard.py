@@ -771,6 +771,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/security/pin.py": "wrong PINs of one user, whichever call they were on",
     "control_plane/security/ratelimit.py": "counters belong to no workspace",
     "control_plane/services/plans.py": "whether the workspace's owner is an admin",
+    "control_plane/verification/service.py": "a phone number that another account has verified or claims",
     "scripts/check_call.py": "operator tool",
     "scripts/claim_default_workspace.py": "operator tool",
     "scripts/make_admin.py": "operator tool",
