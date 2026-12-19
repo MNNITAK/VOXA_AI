@@ -52,8 +52,8 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
          It shows whose account that is. If it is yours, type `yes`.
       4. Reload the dashboard: your agents, calls and numbers are there, and so is the
          Admin menu. If the command says "refused", nothing was changed; it says why.
-      The number in `SHARED_DID` will refuse incoming calls after this deploy, until
-      caller-ID routing (F8) is built: it belongs to the platform, not to one agent.
+      The number in `SHARED_DID` belongs to the platform after this deploy, not to one agent.
+      "Set up the shared number" below says how to reach your assistant through it.
       To make someone else an admin: `python -m scripts.make_admin user_...` (same way;
       `--revoke` undoes it).
 - [ ] **Access settings on the server** (`~/voxa_ai/.env`), before that deploy:
@@ -73,10 +73,18 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       that would show up as being signed out, or errors, after the reload.
 - [ ] **Shared "try my agent" links** (`/try/<agent>`) now ask the visitor to sign in.
       Tell anyone you sent one to.
-- [ ] **Vobiz inbound.** Calls to +91 80715 82859 never reach LiveKit. Send a screenshot
-      of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
-      code), or open a Vobiz support ticket quoting our
-      origination URI (shown in the Vobiz trunk settings).
+- [x] **Vobiz inbound.** Calls have reached LiveKit and been answered since 19 December 2026.
+      If it ever stops: `scripts/diagnose_inbound.md`.
+- [ ] **Set up the shared number, after deploying F8.** It then brings each user to their own
+      assistant, so your own calls to it are refused until you have done this:
+      1. Your phone must be a verified phone of your account, and you need a PIN. The pages for
+         both come with P1; until then use call-me or a browser call.
+      2. Decide who answers strangers. They are refused unless you let the Voxa info agent do it.
+         On the server, in `~/voxa_ai`:
+         `docker compose exec control-plane python -m scripts.inbound_number strangers +918071582859 info_agent`
+      3. `docker compose exec control-plane python -m scripts.inbound_number test +918071582859`:
+         no line may say FAILED. Then call, type your PIN and `#`, and test again: `keypad` must
+         say OK.
 - [ ] **How many calls at once does Vobiz allow?** Ask Vobiz support: "How many concurrent
       channels does our account have, in and out together, how many new calls per second, and
       which SIP code do you send when they are used up?" Every wake-up that rings at the same
@@ -84,11 +92,12 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
 - [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
       English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
-- [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** After inbound works:
+- [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** Inbound works, so do it now:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
          ranges, and to tell you before it changes.
       2. LiveKit Cloud → Telephony → SIP trunks → the inbound trunk → edit → *Allowed
-         addresses*: enter them all. Do not recreate the trunk.
+         addresses*: enter them all. Do not recreate the trunk. Or with a command:
+         docs/TELEPHONY.md, "Who may send us calls".
       3. Call the number from a normal phone: it must still connect. If it does not, undo
          the change and ask Vobiz which address they sent from.
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP

@@ -5,7 +5,9 @@ from __future__ import annotations
 import itertools
 import json
 import uuid
+from argparse import Namespace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import func, select
@@ -17,11 +19,13 @@ from control_plane.db.models import (
 from control_plane.security.pin import hash_pin
 from control_plane.services import routing, selftest
 from control_plane.services.telephony import telephony
+from core.config.enums import UnknownCallerPolicy
 from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
 from core.nlp import optout, reconsent
 from core.nlp.reconsent import QUESTIONS
+from scripts import inbound_number, sip_trunk
 from tests.compliance_world import clean_slate, roomy
 from tests.connector_kit import API, INTERNAL, SERVICE, http_client, new_person, signed_in
 from tests.db import system_session
@@ -505,6 +509,43 @@ async def test_the_selftest_sees_a_dead_worker_and_a_pin_that_arrived(client, li
     assert (await probe(number))["worker"] == "failed"
     await beat(client, False)
     assert (await probe(number))["worker"] == "failed", "running, but LiveKit does not know it"
+
+
+async def test_the_server_command_sets_up_the_shared_number(client, livekit):
+    shared, own = await did(), await did(shared=False)
+    spelt = f"0{shared.e164[3:]}"
+    assert await inbound_number.set_strangers(spelt, UnknownCallerPolicy.INFO_AGENT) == shared.e164
+    assert (await ring(client, shared, None))["plan"]["agent_config"]["name"] == "Voxa"
+    assert [hop.name for hop in (await inbound_number.check_hops(spelt)).hops][0] == "number"
+    for number in (own.e164, "+919000000000"):
+        with pytest.raises(LookupError):
+            await inbound_number.set_strangers(number, UnknownCallerPolicy.INFO_AGENT)
+
+
+@pytest.mark.parametrize("addresses", ["", "0.0.0.0/0", "::/0", "sip.vobiz.ai", "198.51.100.7, 0.0.0.0/0"])
+async def test_the_trunk_command_never_opens_the_trunk(addresses, monkeypatch):
+    async def allow(*_args):
+        raise AssertionError("nothing may be sent")
+
+    monkeypatch.setattr(telephony, "allow_addresses", allow)
+    with pytest.raises(SystemExit):
+        await sip_trunk.allow_addresses(Namespace(trunk_id="ST_in", addresses=addresses))
+
+
+async def test_the_trunk_is_restricted_to_the_addresses_given(monkeypatch, capsys):
+    sent = []
+
+    class Sip:
+        async def update_sip_inbound_trunk(self, request):
+            sent.append(request)
+            return SimpleNamespace(allowed_addresses=list(request.update.allowed_addresses.set))
+
+    monkeypatch.setattr(telephony, "_client", lambda: SimpleNamespace(sip=Sip()))
+    await sip_trunk.allow_addresses(Namespace(trunk_id="ST_in", addresses="198.51.100.7, 198.51.100.64/27"))
+    (request,) = sent
+    assert request.sip_trunk_id == "ST_in" and list(request.update.allowed_addresses.set) == ["198.51.100.7", "198.51.100.64/27"]
+    assert not request.update.numbers.set, "nothing else changes"
+    assert "198.51.100.64/27" in capsys.readouterr().out
 
 
 async def test_a_customer_is_not_told_about_our_servers(client, livekit):

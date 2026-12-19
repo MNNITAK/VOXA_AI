@@ -4,6 +4,21 @@ Newest first.
 
 ## Unreleased
 
+### Added (F8 inbound routing)
+- routing: a number with `by_caller_id` brings each user to their own assistant. It asks for the
+  PIN on the keypad first and knows nothing about them until then. Other callers are refused or
+  meet the Voxa info agent (`unknown_caller_policy`). Set with `PATCH /admin/numbers/{id}`.
+- phone numbers: `0…`, `91…`, `+91…` and ten digits are one number everywhere. Migration 0020
+  merges contacts and opt-outs that were kept twice. Withheld callers no longer share a contact.
+- **Changed:** numbers without `+` are read as Indian; others need `+` and their country code.
+- caps: unverified calls on the shared number are 2 minutes, 5 a day per caller, paid by the platform.
+- re-consent: a caller who had stopped all calls can ask the info agent to get them again.
+- api: `POST /personal/call-me`, `GET /numbers/{id}/selftest`, `GET /admin/numbers/{id}/selftest`;
+  worker: `/reconsent`, `/worker/heartbeat`; the PIN answer can carry a new plan.
+- scripts: `sip_trunk inbound-allow` restricts a trunk to the carrier's addresses, `inbound-status`
+  shows them, and `sip_trunk update --number` works again. `scripts.inbound_number test` runs the
+  self-test on the server. `scripts/diagnose_inbound.md` is the guide for an outage.
+
 ### Added (F3 compliance gate)
 - gate: the real checks of ARCHITECTURE §6.2 replace the allow-everything stub. Anything
   missing or broken means no call. New codes `PROMOTIONAL_NOT_ALLOWED`, `GATE_ERROR`.

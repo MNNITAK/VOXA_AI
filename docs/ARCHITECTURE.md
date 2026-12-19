@@ -437,7 +437,7 @@ ORDER BY (b.requested_purpose='personal_self') DESC, b.priority, b.next_attempt_
 This only proposes. Each brief is then decided in its own transaction, inside `with_scope(ws)`: the dialer takes the advisory locks below (`db/locks.py`, before any row lock), locks the rows, looks again, and counts live calls against `MAX_CONCURRENT_CALLS`, of which `PERSONAL_RESERVE_PCT` is kept for `personal_self`. With no line free the brief stays due.
 
 - **Turns.** `personal_self` first. Then the workspace with the fewest calls that are live or began in the last 10 minutes goes next, so one with 60 calls waiting does not go before another's only one. `priority` orders the calls within a workspace.
-- **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `connect_web_call` and inbound resolution call it, and refuse when only reserved lines are left. New ways in (F3 web admission, F8 inbound) must call it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
+- **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `costguard` calls it for browser and inbound calls, and refuses when only reserved lines are left. New ways in must go through it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
    - **defer** → `next_attempt_at = retry_at`. A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
@@ -642,7 +642,7 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
 
-**Browser and inbound calls** are admitted by `costguard.admit`: kill switch, workspace, lines, budgets, booking, audit row (`web`, `inbound`). They use the `sandbox` or `approved` pool. F8 adds what depends on the caller. The carrier has no time limit for them, so the reconciler deletes their room 30 s after the booked time, worker or not.
+**Browser and inbound calls** are admitted by `costguard.admit`: kill switch, workspace, lines, budgets, booking, audit row (`web`, `inbound`). They use the `sandbox` or `approved` pool; on the shared number the platform pays until the PIN (`costguard.verified`, §10). The carrier has no time limit for them, so the reconciler deletes their room 30 s after the booked time, worker or not.
 
 **Known trade-off:** the breaker is one for the platform, so a few accounts can pause everybody. An admin resumes (docs/HUMAN_TODO.md).
 
@@ -724,7 +724,7 @@ Adding a connector takes one file and one registry line.
    - Time limits. The worker's keypad collector owns the one that matters: 30 s without a key, then it says so and ends capture. The engine sends no silence prompts during capture and ends it itself 45 s after the last key (`PIN_CAPTURE_LIMIT_S`, event `pin_capture.expired`), only so that a collector that fails cannot leave the caller unheard. The transport reports every key to `session.note_keypress()`, without the digit; outside capture it resets the idle clock.
    - A spoken PIN is rejected: "Please use the keypad."
 4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. No more than 20 failures per user in 24 h. Failures are forgotten after 24 h, or by a reset in the dashboard. Every new lock emits `pin.locked`, so the owner hears of it. A caller ID can be forged, so calls we placed and browser calls are counted apart from inbound ones: a spoofer can use up the inbound tries only, never lock the owner out of those. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN. With 6+ digits and 20 tries per day, brute force is infeasible.
-5. **Pre-PIN.** The neutral greeting is "Namaste, yeh Voxa assistant hai. Apna PIN keypad par daaliye." There is no name and no personal facts. The briefing hydrator does not run. After success, the control plane returns the personal context and the engine calls `add_system_note()`.
+5. **Pre-PIN.** The neutral greeting is "Namaste, yeh Voxa assistant hai. Apna PIN keypad par daaliye, phir hash dabaiye.", or the same in English for an assistant that speaks English. There is no name and no personal facts. The briefing hydrator does not run. After success, the control plane returns the personal context, which the engine adds with `add_system_note()`, and on the shared number the plan of the user's own agent (§10).
 6. **Money** always needs confirmation, plus PIN if one is set.
 7. Every decision is written to `tool_audit`. Tool results are treated as untrusted data.
 
@@ -860,26 +860,33 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 
 ## 10. Inbound (F8)
 
-`resolve_inbound(dialled, caller, room, dry_run)` runs in system scope:
+`services/inbound.py` `resolve_inbound(dialled, caller, room)` runs in system scope until `services/routing.py` `choose()` has named the workspace.
+
+**One form per number.** Carriers write one caller in many ways (Vobiz: `0XXXXXXXXXX`). `core/utils/phone.py` turns every spelling into `+91XXXXXXXXXX` before any lookup, cap, opt-out check or contact. Withheld and unreadable callers are `None`: they have no contact and share one daily count. Migration 0020 rewrote what was stored before.
+
+**A caller ID can be forged**, so it chooses a route and unlocks nothing.
 
 **Shared DID (`by_caller_id`)**
-- Caller is a verified, non-cooling-off `user_phones` row → that user's workspace and personal agent:
-  - `principal='user'` with **PIN pending**;
-  - neutral pre-PIN plan (§7.3);
-  - minutes charged to the platform pool until the PIN is verified (finding 8).
+- Caller is a verified, non-cooling-off `user_phones` row → that user's workspace and personal agent (route `personal`):
+  - `principal='user'`, `guards.pin_required`, whatever `require_pin_inbound` says;
+  - neutral pre-PIN plan (§7.3), 120 s, platform pool, 5 a day per caller number (§6.7).
 - Otherwise `unknown_caller_policy`:
   - `reject`, or
-  - the platform "Voxa info" agent: no tools, explains sign-up, takes re-consent (§6.3).
+  - the platform "Voxa info" agent (route `info`), defined in code, so `agent_id` is null: explains sign-up, can look nothing up, takes re-consent (§6.3). Same caps.
+
+**After the PIN** the control plane swaps the stored plan for the user's own agent, moves the call to the `self` pool, and gives the daily count back. The PIN response carries the new plan, and the engine goes on with it in the same call (`VoiceSession.take_over`): instructions, tools and time limit change; providers, voice and turn-taking were the personal agent's from the start. If the `self` budget is used up, the assistant answers but the call keeps its 120 s.
 
 **Workspace DID (`fixed_agent`)**
-- The agent answers in its own workspace. `principal='third_party'` (or `user` for the workspace's own verified phone, PIN rules apply).
-- `lead_capture` creates a lead.
+- The agent answers in its own workspace. `principal='third_party'`, or `user` for the owner's own verified phone if they have a PIN and `require_pin_inbound` is on. Without both, the caller ID alone would open their tools.
+- `lead_capture` creates a lead (C2).
 
 **Common rules**
-- The payload is built from coerced `config.variables` (E4). The worker pulls the plan by `call_id` + `call_token`. `dry_run` creates nothing.
-- **Self-test** `GET /numbers/{id}/selftest` checks, hop by hop: DB row, agent ready, LiveKit trunk + `allowed_addresses`, dispatch rule, worker heartbeat < 45 s, resolve dry run, and **DTMF passthrough flag** (trunk `media_encryption`/DTMF settings).
-- `POST …/selftest/loopback` is admin-only. `docs/scripts/diagnose_inbound.md` documents the steps.
-- **Call me now** creates a `personal_self` brief and calls `fire_now`.
+- The payload is built from coerced `config.variables` (E4). The worker pulls the plan by `call_id` + `call_token`. `check_inbound()` makes the same decision and creates nothing.
+- **Admin only:** `routing_strategy` and `unknown_caller_policy` (`PATCH /admin/numbers/{id}`). `by_caller_id` sets `is_shared`, so the number no longer calls third parties.
+- **Self-test** `GET /numbers/{id}/selftest` checks, hop by hop: number, LiveKit trunk and its allowed addresses, dispatch rule (does it send in our agent?), worker heartbeat < 45 s, route and agent, and for the shared number whether a PIN has ever arrived by keypad. LiveKit has no setting that shows DTMF is passed on, so only a real call can. Customers see which hop fails, admins (`/admin/numbers/{id}/selftest`) also why.
+- **Worker heartbeat** every 15 s from the worker's main process, with the answer of the livekit-agents health port: registered, not registered, or cannot tell. One row for all workers (`system_flags.worker_heartbeat`).
+- `scripts/diagnose_inbound.md` is the guide for an outage, up to what to look for in the Vobiz call log. The loopback test is not built: it would place a real call.
+- **Call me now** `POST /personal/call-me` creates a `personal_self` brief to the user's own verified phone and calls `fire_now`. It expires after 10 minutes, is not retried, and while one is under way no second one is made.
 
 ---
 
@@ -995,12 +1002,12 @@ All routes are under `/api/v1` except `/internal`.
 | personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET /personal/reminders` U; `POST /personal/call-me` U; deferred U; `POST /personal/telegram/link` U |
 | leads | list/detail/patch U; `call-now\|schedule\|mark-lost` U; import/export U; scoring/follow-up policy U |
 | knowledge / builder | as previously listed, U |
-| numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U/A; loopback A |
+| numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
 | monitor | `POST /monitor/tickets` U; WS stream (workspace-filtered); `GET /monitor/active` U |
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/reconsent` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 
