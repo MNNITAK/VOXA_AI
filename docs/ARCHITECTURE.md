@@ -590,7 +590,11 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
    - speak the confirmation line.
 4. **Less than never:** a request that names a time or another number ("don't call me before 5", "abhi call mat karo") also opens the question, but a "no" or a better time in reply leaves nothing behind, and repeating it never stops the whole platform. One that names the better time itself ("call after 6") is no request.
 5. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. A later "no" does not take the request back. The user can undo it only with fresh consent (`POST /compliance/dnc/{id}/consent`), which is kept as evidence.
-6. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
+6. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. Caller ID can be forged, so this clears only `opt_out_confirmed` entries, and the workspace they opted out of (`workspace_id_origin`) gets a `dnc_entries` row and stays closed. Blocks by an admin or the register are lifted only by an admin, and a later opt-out does not replace them.
+
+**Known limits (after the beta)**
+- Re-consent with a forged caller ID still reopens a number to the other workspaces.
+- A ten-digit foreign number without `+` is read as Indian.
 
 ### 6.4 Disclosure (finding 14)
 - The disclosure first message is spoken with `interruptible=False`. Until it has finished playing, barge-in is suppressed and no caller turn is committed. Caller audio is transcribed live and answered afterwards. It is not buffered: withholding audio makes STT providers close an idle socket.
