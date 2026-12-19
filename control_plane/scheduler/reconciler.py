@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import Coroutine
 from datetime import datetime, timedelta
@@ -59,6 +60,9 @@ from core.utils.clock import Clock, system_clock
 logger = logging.getLogger(__name__)
 
 later = aliased(BriefAttempt)
+#: Rooms of settled calls that LiveKit did not delete, and since when. In memory: after
+#: a restart, LiveKit's own limits (empty room, longest call) have to do.
+_left_over: dict[str, float] = {}
 
 #: The worker sends a heartbeat every 30 s.
 HEARTBEAT_STALE_S = 90.0
@@ -75,6 +79,7 @@ BATCH = 100
 HANGUPS = 20
 #: How long one answer of LiveKit may take, and all of a pass together.
 ROOM_S, ROOMS_S = 5.0, 30.0
+LEFT_OVER_S = 3600.0
 
 _UNDIALLED = (AttemptState.CLAIMED, AttemptState.DISPATCHING, AttemptState.DISPATCHED)
 _LIVE = (CallStatus.DIALING, CallStatus.RINGING, CallStatus.IN_PROGRESS, CallStatus.CANCELED)
@@ -119,18 +124,20 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
         async with session_scope() as session:
             found = (await session.execute(_stale(now))).all()
     settled, hurried = 0, _Hurried(rooms, ROOMS_S)
+    earlier = random.sample(list(_left_over), min(len(_left_over), HANGUPS))
     for call_id, workspace_id in found:
         try:
             with with_scope(workspace_id):
                 settled += await _settle(call_id, hurried, clock)
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
-    await _hang_up_cancelled(rooms)
+    await _hang_up_rest(rooms, clock, earlier)
     return settled + await _finish_analyses() + await _settle_briefs(now)
 
 
-async def _hang_up_cancelled(rooms: Rooms) -> None:
-    """A few at a time and in no order: one that always fails never keeps others waiting."""
+async def _hang_up_rest(rooms: Rooms, clock: Clock, earlier: list[str]) -> None:
+    """Rooms of cancelled calls, and those that ``earlier`` passes could not delete.
+    A few at a time and in no order: one that always fails never keeps others waiting."""
     with system_scope("scheduler.reconcile"):
         async with session_scope() as session:
             calls = (
@@ -141,10 +148,16 @@ async def _hang_up_cancelled(rooms: Rooms) -> None:
                     .limit(HANGUPS)
                 )
             ).all()
-    hurried = [_Hurried(rooms, ROOM_S).hangup(room or build_room_name(call_id)) for call_id, room in calls]
-    for error in await asyncio.gather(*hurried, return_exceptions=True):
-        if isinstance(error, Exception):
-            logger.error("could not delete a room: %s", type(error).__name__)
+    for room, since in list(_left_over.items()):
+        if clock.monotonic() - since > LEFT_OVER_S:
+            del _left_over[room]
+    names = [*earlier, *(room or build_room_name(call_id) for call_id, room in calls)]
+    hurried = [_Hurried(rooms, ROOM_S).hangup(name) for name in names]
+    for name, gone in zip(names, await asyncio.gather(*hurried, return_exceptions=True)):
+        if isinstance(gone, Exception):
+            logger.error("could not delete a room: %s", type(gone).__name__)
+        elif gone is not False:
+            _left_over.pop(name, None)
 
 
 async def _finish_analyses() -> int:
@@ -321,8 +334,8 @@ async def _settle(call_id: str, rooms: Rooms, clock: Clock) -> bool:
             await _end(session, call, CallStatus.FAILED, lifecycle.UNKNOWN_OUTCOME, now)
         logger.warning("call %s reconciled: %s (%s)", call.id, call.status, call.ended_reason)
     # Afterwards: a dialer that is alive after all has lost the attempt by now.
-    if not queued:
-        await rooms.hangup(room)
+    if not queued and await rooms.hangup(room) is False:
+        _left_over[room] = clock.monotonic()
     return True
 
 

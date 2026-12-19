@@ -370,7 +370,7 @@ async def update(
     # ``idempotency_key`` and ``spec_hash`` keep describing the request that created it.
     spec = BriefCreate.model_validate({**brief.spec, **changes})
     _check_content(spec)
-    was_series, run_at = brief.is_series, brief.run_at
+    was_series, run_at, before = brief.is_series, brief.run_at, occurrences.Before.of(brief)
     if brief.status == BriefStatus.SCHEDULED and was_series != bool(spec.schedule.recurrence):
         raise Conflict("cancel the brief and make a new one to change whether it repeats")
     await _apply(session, brief, spec, now)
@@ -381,8 +381,8 @@ async def update(
         _set_due(brief, now)
     elif brief.status == BriefStatus.SCHEDULED:
         _require_agent(brief)
-    if brief.is_series:
-        await occurrences.revise(session, brief, now=now, reason="SERIES_CHANGED", keep=True)
+    if brief.is_series and brief.status == BriefStatus.SCHEDULED:
+        await occurrences.revise(session, brief, before, now=now)
     await session.flush()
     return brief
 
@@ -430,15 +430,18 @@ async def pause(session: AsyncSession, brief_id: str, *, clock: Clock = system_c
         raise Conflict(f"the brief is {_words(brief.status)}")
     brief.paused_at = brief.paused_at or clock.now()
     if brief.is_series:
-        await occurrences.revise(session, brief, now=clock.now(), reason="SERIES_PAUSED", keep=False)
+        await occurrences.stop(session, brief, now=clock.now())
     return brief
 
 
 async def resume(session: AsyncSession, brief_id: str) -> CallBrief:
-    """Its time stays: whether a missed one still runs is the scheduler's rule (§5.3)."""
+    """Its time stays: whether a missed one still runs is the scheduler's rule (§5.3).
+    A series goes on with its next time from now."""
     brief = await _editable(session, brief_id)
     if BriefStatus(brief.status).is_terminal:
         raise Conflict(f"the brief is {_words(brief.status)}")
+    if brief.is_series and brief.paused_at is not None and brief.status == BriefStatus.SCHEDULED:
+        brief.next_attempt_at = None  # the scheduler works it out
     brief.paused_at = None
     await session.flush()
     await session.execute(select(func.pg_notify(BRIEF_DUE, brief.id)))

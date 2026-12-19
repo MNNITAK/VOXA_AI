@@ -1414,7 +1414,7 @@ async def test_an_edit_or_a_resume_never_rings_for_a_time_that_is_past(clock):
         assert (await brief_of(edited)).next_attempt_at == ten.replace(hour=11) + timedelta(days=1)
 
         clock.set(ten + timedelta(days=3, minutes=5))  # five minutes after it would have rung
-        await change(resumed, clock, paused_at=None)
+        await change(resumed, clock, paused_at=None, next_attempt_at=None)
         assert await look() == 1, "only the one that nobody touched"
         assert (await brief_of(resumed)).next_attempt_at == ten + timedelta(days=4)
         clock.set(ten + timedelta(days=4))
@@ -1557,9 +1557,10 @@ async def test_a_change_to_the_series_stops_an_occurrence_that_is_just_being_dia
     )
     rang = await ring_until(clock, NOON + timedelta(minutes=3))
     assert acted and [number for _, number in rang] == ([new] if what == "edit" else [])
-    first = next(b for b in await occurrences(series) if b.target_phone == old)
-    ((attempt, call),) = await attempts_of(first.id)
-    assert (attempt.state, first.status) == ("abandoned", "cancelled") and call.ended_at
+    (occurrence,) = await occurrences(series)
+    (attempt, call), *again = await attempts_of(occurrence.id)
+    assert attempt.state == "abandoned" and call.ended_at and call.phone_number == old
+    assert len(again) == (what == "edit") and occurrence.status == ("in_progress" if again else "cancelled")
 
 
 async def test_an_edit_waits_for_a_claim_that_has_not_committed(monkeypatch, clock):
