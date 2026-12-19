@@ -10,8 +10,9 @@ Newest first.
   switched on there; `calendar.free_busy` and `calendar.create_event` are the owner's alone.
 - `appointment.find_times` and `appointment.book`: offer free times from the owner's Google
   Calendar, read one back, book it once. The owner is told (`appointment.booked`).
-- Payment links for callers go to their own number, up to the owner's limit. Card numbers
-  are refused.
+- Payment links for callers go to their own number, up to the owner's limit, in the owner's
+  words. One person gets at most 2 a day from a workspace and 3 from the platform.
+- People other than the owner are always asked before anything is changed or sent.
 - `AgentConfig.caller_actions`: deploy the control plane and the worker together.
 
 ### Added (P2 Connectors page)
