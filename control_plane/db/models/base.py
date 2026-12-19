@@ -81,10 +81,10 @@ class PlatformMixin:
     """Marker for platform-wide tables that carry no ``workspace_id``.
 
     The tenancy guard (W0-T) leaves these unfiltered: a tenant scope may read
-    them, so they must hold nothing about any one tenant. The exception is
-    ``platform_dnc``, which the guard lets a tenant scope read only inside
-    ``platform_read()``; add a table like it to ``_CROSS_TENANT`` in
-    ``tenancy/guard.py``. They are written only in ``system_scope``
+    them, so they must hold nothing about any one tenant. The exceptions are in
+    ``_CROSS_TENANT`` in ``tenancy/guard.py`` (``platform_dnc``,
+    ``pin_attempts``, ``rate_limits``): readable only inside ``platform_read()``
+    or ``system_scope``. Add a table like them there. They are written only in ``system_scope``
     (ARCHITECTURE §2.2).
     """
 

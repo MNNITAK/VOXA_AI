@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import delete, false, func, insert, literal_column, select, text, true, union_all, update
+from sqlalchemy import delete, exists, extract, false, func, insert, literal_column, or_, select, text, true, union_all, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, joinedload, load_only, relationship, selectinload
@@ -29,7 +30,9 @@ from control_plane.db.models import (
     Job,
     Note,
     PhoneNumber,
+    PinAttempt,
     PlatformDnc,
+    RateLimit,
     SystemFlag,
     User,
     Workspace,
@@ -306,13 +309,89 @@ async def test_a_user_who_does_not_own_the_workspace_is_not_its_user(mine, their
                 session.add(Note(body="x", user_id=theirs.user))
 
 
-async def test_the_platform_do_not_call_list_needs_platform_read(mine):
+@pytest.mark.parametrize("model", [PlatformDnc, PinAttempt, RateLimit])
+async def test_platform_tables_about_tenants_are_closed_to_tenants(mine, model):
     with mine.scope():
         async with session_scope() as session:
-            with platform_read():
-                await session.execute(select(PlatformDnc))
+            for door in (platform_read(), system_scope("test")):
+                with door:
+                    await session.execute(select(model))
             with pytest.raises(CrossTenantWrite):
-                await session.execute(select(PlatformDnc))
+                await session.execute(select(model))
+
+
+_seconds = func.avg(extract("epoch", Call.ended_at - Call.started_at))
+_median = func.percentile_disc(0.5).within_group(Call.created_at)
+_ordered = func.array_agg(aggregate_order_by(Call.id, Call.created_at))
+_grouped = select(Agent.name.label("n"), func.count(Agent.id).label("calls"))
+
+
+@pytest.mark.parametrize(
+    "refused,hint,accepted",
+    [
+        (select(_seconds), "select_from(Model)", select(_seconds).select_from(Call)),
+        (select(_median), "select_from(Model)", select(_median).select_from(Call)),
+        (select(_ordered), "select_from(Model)", select(_ordered).select_from(Call)),
+        (
+            select(exists().where(Call.id != "")), "select(select(Model.id)",
+            select(select(Call.id).where(Call.id != "").exists()),
+        ),
+        (
+            _grouped.group_by("n").order_by("n", "calls"), "rename it",
+            select(Agent.name.label("n"), func.count(Agent.id).label("call_count"))
+            .group_by("n").order_by("n", "call_count"),
+        ),
+        (
+            select(Campaign).options(
+                joinedload(Campaign.calls).joinedload(Call.agent, innerjoin=True)
+            ), "leave innerjoin out",
+            select(Campaign).options(joinedload(Campaign.calls).joinedload(Call.agent)),
+        ),
+    ],
+    ids=["extract", "percentile", "array_agg", "exists", "label", "innerjoin"],
+)
+async def test_a_harmless_refusal_names_the_form_that_works(mine, refused, hint, accepted):
+    with mine.scope():
+        async with session_scope() as session:
+            with pytest.raises(UnguardedStatement) as error:
+                await session.execute(refused)
+            assert hint in str(error.value)
+            result = await session.execute(accepted)
+            (result.unique() if hint == "leave innerjoin out" else result).all()
+
+
+async def test_is_distinct_from_is_an_ordinary_condition(mine, theirs):
+    with mine.scope():
+        async with session_scope() as session:
+            for condition in (
+                Call.status.is_distinct_from("zz"),
+                or_(Call.status.is_not_distinct_from("zz"), Call.id != ""),
+            ):
+                found = await session.execute(select(Call.id).where(condition))
+                assert found.scalars().all() == [mine.call]
+            await session.execute(
+                update(Call).where(Call.status.is_distinct_from("zz")).values(outcome="x")
+            )
+    async with system_session() as session:
+        assert (await session.get(Call, theirs.call)).outcome == "unknown"
+
+
+async def test_a_loaded_user_is_not_written_from_a_workspace_they_do_not_own(mine, theirs):
+    with system_scope("test"):
+        for delete_it in (False, True):
+            async with session_scope() as session:
+                user = await locate(session, User, theirs.user)
+                with with_scope(mine.ws, user_id=theirs.user):
+                    if delete_it:
+                        await session.delete(user)
+                    else:
+                        user.name = "hit"
+                    with pytest.raises(CrossTenantReference):
+                        await session.flush()
+                await session.rollback()
+    with mine.scope():  # one's own is fine
+        async with session_scope() as session:
+            (await session.get(User, mine.user)).name = "me"
 
 
 # --------------------------------------------------------------------------- #

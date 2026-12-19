@@ -159,7 +159,16 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - A tenant scope cannot set the columns that decide what it may do (`users.is_platform_admin`, `workspaces.trust_level`, …: `_PLATFORM_OWNED`).
 - `jobs.idempotency_key` is unique across workspaces: in a tenant scope it must come from `tenancy.queries.tenant_key()`.
 - Never `yield` from an async generator inside `system_scope`: the consumer's code runs in it too.
-- Refused even though harmless, to stay simple: `UPDATE … FROM` / `DELETE … USING` a second tenant table (use an `IN` subquery), `INSERT … SELECT`, `select(exists())` at top level.
+- Accepted forms for the harmless statements it refuses:
+
+  | Refused | Write instead |
+  |---|---|
+  | A select of only `extract()`, `percentile_*()` or an ordered `array_agg()` | the same with `.select_from(Model)` |
+  | `select(exists().where(...))` | `select(select(Model.id).where(...).exists())` |
+  | A label with a table's name (`calls`, `events`) used in `GROUP BY` / `ORDER BY` | another label (`call_count`) |
+  | `joinedload(A.b).joinedload(B.c, innerjoin=True)` | leave `innerjoin` out, or `selectinload()` |
+  | `.op("AT TIME ZONE")`, `text("interval '1 day'")` | `func.timezone(zone, column)`, a `timedelta` |
+- Refused even though harmless, to stay simple: `UPDATE … FROM` / `DELETE … USING` a second tenant table (use an `IN` subquery), `INSERT … SELECT`.
 - Known ways around, all explicit: `system_scope`, `platform_read`, a second engine or `make_transient*` (both banned by test), the database driver itself.
 - `do_orm_execute`:
   - SELECT/UPDATE/DELETE get `with_loader_criteria(WorkspaceMixin, ws filter, include_aliases=True)`.
@@ -172,7 +181,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - Every table carries exactly one marker (test), except `workspaces` and `users`.
 - `PlatformMixin` marks platform tables: `credentials`, `provider_profiles`, `platform_dnc`, `dnd_registry`, `system_flags`, `rate_limits`, `usage_ledger_global` view, `webhook_receipts`.
 - Platform tables are writable only in `system_scope`, which `/admin/*` routes run in. A tenant request that has to write one (rate limits, platform DNC) enters `system_scope` around just that write.
-- A tenant scope may read platform tables, except `platform_dnc`, which tells one tenant about another: `platform_read()` only (`_CROSS_TENANT`).
+- A tenant scope may read platform tables, except those that tell one tenant about another (`_CROSS_TENANT`: `platform_dnc`, `pin_attempts`, `rate_limits`): `platform_read()` in `compliance/`, a narrow `system_scope` elsewhere. Call `session.flush()` before entering that `system_scope`: rows still pending would otherwise be written in it, unstamped and unchecked.
 - Raw `text()` SQL on tenant tables is banned except in `scheduler/claim.py` and migrations (AST test). `compliance/` uses the ORM plus `platform_read()`.
 - Child tables gain `workspace_id`: `campaign_contacts`, `vad_chunks`, `vad_sessions` (exists), `brief_attempts`, `webhook_deliveries`, `lead_score_history`, `knowledge_chunks`, `deferred_task_runs`, `sim_results`.
 
