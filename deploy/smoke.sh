@@ -41,6 +41,15 @@ for header in strict-transport-security x-content-type-options x-frame-options; 
   check "header $header" 1 "$(grep -c "^$header:" <<< "$headers" || true)"
 done
 
+# What runs, and whether it is one release in good health.
+release="$(env_get VOXA_RELEASE)"
+for service in control-plane worker dashboard; do
+  image=voxa-ai-app
+  [ "$service" != dashboard ] || image=voxa-ai-dashboard
+  check "$service runs release ${release:-?} and is healthy" "$image:$release healthy" \
+    "$(docker inspect -f '{{.Config.Image}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$(container_of "$service")" </dev/null || true)"
+done
+
 # What Docker really published, whatever the compose files say.
 published="$(docker ps --format '{{.Names}} {{.Ports}}' | grep -E '(0\.0\.0\.0|\[::\]):[0-9]' || true)"
 check "only caddy publishes ports" "" "$(awk 'NF && $1 !~ /caddy/ {print $1}' <<< "$published")"
@@ -55,4 +64,7 @@ check "containers can resolve names" ok \
   "$(compose exec -T control-plane getent hosts github.com </dev/null >/dev/null && echo ok || true)"
 
 [ "$failed" = 0 ] || die "smoke test failed."
+# Here and not only in deploy.sh: this is also how an operator repeats the check
+# after a fix, and rollback.sh returns only to releases that passed.
+mark_good "$release"
 echo "smoke test passed"

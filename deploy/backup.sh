@@ -21,6 +21,9 @@ ping_url="$(env_get BACKUP_PING_URL)"
 
 finished() {
   local status=$?
+  shield
+  [ "$status" = 0 ] || tell "The backup failed or was interrupted: exit status $status."
+  [ -z "${file:-}" ] || rm -f "$file.partial"
   if [ "$label" = daily ] && [ -n "$ping_url" ]; then
     [ "$status" = 0 ] || ping_url="$ping_url/fail"
     curl -fsS -m 10 --retry 3 -o /dev/null "$ping_url" ||

@@ -19,6 +19,8 @@ fi
 [ -s "$file" ] || die "no such dump: ${file:-$BACKUP_DIR is empty}"
 
 require_production_database
+# Set when rollback.sh runs this: it gives the advice then.
+parent="${VOXA_LOCKED:-}"
 take_lock
 
 # restore_into DATABASE: the dump, in a new database.
@@ -32,12 +34,30 @@ restore_into() {
 }
 
 scratch="voxa_restore_$(date -u +%Y%m%d%H%M%S)"
-stopped=""
+stage=preparing
 finished() {
   local status=$?
-  psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null || true
-  [ "$status" = 0 ] || [ -z "$stopped" ] ||
-    echo "The restore failed and CALLS ARE DOWN. The live database was not replaced. To start it again: deploy/deploy.sh start" >&2
+  shield
+  # An interrupt can arrive during the swap; only the database knows then.
+  if [ "$stage" = swapping ]; then
+    case "$(psql_db postgres -At -c "SELECT count(*) FROM pg_database WHERE datname = '$old'" </dev/null)" in
+      1) stage=replaced ;;
+      0) stage=stopped ;;
+    esac
+  fi
+  # In a subshell: without Postgres, psql_db would end this handler.
+  (psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null)
+  [ "$status" != 0 ] && [ -z "$parent" ] || exit "$status"
+  if [ "$stage" = preparing ]; then
+    tell "Nothing was replaced and nothing was stopped."
+  elif [ "$stage" = replaced ]; then
+    tell "The database WAS replaced and CALLS ARE DOWN. Start the release that fits it: deploy/deploy.sh start"
+  elif [ "$stage" = swapping ]; then
+    tell "CALLS ARE DOWN, and Postgres does not answer, so it is unknown whether the database was replaced. It was if 'psql -l' lists $old."
+  else
+    tell "The restore stopped half way and CALLS ARE DOWN. The live database was not replaced. To start it again: deploy/deploy.sh start"
+  fi
+  exit "$status"
 }
 trap finished EXIT
 
@@ -60,10 +80,11 @@ confirm "replace" "This stops calls and replaces the live database with
 Everything written since that dump disappears from the service. The current
 database is kept on this server as $old."
 
-stopped=1
+stage=stopped
 stop_apps
 dump_database "$BACKUP_DIR/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
 set_role_passwords
+stage=swapping
 psql_db postgres <<SQL
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('$DB_NAME', '$scratch');
 BEGIN;
@@ -71,7 +92,7 @@ ALTER DATABASE "$DB_NAME" RENAME TO "$old";
 ALTER DATABASE "$scratch" RENAME TO "$DB_NAME";
 COMMIT;
 SQL
-stopped=""
+stage=replaced
 
 revision="$(schema_revision)"
 cat <<TXT

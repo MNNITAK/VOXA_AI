@@ -39,14 +39,17 @@ snapshot() {
   local old="${1:-}" service image
   [ -n "$old" ] && git rev-parse -q --verify "$old^{commit}" >/dev/null ||
     die "name the commit that is deployed now: deploy/first_upgrade.sh snapshot <commit>"
+  [ -n "$(container_of postgres)" ] || die \
+    "no running postgres container in compose project '$PROJECT'. Check 'docker compose ls' and set COMPOSE_PROJECT_NAME."
+  if [ "$(pg_volume_of "$(container_of postgres)")" = "$NEW_VOLUME" ] || [ -s "$GOOD_LOG" ]; then
+    die "this server already runs the new setup; there is no old one to save. Use deploy/deploy.sh."
+  fi
   if [ -e "$STATE/snapshot.done" ]; then
     die "there is a snapshot in $STATE already; go on with 'build'. (The final dump is made during the cutover, so it need not be fresh.)"
   elif [ -e "$STATE" ]; then
     mv "$STATE" "$STATE.failed-$(date -u +%Y%m%dT%H%M%SZ)"
     echo "An unfinished snapshot was moved aside."
   fi
-  [ -n "$(container_of postgres)" ] || die \
-    "no running postgres container in compose project '$PROJECT'. Check 'docker compose ls' and set COMPOSE_PROJECT_NAME."
   umask 077
   mkdir -p "$STATE"
 
@@ -76,7 +79,8 @@ snapshot() {
   touch "$STATE/snapshot.done"
   cat "$STATE/snapshot.dump.rows"
   say "Saved in $STATE. Running services: $(tr '\n' ' ' < "$STATE/services")"
-  echo "Copy $STATE/snapshot.dump off this server. Keep MASTER_KEY (in $STATE/old/.env) in a password manager."
+  echo "Copy $STATE/snapshot.dump off this server. Put the whole .env in a
+password manager, now and again after you have edited it: without it the dump is of no use."
   [ ! -f docker-compose.override.yml ] || echo "Then: rm docker-compose.override.yml (a copy is in $STATE/old)"
 }
 
@@ -135,7 +139,21 @@ use_built_release() {
   export VOXA_RELEASE
 }
 
+# Steps that leave the old service alone.
+untouched() {
+  [ "$?" != 0 ] || return 0
+  shield
+  tell "The '$step' step did not finish. The running service was not touched."
+}
 drop_rehearsal() { COMPOSE_PROJECT_NAME="$REHEARSAL" compose --profile '*' down --volumes </dev/null; }
+
+finish_rehearsal() {
+  local status=$?
+  shield
+  drop_rehearsal
+  [ "$status" = 0 ] || tell "The rehearsal did not finish. The old service was not touched."
+  exit "$status"
+}
 
 rehearse() {
   use_built_release
@@ -143,7 +161,7 @@ rehearse() {
   rm -f "$STATE/rehearsed"
   # Its own project: separate containers, network and volume. Starts only
   # Postgres and the migrations, so it cannot place a call.
-  trap drop_rehearsal EXIT
+  trap finish_rehearsal EXIT
   drop_rehearsal
   export COMPOSE_PROJECT_NAME="$REHEARSAL"
   prepare_database "$STATE/snapshot.dump" rehearsal
@@ -152,13 +170,16 @@ rehearse() {
 }
 
 failed_cutover() {
-  echo "The cutover failed. Calls are down. To bring the old setup back: deploy/first_upgrade.sh rollback" >&2
+  [ "$?" != 0 ] || return 0
+  shield
+  tell "The cutover did not finish and CALLS ARE DOWN. To bring the old setup back: deploy/first_upgrade.sh rollback"
 }
 
 cutover() {
   use_built_release
   [ "$(cat "$STATE/rehearsed" 2>/dev/null)" = "$VOXA_RELEASE" ] || die "run the 'rehearse' step for this release first."
   [ ! -e "$STATE/cutover.started" ] || die "a cutover was already started; run 'rollback' before trying again."
+  trap untouched EXIT
   local id dump
   psql_db "$DB_NAME" -c "SELECT status, count(*), max(created_at) AS newest
     FROM calls WHERE status IN ('dialing', 'ringing', 'in_progress') GROUP BY status" </dev/null
@@ -181,9 +202,9 @@ The old database is not touched."
     rm -f "$STATE/new-volume.used"
   fi
 
-  rm -f "$STATE/rollback.dump" "$STATE/saved"
-  touch "$STATE/cutover.started"
+  rm -f "$STATE/rollback.dump"
   trap failed_cutover EXIT
+  touch "$STATE/cutover.started"
   for id in $(container_of worker) $(container_of dashboard) $(container_of control-plane); do
     docker stop -t 960 "$id" </dev/null
   done
@@ -205,6 +226,16 @@ The old database is not touched."
 
 services_up=""
 failed_start() {
+  [ "$?" != 0 ] || return 0
+  shield
+  if [ -n "$services_up" ]; then
+    tell "All services are running, but the check did not pass. Fix it and run deploy/smoke.sh until it passes, or go back: deploy/first_upgrade.sh rollback"
+  else
+    tell "The 'start' step did not finish, so CALLS MAY BE DOWN. Run 'start' again, or go back: deploy/first_upgrade.sh rollback"
+  fi
+}
+
+start() {
   if [ -n "$services_up" ]; then
     echo "All services are running, but the check above failed. Fix it and run deploy/smoke.sh, or go back: deploy/first_upgrade.sh rollback" >&2
   else
@@ -214,25 +245,32 @@ failed_start() {
 
 start() {
   need cutover.done cutover
+  trap failed_start EXIT
   use_built_release
   require_production_database
   take_lock
-  trap failed_start EXIT
+  # From now on the new database changes again: an earlier dump is out of date.
+  rm -f "$STATE/rollback.dump"
   start_postgres
   start_apps
   services_up=1
   bash deploy/smoke.sh
-  mark_good "$VOXA_RELEASE"
   trap - EXIT
   say "Running. Continue with step 6 in docs/DEPLOY.md: the admin claim and the checks."
 }
 
-# What users wrote since the cutover exists only in the new database.
+# What users wrote since the cutover exists only in the new database. The apps
+# are stopped by now, so nothing is written after this dump.
 save_new_data() {
   local file id
-  # Before cutover.done it is a mere copy; after `saved` the old one may be back.
-  [ -e "$STATE/cutover.done" ] && [ ! -e "$STATE/saved" ] || return 0
+  # Before cutover.done it is a mere copy.
+  [ -e "$STATE/cutover.done" ] || return 0
   id="$(container_of postgres)"
+  # The old one runs: an earlier rollback got past this point and then stopped.
+  [ -z "$id" ] || [ "$(pg_volume_of "$id")" = "$NEW_VOLUME" ] || return 0
+  # Always a new dump. One from an interrupted rollback may miss what was
+  # written since, if the service ran again.
+  rm -f "$STATE/rollback.dump"
   if [ -z "$id" ]; then
     echo "The new Postgres is not running; starting it to save its data."
     VOXA_RELEASE="$(cat "$STATE/built")" start_postgres || true
@@ -245,7 +283,18 @@ save_new_data() {
     confirm "lose" "The new database could NOT be saved. Go back anyway? What was written since the
 cutover then stays only in the volume $NEW_VOLUME."
   fi
-  touch "$STATE/saved"
+}
+
+stopping=""
+failed_rollback() {
+  [ "$?" != 0 ] || return 0
+  shield
+  if [ -n "$stopping" ]; then
+    tell "The rollback did not finish and CALLS ARE DOWN. Run it again: deploy/first_upgrade.sh rollback
+Or stay on the new setup: deploy/first_upgrade.sh start"
+  else
+    tell "The rollback did not start; nothing was stopped."
+  fi
 }
 
 rollback() {
@@ -256,14 +305,18 @@ rollback() {
     echo "Keep $STATE. It is what lets the deploy scripts see that the upgrade is not finished."
     return 0
   fi
+  trap failed_rollback EXIT
   confirm "rollback" "Go back to the old setup? Calls, agents and sign-ins made since the cutover are
 not in the old database. They are saved as a dump in $STATE first."
   take_lock
-  save_new_data
-  for service in caddy worker dashboard control-plane postgres; do
+  stopping=1
+  for service in caddy worker dashboard control-plane; do
     id="$(container_of "$service")"
     [ -z "$id" ] || docker stop -t 60 "$id" </dev/null
   done
+  save_new_data
+  id="$(container_of postgres)"
+  [ -z "$id" ] || docker stop -t 60 "$id" </dev/null
   containers -aq | xargs docker rm 2>/dev/null || true
   while IFS=$'\t' read -r service image; do
     docker tag "voxa-rollback:$service" "$image" </dev/null
@@ -288,6 +341,11 @@ not in the old database. They are saved as a dump in $STATE first."
 }
 
 case "${1:-}" in
-  snapshot | build | rehearse | cutover | start | rollback) step="$1" && shift && "$step" "$@" ;;
+  snapshot | build | rehearse | cutover | start | rollback)
+    step="$1"
+    shift
+    case "$step" in snapshot | build | rehearse) trap untouched EXIT ;; esac
+    "$step" "$@"
+    ;;
   *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//' && exit 1 ;;
 esac

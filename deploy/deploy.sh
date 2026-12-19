@@ -18,20 +18,29 @@ release=""
 finished() {
   local status=$?
   [ "$status" != 0 ] || return 0
+  shield
   case "$stage" in
+    preparing)
+      tell "Stopped before anything changed."
+      ;;
     stopped)
-      echo "The deploy failed before the database changed, and CALLS ARE DOWN." >&2
-      if [ -n "$running" ] && (export VOXA_RELEASE="$running" && start_apps) >&2; then
-        echo "Release $running was started again. Nothing was deployed." >&2
+      tell "The deploy stopped before the database changed, and CALLS ARE DOWN."
+      [ -z "$running" ] || tell "Starting release $running again; wait for the result."
+      if [ -n "$running" ] && restart_apps "$running"; then
+        tell "Release $running was started again. Nothing was deployed."
       else
-        echo "To restore service, fix the problem above and run: deploy/deploy.sh start" >&2
+        tell "CALLS ARE DOWN. Details: $REPORT"
+        tell "To restore service, fix the problem and run: deploy/deploy.sh start"
       fi
       ;;
     migrating)
-      echo "The deploy failed and CALLS ARE DOWN. Go back with deploy/rollback.sh, or fix it and run deploy/deploy.sh again." >&2
+      tell "The deploy stopped half way and CALLS ARE DOWN. Go back with deploy/rollback.sh, or fix it and run deploy/deploy.sh again."
+      ;;
+    starting)
+      tell "Not every service is running, so CALLS MAY BE DOWN. Run deploy/deploy.sh start again."
       ;;
     started)
-      echo "Release $release is running, but the check above failed. Fix it and run deploy/smoke.sh, or go back with deploy/rollback.sh." >&2
+      tell "Release $release is running, but the check did not pass. Fix it and run deploy/smoke.sh until it passes: only then can a rollback return to this release. Or go back with deploy/rollback.sh."
       ;;
   esac
 }
@@ -66,19 +75,18 @@ deploy() {
   bootstrap_roles
   set_role_passwords
 
-  say "Migrating"
   # Before anything changes, so that rollback.sh knows the way back.
   log_release "$release" "$revision" "$dump"
   stage=migrating
+  say "Migrating"
   migrate
   migrate alembic check
   set_release "$release"
   start_apps
   stage=started
   bash deploy/smoke.sh
-  mark_good "$release"
-  prune_releases "$release"
   stage=done
+  prune_releases "$release" "$running"
   say "Release $release is running. Undo with deploy/rollback.sh"
 }
 
@@ -87,11 +95,11 @@ start() {
   release="$running"
   require_production_database
   take_lock
+  stage=starting
   start_postgres
   start_apps
   stage=started
   bash deploy/smoke.sh
-  mark_good "$release"
   stage=done
 }
 

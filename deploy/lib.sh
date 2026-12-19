@@ -8,9 +8,21 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 # As root, backups and upgrade state would land in /root, out of sight of the
 # next run and of the nightly backup.
 [ "$(id -u)" != 0 ] || die "do not run this as root or with sudo; run it as the user that owns this directory."
-docker info >/dev/null 2>&1 </dev/null || die "this user cannot use Docker. Run
+if ! docker_error="$(docker info 2>&1 >/dev/null </dev/null)"; then
+  case "$docker_error" in
+    *"ermission denied"*) die "this user may not use Docker. Run
   sudo usermod -aG docker $(id -un)
-then log out and in again (leave tmux too), and check with: docker ps"
+then log out and in again (leave tmux too), and check with: docker ps" ;;
+    *) die "Docker does not answer: $docker_error
+Check it with: sudo systemctl status docker" ;;
+  esac
+fi
+
+# Ctrl-C, a lost connection and a kill end a script through its EXIT handler,
+# which says what state things are in.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # VOXA_ROOT: the installed copy of the nightly backup runs from another place.
 ROOT="${VOXA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -22,6 +34,25 @@ STATE="${VOXA_UPGRADE_DIR:-$HOME/voxa-first-upgrade}" # deploy/first_upgrade.sh
 # Fixed in docker-compose.yml. The user is the database superuser.
 DB_USER=voiceos
 DB_NAME=voiceos
+
+# EXIT handlers start with this: neither a second Ctrl-C nor a closed terminal
+# may stop them half way.
+shield() {
+  trap '' HUP INT TERM PIPE
+  set +e
+}
+# Says it on the terminal and, because that may be gone, in a file too.
+REPORT="$BACKUP_DIR/last-failure.log"
+tell() {
+  if [ -z "${REPORTING:-}" ]; then
+    REPORTING=1
+    umask 077
+    mkdir -p "$BACKUP_DIR"
+    echo "--- $(date -u +%Y-%m-%dT%H:%M:%SZ) ${0##*/}" >> "$REPORT"
+  fi
+  echo "$*" >> "$REPORT"
+  echo "$*" >&2 || true
+}
 
 # The value of a key in .env, without sourcing the file (it is not a script).
 env_get() {
@@ -199,11 +230,12 @@ mark_good() {
     printf '%s\t%s\n' "$1" "$(schema_revision)" >> "$GOOD_LOG"
 }
 
-# The newest release that worked and is not $1: "release<TAB>revision".
-previous_good() { [ ! -f "$GOOD_LOG" ] || awk -F '\t' -v not="$1" '$1 != not {line = $0} END {if (line) print line}' "$GOOD_LOG"; }
+# The newest release that worked and is not $1: "release<TAB>revision". The ""
+# makes awk compare text: to it, 12e345678901 and 99e345678901 are equal numbers.
+previous_good() { [ ! -f "$GOOD_LOG" ] || awk -F '\t' -v not="$1" '$1 "" != not {line = $0} END {if (line) print line}' "$GOOD_LOG"; }
 
 # The newest dump with the schema revision $1.
-dump_of_revision() { [ ! -f "$RELEASE_LOG" ] || awk -F '\t' -v rev="$1" '$2 == rev && $3 != "-" {file = $3} END {if (file) print file}' "$RELEASE_LOG"; }
+dump_of_revision() { [ ! -f "$RELEASE_LOG" ] || awk -F '\t' -v rev="$1" '$2 "" == rev && $3 != "-" {file = $3} END {if (file) print file}' "$RELEASE_LOG"; }
 
 # Records the release Compose should use. Replaces .env in one step, so that a
 # crash cannot leave half a file; .env.backup is the version before.
@@ -227,15 +259,16 @@ require_tenancy() {
     "this release has no tenancy (W0-T). Deploying it would let every signed-in user see every workspace."
 }
 
-# Frees disk after a good deploy. Keeps the running release, the one rollback.sh
-# would return to and the dump it would need.
+# prune_releases CURRENT BEFORE: frees disk after a good deploy. Keeps both, the
+# release rollback.sh would return to and the dump it would need. BEFORE is what
+# ran until now; it may never have been recorded as good.
 prune_releases() {
-  local current="$1" previous revision dump tag name kept=0
+  local current="$1" before="$2" previous revision dump tag name kept=0
   IFS=$'\t' read -r previous revision <<< "$(previous_good "$current")"
   dump="$(dump_of_revision "${revision:-none}")"
   for name in voxa-ai-app voxa-ai-dashboard; do
     for tag in $(docker image ls --format '{{.Tag}}' "$name" </dev/null | grep -E '^[0-9a-f]{12}$' || true); do
-      [ "$tag" != "$current" ] && [ "$tag" != "$previous" ] || continue
+      [ "$tag" != "$current" ] && [ "$tag" != "$previous" ] && [ "$tag" != "$before" ] || continue
       docker image rm "$name:$tag" >/dev/null </dev/null && echo "deleted image $name:$tag" || true
     done
   done
@@ -250,8 +283,11 @@ prune_releases() {
 # --- starting and stopping ---------------------------------------------------
 
 # The order matters: the worker asks the control plane for every call's plan, so
-# it starts after it and stops before it.
+# it starts after it and stops before it. The file says that calls are down: a
+# container that is still waiting for its calls to end looks like a running one.
+DOWN="$BACKUP_DIR/.calls-are-down"
 stop_apps() {
+  touch "$DOWN"
   say "Stopping the worker (waits up to 16 minutes for running calls to end)"
   compose stop worker </dev/null
   compose stop control-plane dashboard </dev/null
@@ -268,6 +304,19 @@ start_apps() {
   done
   # A changed Caddyfile does not recreate the container.
   compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile </dev/null
+  rm -f "$DOWN"
+}
+
+# restart_apps RELEASE, from an EXIT handler. In its own process group, because
+# docker reacts to a Ctrl-C in the terminal even if this script ignores it.
+restart_apps() {
+  local status
+  set -m
+  (export VOXA_RELEASE="$1" && start_apps) >> "$REPORT" 2>&1 </dev/null &
+  wait "$!"
+  status=$?
+  set +m
+  return "$status"
 }
 
 start_postgres() { compose up -d --no-build --wait postgres </dev/null; }

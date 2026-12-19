@@ -22,10 +22,22 @@ git diff --quiet "$previous" -- docker-compose.yml docker-compose.prod.yml deplo
 (The next deploy starts with 'git switch main' again.)"
 take_lock
 
-stopped=""
+skipped="$(tail -n 2 "$RELEASE_LOG" | head -n 1 | cut -f 1)"
+if [ "$skipped" != "$previous" ] && [ "$skipped" != "$release" ]; then
+  echo "Note: $skipped was deployed in between, but never passed the smoke test, so it is skipped."
+fi
+
+stage=preparing
 finished() {
-  [ "$?" = 0 ] || [ -z "$stopped" ] ||
-    echo "The rollback did not finish and calls may be down. Fix the problem above and run deploy/rollback.sh again." >&2
+  [ "$?" != 0 ] || return 0
+  shield
+  if [ "$stage" = started ]; then
+    tell "Release $previous is running again, but the check did not pass. Fix it and run deploy/smoke.sh."
+  elif [ "$stage" = preparing ] && [ ! -e "$DOWN" ]; then
+    tell "The rollback did not happen; nothing was stopped."
+  else
+    tell "The rollback stopped half way and CALLS ARE DOWN. Run deploy/rollback.sh again."
+  fi
 }
 trap finished EXIT
 
@@ -37,17 +49,18 @@ if [ "$(schema_revision)" != "$revision" ]; then
   [ -n "$dump" ] && [ -s "$dump" ] || die "the schema changed since, and the dump of revision $revision is missing."
   echo "The schema changed from $revision, so the database must go back as well."
   bash deploy/restore.sh replace "$dump"
-  stopped=1
 else
-  stopped=1
   stop_apps
 fi
+stage=starting
 set_release "$previous"
 start_apps
-bash deploy/smoke.sh
-log_release "$previous" "$revision"
-# What came after it is not a way back any more.
-awk -F '\t' -v to="$previous" '{line[NR] = $0} $1 == to {last = NR} END {for (i = 1; i <= last; i++) print line[i]}' \
+# What came after it is not a way back any more. Before the smoke test, which
+# adds a release that passes at the end of this list.
+awk -F '\t' -v to="$previous" '{line[NR] = $0} $1 "" == to {last = NR} END {for (i = 1; i <= last; i++) print line[i]}' \
   "$GOOD_LOG" > "$GOOD_LOG.new"
 mv "$GOOD_LOG.new" "$GOOD_LOG"
+log_release "$previous" "$revision"
+stage=started
+bash deploy/smoke.sh
 say "Release $previous is running again."
