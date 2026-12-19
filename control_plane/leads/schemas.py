@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from core.config.enums import FollowUpState, LeadStage, LeadTemperature
+from core.config.enums import FollowUpState, FollowUpStatus, LeadStage, LeadTemperature
 
 
 class _Strict(BaseModel):
@@ -68,7 +68,7 @@ class FollowUpPolicy(_Strict):
     enabled: bool = False
     hot_recall_after_h: float = Field(default=4, ge=1, le=72)
     hot_recall_max: int = Field(default=2, ge=0, le=2)
-    warm_gap_days: list[int] = Field(default=[2, 4, 7], max_length=3)
+    warm_gap_days: list[Annotated[int, Field(ge=1, le=60)]] = Field(default=[2, 4, 7], max_length=3)
     warm_max: int = Field(default=3, ge=0, le=3)
     #: Per lead, for good.
     total_max: int = Field(default=4, ge=0, le=4)
@@ -106,12 +106,31 @@ class LeadOut(BaseModel):
     created_at: datetime
 
 
+class FollowUpOut(BaseModel):
+    """The latest decision of a follow-up rule."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    rule: Literal["hot_recall", "warm_sequence"]
+    step: int
+    status: FollowUpStatus
+    due_at: datetime | None
+    brief_id: str | None
+    #: Why it was not made, or failed: a reason of the gate or of the brief.
+    reason: str | None
+
+
 class LeadDetail(LeadOut):
     notes: str
     signals: LeadSignals
     lost_reason: str | None
     no_answer_streak: int
     auto_recalls_total: int
+    #: Whether the workspace calls leads again by itself.
+    followup_enabled: bool
+    followup: FollowUpOut | None
+    #: On a do-not-call list: nobody calls them, and follow-up cannot be resumed.
+    do_not_call: bool
 
 
 class LeadList(BaseModel):

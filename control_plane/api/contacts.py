@@ -22,9 +22,11 @@ from control_plane.api.schemas import (
 )
 from control_plane.db.models import Agent, Call, Contact
 from control_plane.db.session import get_session
+from control_plane.leads import followup
 from control_plane.services import contacts as contact_service
 from control_plane.tenancy.queries import require_scoped
 from core.config.enums import ContactStage
+from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +202,9 @@ async def update_contact(
         # drop fields captured by an agent the operator cannot see.
         contact_service.apply_captures(contact, payload.fields)
 
+    if payload.do_not_call is not None:
+        await session.commit()
+        await followup.consent_changed(contact.phone_number, now=system_clock.now())
     return contact
 
 

@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 _FORWARD = (LeadStage.NEW, LeadStage.CONTACTED, LeadStage.QUALIFIED, LeadStage.BOOKED, LeadStage.WON)
 CLOSED = (LeadStage.WON, LeadStage.LOST)
 #: Automatic calls end with these.
-_DONE = (LeadStage.BOOKED, *CLOSED)
+DONE = (LeadStage.BOOKED, *CLOSED)
 _NOBODY_THERE = (CallOutcome.VOICEMAIL, CallOutcome.UNREACHABLE)
 
 
@@ -43,8 +43,8 @@ async def get_policy(session: AsyncSession) -> LeadPolicyIO:
     return LeadPolicyIO(scoring=row.scoring, followup=row.followup) if row else LeadPolicyIO()  # type: ignore[arg-type]
 
 
-async def set_policy(session: AsyncSession, policy: LeadPolicyIO) -> bool:
-    """Store it. True if leads must be scored again."""
+async def set_policy(session: AsyncSession, policy: LeadPolicyIO) -> LeadPolicyIO:
+    """Store it. Returns the one before."""
     before = await get_policy(session)
     values = policy.model_dump(mode="json")
     statement = pg_insert(LeadPolicy).values(workspace_id=require_tenant_scope().workspace_id, **values)
@@ -53,7 +53,7 @@ async def set_policy(session: AsyncSession, policy: LeadPolicyIO) -> bool:
             constraint="uq_lead_policy_workspace", set_={**values, "updated_at": system_clock.now()}
         )
     )
-    return before.scoring != policy.scoring
+    return before
 
 
 # -- finding and creating -----------------------------------------------------
@@ -144,8 +144,10 @@ async def rescore(
     signals = signals_of(lead)
     facts = await _facts(session, lead, signals)
     result = scoring.score(signals, facts, policy)
-    previous = lead.score
-    if only_if_changed and (previous, lead.temperature) == (result.score, result.temperature):
+    previous, why = lead.score, scoring.explain(signals, facts, result)
+    if facts.opted_out or facts.booked or signals.not_interested:
+        stop_followups(lead)
+    if only_if_changed and (previous, lead.temperature, lead.why) == (result.score, result.temperature, why):
         return
 
     if keep_action:
@@ -155,11 +157,9 @@ async def rescore(
     step = None if action and not facts.opted_out else scoring.next_step(signals, facts, result)
     now = system_clock.now()
     lead.score, lead.temperature = result.score, result.temperature
-    lead.why = scoring.explain(signals, facts, result)
+    lead.why = why
     lead.next_action = scoring.step_text(step, signals) if step else action[:1_000]
     lead.scored_at = now
-    if facts.opted_out or facts.booked or signals.not_interested:
-        _stop_followups(lead)
     session.add(
         LeadScoreHistory(
             lead_id=lead.id, created_at=now,
@@ -178,7 +178,7 @@ async def rescore(
         )
 
 
-def _stop_followups(lead: Lead) -> None:
+def stop_followups(lead: Lead) -> None:
     lead.followup_state, lead.next_followup_at = FollowUpState.STOPPED, None
 
 
@@ -272,13 +272,13 @@ def set_stage(lead: Lead, stage: LeadStage, *, reason: str = "", now: datetime) 
         lead.lost_reason = reason
     if lead.stage == stage:
         return False
-    was_done = lead.stage in _DONE
+    was_done = lead.stage in DONE
     lead.stage = stage
     lead.closed_at = now if stage in CLOSED else None
     if stage != LeadStage.LOST:
         lead.lost_reason = None
-    if stage in _DONE:
-        _stop_followups(lead)
+    if stage in DONE:
+        stop_followups(lead)
     elif was_done:
         # Reopened, but nobody is called again until the owner says so.
         lead.followup_state = FollowUpState.PAUSED

@@ -639,14 +639,17 @@ async def _check_concurrency(
         found.ok("concurrency")
 
 
-async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+async def closed_to_everybody(session: AsyncSession, phone: str) -> bool:
+    """On the platform's own list: whoever it is opted out of every workspace."""
     with platform_read():
-        listed = (
-            await session.execute(
-                select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
-            )
-        ).first()
-    if listed is not None:
+        listed = await session.execute(
+            select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
+        )
+    return listed.first() is not None
+
+
+async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+    if await closed_to_everybody(session, phone):
         found.block("dnc", ReasonCode.ON_DNC, list="platform")
         return
     if to_self:

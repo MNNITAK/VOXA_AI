@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Contact, Lead, Workspace
-from control_plane.leads import service
+from control_plane.leads import followup, service
 from control_plane.leads.schemas import ImportOut, ScoringPolicy
 from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.scope import require_tenant_scope
@@ -150,8 +150,9 @@ def _parsed(cells: dict[str, str]) -> dict[str, Any]:
 
 async def store(
     session: AsyncSession, rows: dict[str, dict[str, Any]], rejected: list[dict[str, Any]], policy: ScoringPolicy
-) -> ImportOut:
-    """Create or update the leads. Empty cells change nothing."""
+) -> tuple[ImportOut, list[str]]:
+    """Create or update the leads. Empty cells change nothing. Also returns those that
+    were moved to another stage: ``followup.sweep()`` them after the commit."""
     workspace_id, now = require_tenant_scope().workspace_id, system_clock.now()
     workspace = await session.get(Workspace, workspace_id)
     new: set[str] = set()
@@ -196,6 +197,7 @@ async def store(
             .execution_options(populate_existing=True)
         )
     ).scalars().all()
+    moved = []
     for lead in leads:
         contact = contacts[lead.contact_id]
         row = rows[contact.phone_number]
@@ -207,5 +209,7 @@ async def store(
             lead.notes = row["notes"]
         if row["stage"] and service.set_stage(lead, row["stage"], now=now):
             await service.stage_changed(session, lead, policy, announce=False)
+            await followup.review(session, lead, now=now)
+            moved.append(lead.id)
     created = len(new)
-    return ImportOut(created=created, updated=len(leads) - created, rejected=rejected)
+    return ImportOut(created=created, updated=len(leads) - created, rejected=rejected), moved

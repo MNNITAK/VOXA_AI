@@ -1,6 +1,6 @@
 """Leads and the rules they are scored by (ARCHITECTURE §11.2 B3, §12). B3's file.
 
-``call-now`` and ``schedule`` come with B4, in a file of its own.
+``call-now`` and ``schedule`` are in ``lead_actions.py`` (B4).
 """
 
 from __future__ import annotations
@@ -13,11 +13,12 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import Scope
-from control_plane.db.models import Lead
+from control_plane.db.models import Contact, Lead
 from control_plane.db.session import get_session
 from control_plane.jobs.queue import enqueue
-from control_plane.leads import csvio, queries, service
+from control_plane.leads import calls, csvio, followup, queries, service
 from control_plane.leads.feature import RESCORE_ALL_JOB
+from control_plane.leads.followup_feature import STOP_ALL_JOB
 from control_plane.leads.schemas import (
     ImportOut,
     LeadDetail,
@@ -29,7 +30,7 @@ from control_plane.leads.schemas import (
     TimelineItem,
 )
 from control_plane.tenancy.queries import require_scoped
-from core.config.enums import LeadStage, LeadTemperature
+from core.config.enums import FollowUpState, LeadStage, LeadTemperature
 from core.config.settings import get_settings
 from core.utils.clock import system_clock
 
@@ -69,11 +70,13 @@ async def get_policy(scope: Scope, session: Session) -> Any:
 
 @router.put("/policy", response_model=LeadPolicyIO)
 async def set_policy(payload: LeadPolicyIO, scope: Scope, session: Session) -> Any:
-    """Changed weights score the open leads again, in the background."""
-    if await service.set_policy(session, payload):
-        await enqueue(
-            session, RESCORE_ALL_JOB, {}, key=f"rescore-all:{uuid.uuid4()}", run_at=system_clock.now(), priority=200
-        )
+    """Changed weights score the open leads again, in the background. Follow-up is off until
+    it is switched on here; switching it off cancels the recalls that wait."""
+    before, now = await service.set_policy(session, payload), system_clock.now()
+    if before.scoring != payload.scoring:
+        await enqueue(session, RESCORE_ALL_JOB, {}, key=f"rescore-all:{uuid.uuid4()}", run_at=now, priority=200)
+    if before.followup.enabled and not payload.followup.enabled:
+        await enqueue(session, STOP_ALL_JOB, {}, key=f"followup-stop:{uuid.uuid4()}", run_at=now, priority=10)
     return payload
 
 
@@ -97,7 +100,11 @@ async def import_leads(scope: Scope, session: Session, file: UploadFile = File(.
         rows, rejected = csvio.read(raw, max_rows=get_settings().leads_import_max_rows)
     except csvio.BadFile as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    return await csvio.store(session, rows, rejected, (await service.get_policy(session)).scoring)
+    done, moved = await csvio.store(session, rows, rejected, (await service.get_policy(session)).scoring)
+    await session.commit()
+    for lead_id in moved:
+        await followup.sweep(lead_id, now=system_clock.now())
+    return done
 
 
 @router.get("/{lead_id}", response_model=LeadDetail)
@@ -120,8 +127,13 @@ async def update_lead(lead_id: str, payload: LeadUpdate, scope: Scope, session: 
     if moved:
         changes["stage"] = str(payload.stage)
     if payload.followup_state is not None and payload.followup_state != lead.followup_state:
-        if lead.stage in service.CLOSED:
-            raise HTTPException(status.HTTP_409_CONFLICT, "this lead is closed; move it to another stage first")
+        if payload.followup_state == FollowUpState.ACTIVE:
+            if lead.stage in service.DONE:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "this lead is booked or closed; move it to another stage first"
+                )
+            if await calls.opted_out(session, await require_scoped(session, Contact, lead.contact_id)):
+                raise HTTPException(status.HTTP_409_CONFLICT, "this person asked not to be called")
         lead.followup_state = payload.followup_state
         changes["followup_state"] = str(payload.followup_state)
     return await _changed(session, lead, changes, moved=moved)
@@ -141,7 +153,11 @@ async def _changed(session: AsyncSession, lead: Lead, changes: dict[str, Any], *
         await service.stage_changed(session, lead, (await service.get_policy(session)).scoring)
     if changes:
         await service.updated(session, lead, changes)
-    await session.flush()
+    now = system_clock.now()
+    if moved or "followup_state" in changes:
+        await followup.review(session, lead, now=now, fresh=changes.get("followup_state") == FollowUpState.ACTIVE)
+        await session.commit()
+        await followup.sweep(lead.id, now=now)
     return await queries.detail(session, lead)
 
 
