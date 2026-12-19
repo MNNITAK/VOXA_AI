@@ -58,6 +58,7 @@ from control_plane.sim import (  # noqa: E402
     SimulatedCrash,
     fake_telephony,
 )
+from control_plane.sim.headless import sim_worker  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.guard import install_guard  # noqa: E402
 from control_plane.tenancy.queries import NotFound  # noqa: E402
@@ -65,6 +66,8 @@ from control_plane.tenancy.scope import system_scope  # noqa: E402
 from core.briefs.schedule import next_occurrence  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
+from core.sim import HangUp, LoopClock, ScriptedAgent, ScriptedCaller, in_virtual_time, sim_agent_config  # noqa: E402
+from core.sim.vtime import DEFAULT_START, real_io  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
@@ -1231,6 +1234,53 @@ async def test_the_plan_carries_the_brief_and_discloses_the_ai(clock):
     assert plan.max_duration_s <= 600 and plan.call_token
     # Your own wake-up comes from the shared number and may skip the notice.
     assert (plans[own].first_message, plans[own].caller_id_e164, plans[own].principal) == (None, None, "user")
+
+
+@pytest.mark.parametrize("kind", ["wakeup", "followup"])
+async def test_a_brief_is_dialled_and_talked_through_in_the_simulator(kind):
+    """The real claim, gate, plan, journal, engine and report; only phone and models are fake."""
+    place = await make_workspace(number=True)
+    async with system_session() as session:
+        agent = await session.get(Agent, place[1])
+        agent.config = sim_agent_config(first_message="Are you up?").model_dump(mode="json")
+    brief_id = await make_brief(
+        place, kind=kind, at=DEFAULT_START, spec={"context": {"facts": {"file": "B 12"}}, "on_complete": []}
+    )
+    brain = ScriptedAgent(["Good. Have a nice day."])
+    worker = sim_worker(brain, ScriptedCaller(["Yes, I am awake now.", HangUp()]))
+
+    async def whole_call():
+        clock = LoopClock()
+        with with_scope(place[0]):
+            with real_io():
+                claimed = await claim_brief(brief_id, clock=clock)
+            assert claimed.status == "dialing", claimed
+            await dialer._dial(claimed, owner=dialer.OWNER, clock=clock)
+            talk = await fake.room_for(claimed.call_id).worker
+            with real_io():
+                async with session_scope() as session:
+                    await lifecycle.finalise(
+                        session, claimed.call_id, **talk.payload, answered_at=clock.now(), now=clock.now()
+                    )
+            return claimed.plan, talk
+
+    with fake_telephony(worker=worker) as fake:
+        plan, talk = await in_virtual_time(whole_call)
+        assert len(fake.sip_requests) == 1
+
+    opening = talk.lines("agent")[0]
+    if kind == "wakeup":  # your own call: no disclosure
+        assert plan.first_message is None and opening == "Are you up?"
+    else:
+        assert opening == plan.first_message and opening.endswith("Are you up?")
+        assert "Asha Dental" in opening and not plan.first_message_interruptible
+    prompt = talk.session.context.system_prompt
+    assert "# This call (authoritative)" in prompt and "Make sure they are awake." in prompt and "B 12" in prompt
+    assert talk.session.metadata["timezone"] == IST
+    ((attempt, call),) = await attempts_of(brief_id)
+    assert (attempt.state, call.status, (await status_of(brief_id))[0]) == ("ended", "completed", "done")
+    assert any("awake" in line["text"] for line in call.transcript)
+    assert "brief.completed" in [name for name, _ in await events_of(brief_id)]
 
 
 # --------------------------------------------------------------------------- #

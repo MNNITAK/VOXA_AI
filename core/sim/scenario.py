@@ -68,6 +68,8 @@ class Scenario(_Strict):
     name: str
     description: str = ""
     direction: str = "outbound"
+    #: How long the phone rings before it is answered.
+    ring_s: float = 0.0
     agent: AgentSpec = Field(default_factory=AgentSpec)
     #: Steps, or the name of a persona.
     caller: list[Any] | str
@@ -95,7 +97,7 @@ class Scenario(_Strict):
             sim_agent_config(**{"tools": tools, **self.agent.config}),
             brain,
             ScriptedCaller(parse_steps(steps)),
-            **{"direction": self.direction, "latency": Latency(**self.latency), **kwargs},
+            **{"direction": self.direction, "latency": Latency(**self.latency), "ring_s": self.ring_s, **kwargs},
         )
 
     def run(self, **kwargs: Any) -> SimResult:

@@ -34,7 +34,7 @@ from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
 from core.briefs.plan import CallGuards, CallPlan
 from core.config.enums import Principal, TrustLevel
-from core.config.schemas import AgentConfig, RuntimeOverrides
+from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
 
@@ -175,9 +175,9 @@ def compile_call_plan(
 
     language = spec.target.language or brief.target_language or (contact.language if contact else None)
     config = _with_persona(AgentConfig.model_validate(agent.config), spec.persona_override, language)
-    config.variables = {
-        **config.variables, **{k: v for k, v in contact_facts.items() if v}, **spec.context.facts,
-    }
+    config.variables = merge_variables(
+        config.variables, {k: v for k, v in contact_facts.items() if v}, spec.context.facts
+    )
     spec.target.name = contact_facts["name"] or None
     labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self)
     config = _with_tools(config, can_transfer=bool(labels))

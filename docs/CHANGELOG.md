@@ -49,6 +49,75 @@ Newest first.
   outage on our side no longer switches endpoints off.
 - migration 0016.
 
+### Added (W0-4 engine follow-ups)
+- engine: `VoiceSession(await_answer=)` with `mark_answered()` / `answered_at`.
+  While the phone rings nothing is spoken, heard or timed.
+- engine: `VoiceSession(first_message_interruptible=, extra_context=)`,
+  `set_pin_capture()`, `add_system_note()`; events `call.answered` and
+  `disclosure.completed`.
+- engine: STT cost, by audio streamed (`cost.stt`, `stt_audio_s`).
+- tools: `ToolConfig.json_schema` and `ToolConfig.connector_tool`. Tool names
+  that LLM APIs reject (`calendar.create_event`) are mapped to safe ones.
+- briefs: `CallPlan.from_wire()`, used by the worker, ignores unknown fields.
+- worker: acts on the plan's `first_message` and `extra_context` instead of
+  refusing the call.
+- worker: a dialled call whose `sip.callStatus` is not `active` within 45 s is
+  hung up and reported failed, and so is one that closes before the answer
+  (it was `completed`). Audio alone (ringback) is not an answer.
+- sim: STT sockets close when idle, transcribe only audio they received, and can
+  be slow to open (`Latency.stt_connect_s`); `ring_s` in scenarios.
+- sim: outbound calls wait for the answer like the worker's, and honour the
+  plan's first message and `extra_context`.
+
+### Changed (W0-4 engine follow-ups)
+- prompt: a `# Non-negotiable` section (AI honesty, no invented facts) always
+  comes last and cannot be overridden. System notes are part of the system
+  message instead of the caller's turns.
+- briefs: constructing a `CallPlan` rejects unknown fields. Only non-default
+  guards are serialised.
+- tools: `get_current_time` answers in the call's time zone (contact, else
+  workspace, else `DEFAULT_TIMEZONE`) instead of UTC.
+- metrics: `endpoint_ms` runs from the caller's last voiced frame, so it now
+  includes the VAD hangover and is larger than before.
+- deps: pydantic >= 2.12.
+
+### Fixed (W0-4 engine follow-ups)
+- engine: a hangup for silence or maximum duration closes the STT stream and
+  emits `session.ended`. The monitor loop used to cancel itself mid-teardown.
+- engine: the caller can interrupt a reply that is fully synthesised but still
+  playing.
+- engine: a backchannel ("haan") while the agent speaks no longer commits a
+  turn that cuts the agent off.
+- engine: a non-interruptible line could still be interrupted.
+- calls: `overrides.variables` was dropped by `launch()`. Precedence is agent,
+  contact, per-call, override, and each source is coerced on its own. Inbound
+  calls store coerced variables.
+- engine: after a ring of 10 s or more the agent could be deaf for the whole
+  call. STT is opened at the answer, with caller audio kept until it is ready,
+  and a stream the provider closes is replaced (next provider if it keeps
+  failing) instead of being given up on.
+- engine: speaking over a silence prompt stopped the monitor loop, and with it
+  the silence hangup and the maximum duration.
+- engine: "theek hai", "uh-huh", "haan haan haan" and similar no longer
+  interrupt. New default phrases do not reach agents already saved.
+- engine: a "haan" in the last second of a question, or after it, is the answer.
+  One said before the caller had heard what was asked never is. If noise hides
+  when it was said, the agent repeats the question (at most twice in a row)
+  instead of ignoring the caller.
+- engine: bursts of noise no longer hold a lone "haan" open for up to 30 s
+  (`max_turn_ms`). Other turns end as before.
+- engine: logs the STT lag of each turn (end of speech to the final).
+- engine: no silence prompts during PIN capture, which now expires; key presses
+  reset the idle clock.
+- worker: a call the engine ends is hung up on the callee's side too, once the
+  closing line has played. Not after a transfer; a failed transfer is no longer
+  recorded as one.
+- worker: enforces the plan's `max_duration_s`.
+- sim: a worker exception while the phone rings fails the test instead of
+  storing `busy`; an agent-ended call must close its session; a second SIP
+  outcome from the dialer is refused; `gethostbyname` is blocked too.
+- ci: `lint_bans` sees `_dispatch` through relative imports.
+
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
   presets), `/webhooks…`, `/events`, `/admin/events`. Only run now dials.

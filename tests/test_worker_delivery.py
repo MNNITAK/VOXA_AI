@@ -248,7 +248,7 @@ def ended_session():
             transcript=[SimpleNamespace(to_dict=lambda: {"speaker": "user", "text": "Yes."})],
             active_language="hi-IN",
         ),
-        events=SimpleNamespace(history=lambda: []), aclose=_nothing,
+        events=SimpleNamespace(history=lambda: []), aclose=_nothing, transferred=False,
     )
 
 
@@ -281,7 +281,7 @@ async def test_the_report_outlives_a_worker_cut_off_while_the_control_plane_hang
         lkapi = SimpleNamespace(room=SimpleNamespace(delete_room=_nothing), aclose=_nothing)
         ending = asyncio.create_task(
             agent._wind_down(
-                ended_session(), SimpleNamespace(aclose=_nothing), watched, reporter, delivery, lkapi,
+                ended_session(), SimpleNamespace(aclose=_nothing, caller_gone=False, sip_status=None), watched, reporter, delivery, lkapi,
                 status="completed", error=None,
             )
         )

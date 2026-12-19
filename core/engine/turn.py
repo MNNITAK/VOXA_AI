@@ -20,6 +20,8 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -91,6 +93,15 @@ class TurnDecision:
     #: Detected locale, when STT reported one.
     language: str | None = None
     duration_ms: float = 0.0
+    #: The caller's last voiced frame → this commit, VAD hangover included.
+    #: 0 when the VAD never heard the turn (a caller below its threshold).
+    endpoint_ms: float = 0.0
+    #: When the first and the last word of :attr:`text` arrived.
+    first_word_at: float = 0.0
+    last_word_at: float = 0.0
+    #: The caller's last voiced frame → the final transcript. None if unknown:
+    #: no final, no voice, or a voice still going when it came.
+    stt_lag_ms: float | None = None
 
 
 @dataclass
@@ -99,6 +110,8 @@ class TurnDetector:
 
     config: TurnDetectionConfig
     state: TurnState = TurnState.IDLE
+    #: Is this text only a listening noise ("haan")?
+    is_backchannel: Callable[[str], bool] | None = None
 
     _final_segments: list[str] = field(default_factory=list)
     _interim: str = ""
@@ -138,11 +151,29 @@ class TurnDetector:
     #: the run. The caller has stopped; our own timer has not caught up.
     #: Distinguished from real speech so the commit reason stays honest.
     _vad_hangover: bool = False
+    #: Last frame of this turn that sounded like speech. Unlike
+    #: `_last_speech_at` it does not advance during the hangover.
+    _last_voiced_at: float | None = None
+    _voice_now: bool = False
+    _first_word_at: float = 0.0
+    _last_word_at: float = 0.0
+    #: The current STT stream sends words while the caller is still speaking.
+    _streams_interims: bool = False
+    _stt_lag_ms: float | None = None
 
     #: How long to wait for VAD to agree before acting on a provider endpoint
     #: anyway. Covers a caller whose speech sits below our energy threshold, and
     #: the reverse case where background noise keeps VAD latched on.
     VAD_DISAGREEMENT_GRACE_MS: float = 400.0
+
+    #: A lone "haan" with voice but no new words after it for this long is over:
+    #: the voice is noise, each burst of which cancels the provider's endpoint.
+    #: Only then. Anybody else may be pausing, or their digits joining into one
+    #: word, and is left to finish.
+    LONE_BACKCHANNEL_MS: float = 2_000.0
+    #: The same for an STT that sends only finals: a whole sentence may follow,
+    #: and its words come only once it is over.
+    LONE_BACKCHANNEL_FINALS_ONLY_MS: float = 8_000.0
 
     #: After committing a turn, how long a provider endpoint alone is not
     #: trusted to commit another. Stops one continuous utterance being
@@ -164,6 +195,9 @@ class TurnDetector:
         self._audio_silence_ms = 0.0 if result.is_speech else self._audio_silence_ms + delta
 
         self._vad_hangover = result.state_after is VADState.STOPPING
+        self._voice_now = result.state_after is VADState.SPEAKING
+        if self._voice_now:
+            self._last_voiced_at = now
 
         # The caller started talking again, so the provider's end-of-utterance
         # is about a turn that is no longer over. It is only cleared on commit
@@ -216,14 +250,28 @@ class TurnDetector:
             self._begin_turn(time.monotonic())
             self.state = TurnState.USER_SPEAKING
 
+        words_before = len(self.current_text.split())
         if transcript.is_final:
             self._final_segments.append(transcript.text.strip())
+            voiced_at = None if self._voice_now else self._last_voiced_at
+            self._stt_lag_ms = (
+                (time.monotonic() - voiced_at) * 1000 if voiced_at is not None else None
+            )
             self._interim = ""
             if transcript.endpoint:
                 self._provider_endpoint = True
                 self._endpoint_pending_since = time.monotonic()
         else:
             self._interim = transcript.text.strip()
+            self._streams_interims = True
+        if len(self.current_text.split()) > words_before:
+            self._last_word_at = time.monotonic()
+            if not words_before:
+                self._first_word_at = self._last_word_at
+
+    def on_stt_stream(self) -> None:
+        """Transcription moved to a new stream, perhaps of another provider."""
+        self._streams_interims = False
 
     def _begin_turn(self, now: float) -> None:
         self._final_segments.clear()
@@ -272,6 +320,15 @@ class TurnDetector:
 
         if not text:
             return TurnDecision()
+
+        if self._vad_speech and self.is_backchannel is not None:
+            limit_ms = (
+                self.LONE_BACKCHANNEL_MS
+                if self._streams_interims
+                else self.LONE_BACKCHANNEL_FINALS_ONLY_MS
+            )
+            if (now - self._last_word_at) * 1000 >= limit_ms and self.is_backchannel(text):
+                return self._commit(text, "lone_backchannel", duration_ms)
 
         # The provider reported end-of-utterance. It is faster than our own
         # timer and worth acting on - but it is *evidence*, not a verdict.
@@ -374,13 +431,19 @@ class TurnDetector:
     def _commit(self, text: str, reason: str, duration_ms: float) -> TurnDecision:
         self.state = TurnState.COMMITTED
         self._last_commit_at = time.monotonic()
+        voiced_at, self._last_voiced_at = self._last_voiced_at, None
         decision = TurnDecision(
             should_commit=True,
             text=text,
             reason=reason,
             language=self._language,
             duration_ms=duration_ms,
+            endpoint_ms=(self._last_commit_at - voiced_at) * 1000 if voiced_at is not None else 0.0,
+            first_word_at=self._first_word_at,
+            last_word_at=self._last_word_at,
+            stt_lag_ms=self._stt_lag_ms,
         )
+        self._stt_lag_ms = None
         self._final_segments.clear()
         self._interim = ""
         self._provider_endpoint = False
@@ -393,6 +456,11 @@ class TurnDetector:
         """Everything heard this turn, finals plus the live interim."""
         parts = [*self._final_segments, self._interim]
         return " ".join(p for p in parts if p).strip()
+
+    @property
+    def has_interim(self) -> bool:
+        """Is the end of :attr:`current_text` still being recognised?"""
+        return bool(self._interim)
 
     @property
     def has_pending_text(self) -> bool:
@@ -426,6 +494,8 @@ class TurnDetector:
         self._last_speech_at = time.monotonic()
         self._audio_silence_ms = 0.0
         self._vad_hangover = False
+        self._last_voiced_at = None
+        self._stt_lag_ms = None
 
 
 def looks_complete(text: str) -> bool:
@@ -474,6 +544,19 @@ def ends_in_number(text: str) -> bool:
 #: Words, for comparing a transcript against the agent's own speech.
 _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
+#: Punctuation between or around words, hyphens included ("uh-huh").
+_SEPARATORS = re.compile(r"[\s.,!?;:\"'“”‘’…।॥۔؟،。，！？、‐‑–—-]+")
+_STRETCHED = re.compile(r"(.)\1{2,}")
+
+#: Agreement this long is no longer a listening noise.
+MAX_BACKCHANNEL_WORDS = 6
+
+
+def _spoken_words(text: str) -> list[str]:
+    """Words for comparison: one spelling per sound, whatever the STT wrote."""
+    text = unicodedata.normalize("NFC", text.lower()).replace("\u200c", "").replace("\u200d", "")
+    return [_STRETCHED.sub(r"\1\1", word) for word in _SEPARATORS.split(text) if word]
+
 
 @dataclass
 class BargeInDecision:
@@ -514,7 +597,7 @@ class BargeInGate:
 
     def __init__(self, config: BargeInConfig) -> None:
         self.config = config
-        self._backchannels = {p.lower().strip() for p in config.backchannel_phrases}
+        self._backchannels = {tuple(_spoken_words(p)) for p in config.backchannel_phrases} - {()}
         self._triggered = False
 
     def evaluate(
@@ -522,6 +605,7 @@ class BargeInGate:
         vad: VADResult,
         transcript_text: str = "",
         *,
+        interim: bool = False,
         played_ms: float = 0.0,
         agent_text: str = "",
     ) -> BargeInDecision:
@@ -554,7 +638,7 @@ class BargeInGate:
 
         text = transcript_text.strip()
         if text:
-            if self._is_backchannel(text):
+            if self.is_backchannel(text, interim=interim):
                 return BargeInDecision()
             if self.config.min_words and len(text.split()) < self.config.min_words:
                 return BargeInDecision()
@@ -604,18 +688,29 @@ class BargeInGate:
             return False
         return len(heard_words & agent_words) / len(heard_words) >= overlap
 
-    def _is_backchannel(self, text: str) -> bool:
-        cleaned = text.lower().strip(" .,!?。！？।॥").strip()
-        if cleaned in self._backchannels:
+    def is_backchannel(self, text: str, *, interim: bool = False) -> bool:
+        """Is ``text`` nothing but listening noises ("mm-hm", "accha theek hai")?
+
+        With ``interim``, more words may follow, so a last phrase that is only
+        begun ("theek" of "theek hai") counts too. If the next word makes it
+        something else, that is an interruption then.
+        """
+        words = tuple(_spoken_words(text))
+        if not words or len(words) > MAX_BACKCHANNEL_WORDS:
+            return False
+        #: Positions up to which the words split into whole phrases.
+        reachable = {0}
+        for end in range(1, len(words) + 1):
+            if any(words[start:end] in self._backchannels for start in reachable):
+                reachable.add(end)
+        if len(words) in reachable:
             return True
-        # "yeah yeah", "ok ok" - repeated acknowledgement is still listening.
-        words = cleaned.split()
-        return bool(words) and len(words) <= 2 and all(w in self._backchannels for w in words)
+        return interim and any(
+            phrase[: len(words) - start] == words[start:]
+            for start in reachable
+            for phrase in self._backchannels
+        )
 
     def arm(self) -> None:
         """Re-arm for a new agent utterance."""
         self._triggered = False
-
-    def disarm(self) -> None:
-        """Suppress interruption (e.g. while playing a legally-required notice)."""
-        self._triggered = True

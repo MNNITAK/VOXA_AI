@@ -190,20 +190,23 @@ def _guard(original: Callable[..., Any]) -> Callable[..., Any]:
 
 
 _SOCKET_METHODS = ("connect", "connect_ex", "sendto", "sendmsg")
+_RESOLVERS = ("getaddrinfo", "gethostbyname", "gethostbyname_ex")
 
 
 def _guard_sockets() -> Callable[[], None]:
     """Wrap the calls that reach another host. Returns the undo."""
-    resolve = socket.getaddrinfo
+    resolvers = {name: getattr(socket, name) for name in _RESOLVERS}
     for name in _SOCKET_METHODS:
         # Inherited from the C type, so removing the wrapper restores it.
         setattr(socket.socket, name, _guard(getattr(socket.socket, name)))
-    socket.getaddrinfo = _guard(resolve)
+    for name, resolve in resolvers.items():
+        setattr(socket, name, _guard(resolve))
 
     def undo() -> None:
         for name in _SOCKET_METHODS:
             delattr(socket.socket, name)
-        socket.getaddrinfo = resolve
+        for name, resolve in resolvers.items():
+            setattr(socket, name, resolve)
 
     return undo
 

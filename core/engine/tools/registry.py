@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from core.config.schemas import ToolConfig
+from core.config.tool_names import ToolNameMap
 from core.engine.tools.builtins import BUILTIN_HANDLERS
 from core.engine.tools.context import (
     ConnectorDispatcher,
@@ -49,6 +50,9 @@ class ToolRegistry:
     ) -> None:
         self.context = context
         self._configs = {t.name: t for t in tools if t.enabled}
+        #: The model sees and calls the LLM-safe names; everything else (events,
+        #: webhook payloads, the connector executor) uses the configured ones.
+        self._names = ToolNameMap(self._configs)
         self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
         self._connector_dispatcher: ConnectorDispatcher | None = None
 
@@ -64,7 +68,14 @@ class ToolRegistry:
 
     def schemas(self) -> list[dict[str, Any]]:
         """Function schemas to advertise to the LLM."""
-        return [cfg.to_json_schema() for cfg in self._configs.values()]
+        return [
+            cfg.to_json_schema(llm_name=self._names.to_llm(name))
+            for name, cfg in self._configs.items()
+        ]
+
+    def configured_name(self, llm_name: str) -> str:
+        """The configured name of the tool the model called (itself if unknown)."""
+        return self._names.to_original(llm_name) or llm_name
 
     @property
     def names(self) -> list[str]:
@@ -72,7 +83,7 @@ class ToolRegistry:
 
     def filler_for(self, name: str) -> str | None:
         """Phrase to speak while this tool runs, keeping the line from going dead."""
-        cfg = self._configs.get(name)
+        cfg = self._configs.get(self.configured_name(name))
         return cfg.filler_phrase if cfg else None
 
     # -- execution ---------------------------------------------------------
@@ -80,7 +91,7 @@ class ToolRegistry:
     async def execute(self, call: ToolCall) -> ToolResult:
         """Run one tool call. Never raises."""
         started = time.perf_counter()
-        cfg = self._configs.get(call.name)
+        cfg = self._configs.get(self.configured_name(call.name))
 
         if cfg is None:
             # The model invented a tool, or config changed mid-call. Tell it
@@ -106,7 +117,7 @@ class ToolRegistry:
                     self._connector_dispatcher(cfg, call.arguments, self.context), timeout_s
                 )
             elif cfg.kind == "builtin":
-                handler = self._builtins.get(call.name)
+                handler = self._builtins.get(cfg.name)
                 if handler is None:
                     raise LookupError(f"builtin tool '{call.name}' has no handler")
                 content = await asyncio.wait_for(handler(call.arguments, self.context), timeout_s)
@@ -141,8 +152,15 @@ class ToolRegistry:
             name=call.name,
             content=content,
             duration_ms=(time.perf_counter() - started) * 1000,
-            ends_call=call.name == "end_call",
-            transfers_call=call.name == "transfer_call",
+            # By configured name, and never for a connector tool: "end.call"
+            # may be advertised as "end_call".
+            ends_call=cfg.kind != "connector" and cfg.name == "end_call",
+            # A transfer that did not happen is reported to the model as text.
+            transfers_call=(
+                cfg.kind != "connector"
+                and cfg.name == "transfer_call"
+                and not content.startswith("Error:")
+            ),
         )
 
     async def _call_webhook(self, cfg: ToolConfig, arguments: dict[str, Any]) -> str:
