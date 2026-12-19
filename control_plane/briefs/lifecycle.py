@@ -39,11 +39,12 @@ from control_plane.metering.ledger import upsert_usage
 from control_plane.services import contacts as contact_service
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import TERMINAL_BRIEF_STATUSES, AttemptState, BriefStatus, can_advance_attempt
-from core.briefs.outcome import ANSWERED, UNANSWERED_STATUSES
+from core.briefs.outcome import ANSWERED, REQUEST_TERMINATED, UNANSWERED_STATUSES
 from core.config.enums import (
     AnalysisStatus,
     CallDirection,
     CallStatus,
+    CampaignStatus,
     FinalSource,
     TrustLevel,
     UsageCategory,
@@ -131,9 +132,13 @@ async def mark_answered(
             attempt.state, attempt.answered_at, attempt.call_status = AttemptState.ANSWERED, at, ANSWERED
         attempt.sip_call_id = attempt.sip_call_id or sip_call_id
         attempt.sip_status_code = attempt.sip_status_code or sip_status_code
-    if call.answered_at is None:
+    news = call.answered_at is None
+    if news:
         call.answered_at = at
     call.sip_status_code = call.sip_status_code or sip_status_code
+    if news and call.final_source != FinalSource.NONE:
+        # Recorded as unanswered, and perhaps queued for another call.
+        await _advance_campaign(session, call, first=False, now=at)
     if not is_wanted(call, brief):
         return
     call.status = CallStatus.IN_PROGRESS
@@ -192,7 +197,12 @@ async def finalise(
     )
 
     call.final_source, call.finalised_at = source, now
-    informed = first or answered or call.ended_reason == UNKNOWN_OUTCOME
+    informed = (
+        first
+        or answered
+        or call.ended_reason == UNKNOWN_OUTCOME
+        or call.sip_status_code == REQUEST_TERMINATED
+    )
     if call.status != CallStatus.CANCELED and informed:
         # Otherwise the operator's hang-up, or the dialer's finer status, stands.
         call.status = _terminal(status, call_id)
@@ -290,6 +300,8 @@ async def _correct_unanswered(
 ) -> None:
     """The SIP response came after the worker's "the line closed"."""
     if call.answered_at is not None or call.sip_status_code is not None:
+        return
+    if sip_status_code == REQUEST_TERMINATED:
         return
     call.sip_status_code = sip_status_code
     if attempt is not None:
@@ -498,7 +510,9 @@ async def _advance_campaign(
         contact.last_call_id = call.id
         contact.attempts += 1
 
-    if is_retryable(call) and contact.attempts < campaign.max_attempts:
+    # A report may arrive days late: a completed campaign calls nobody again.
+    over = campaign.status == CampaignStatus.COMPLETED
+    if is_retryable(call) and contact.attempts < campaign.max_attempts and not over:
         contact.status = CallStatus.QUEUED
         contact.next_attempt_at = (now or datetime.now(timezone.utc)) + timedelta(
             minutes=campaign.retry_delay_minutes

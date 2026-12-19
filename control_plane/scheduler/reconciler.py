@@ -1,7 +1,8 @@
 """Settles calls nobody will report on any more (ARCHITECTURE §5.3).
 
 The journal decides, never the room: a missing room does not prove that the
-phone did not ring.
+phone did not ring. A worker that still sends heartbeats keeps its room, even if
+its ``started`` report was lost.
 
 ===========================  ==============================================
 What is found                What happens
@@ -96,6 +97,7 @@ def _stale(now: datetime):
                 and_(
                     BriefAttempt.state == AttemptState.SIP_REQUESTED,
                     BriefAttempt.sip_requested_at < before(SILENT_S),
+                    silent,
                 ),
                 and_(
                     or_(
@@ -128,7 +130,12 @@ async def _settle(call_id: str, rooms: Rooms, clock: Clock) -> bool:
         undialled = attempt is not None and attempt.state in _UNDIALLED
         queued = call.status == CallStatus.QUEUED
         since = call.started_at or call.created_at
+        beating = call.last_heartbeat_at is not None and (
+            clock.now() - call.last_heartbeat_at <= timedelta(seconds=HEARTBEAT_STALE_S)
+        )
     if not undialled and not queued:
+        if beating:
+            return False
         exists = await rooms.room_exists(room)
         overdue = clock.now() - since > timedelta(
             seconds=get_settings().max_call_seconds + OVERDUE_GRACE_S

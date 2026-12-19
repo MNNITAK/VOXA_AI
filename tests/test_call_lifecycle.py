@@ -48,6 +48,7 @@ from core.briefs.outcome import call_status_for, call_status_for_disconnect  # n
 from core.config.enums import CallStatus, FinalSource  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
+from tests.calls import park_other_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
 API = "/api/v1"
@@ -615,6 +616,97 @@ async def test_a_spooled_report_keeps_the_time_the_call_ended():
     assert call.duration_s == pytest.approx(3600, abs=5)
 
 
+@pytest.fixture
+def livekit(monkeypatch):
+    """Dial on the real backend with a scripted LiveKit client."""
+    from types import SimpleNamespace
+
+    from control_plane.services import telephony as module
+
+    def use(client):
+        settings = SimpleNamespace(fake_telephony=False, sip_trunk_id="ST_1", livekit_configured=True)
+        monkeypatch.setitem(module._backends, "fake", module.LiveKitDialBackend())
+        monkeypatch.setattr(module, "CANCEL_POLL_S", 0.05)
+        monkeypatch.setattr(module.telephony, "settings", settings)
+        monkeypatch.setattr(module.telephony, "dial_client", lambda: client)
+        monkeypatch.setattr(module.telephony, "_client", lambda: client)
+        return client
+
+    return use
+
+
+@pytest.mark.parametrize("echo", [None, 487])
+@pytest.mark.parametrize("status,contact_status", [("declined", "declined"), ("failed", "queued")])
+async def test_our_own_hangup_says_nothing_about_the_person(livekit, echo, status, contact_status):
+    """The worker reports while LiveKit's SIP answer is still on its way.
+
+    The dialer then cancels the request. The 487 that produces is ours.
+    """
+    from tests.test_dial_backend import FakeClient, sip_error
+
+    campaign_id, phone = await make_campaign()
+    call_id = await launch(phone_number=phone, campaign_id=campaign_id)
+    client = livekit(FakeClient(ring_s=20, cancelled=sip_error(echo)))
+    ringing = asyncio.create_task(dial(call_id))
+    while not client.sip_requests:
+        await asyncio.sleep(0.01)
+    await finalise(call_id, status=status, ended_reason=status, error="why")
+    await asyncio.wait_for(ringing, 30)
+    call, _, _ = await rows(call_id)
+    assert (call.status, call.ended_reason, call.error, call.sip_status_code) == (status, status, "why", None)
+    assert (await campaign_rows(campaign_id))[1].status == contact_status
+
+
+async def test_a_cancelled_request_does_not_hide_that_the_person_declined():
+    """The same 487, recorded before the worker's report."""
+    campaign_id, phone = await make_campaign()
+    call_id = await launch(phone_number=phone, campaign_id=campaign_id)
+    with fake_telephony(default=Outcome.NO_ANSWER), pytest.MonkeyPatch.context() as patched:
+        real = DatabaseJournal.record_sip_outcome
+
+        async def cancelled(self, **outcome):
+            await real(self, **{**outcome, "sip_status_code": 487})
+
+        patched.setattr(DatabaseJournal, "record_sip_outcome", cancelled)
+        await dial(call_id)
+    await finalise(call_id, status="declined", ended_reason="declined")
+    assert (await rows(call_id))[0].status == "declined"
+    assert (await campaign_rows(campaign_id))[1].status == "declined"
+
+
+async def test_a_late_report_does_not_reopen_a_completed_campaign(client):
+    campaign_id, phone = await make_campaign()
+    call_id = await launch(phone_number=phone, campaign_id=campaign_id)
+    unknown = {"source": FinalSource.RECONCILED, "status": "failed", "ended_reason": "unknown_outcome"}
+    await finalise(call_id, **unknown)
+    started = await client.post(f"{API}/campaigns/{campaign_id}/start")
+    assert started.json()["status"] == "completed"
+    await finalise(call_id, status="no_answer", ended_reason="no_answer")
+    campaign, contact = await campaign_rows(campaign_id)
+    assert (campaign.status, campaign.completed_contacts) == ("completed", 1)
+    assert (contact.status, contact.next_attempt_at) == ("no_answer", None)
+
+
+async def test_an_answer_recorded_last_stops_the_retry():
+    """The worker gave up, then LiveKit says the phone had been answered."""
+    campaign_id, phone = await make_campaign()
+    call_id = await launch(phone_number=phone, campaign_id=campaign_id)
+    real = DatabaseJournal.record_sip_outcome
+
+    async def worker_first(self, **outcome):
+        await finalise(call_id, status="no_answer", ended_reason="no_answer")
+        assert (await campaign_rows(campaign_id))[1].status == "queued"
+        await real(self, **outcome)
+
+    with fake_telephony(), pytest.MonkeyPatch.context() as patched:
+        patched.setattr(DatabaseJournal, "record_sip_outcome", worker_first)
+        await dial(call_id)
+    call, _, _ = await rows(call_id)
+    assert call.answered_at is not None
+    campaign, contact = await campaign_rows(campaign_id)
+    assert (contact.status, contact.next_attempt_at, campaign.completed_contacts) == ("no_answer", None, 1)
+
+
 # --------------------------------------------------------------------------- #
 #  Reconciler
 # --------------------------------------------------------------------------- #
@@ -643,6 +735,26 @@ async def test_a_lost_worker_is_noticed_by_its_heartbeat():
     await reconcile_once(rooms=Rooms(exists=False))
     call, _, _ = await rows(call_id)
     assert (call.status, call.ended_reason) == ("failed", "worker_lost")
+
+
+async def test_a_worker_that_still_beats_keeps_its_room(monkeypatch):
+    """Its ``started`` was lost, the dialer died, and LiveKit cannot be asked."""
+    call_id = await launch()
+    with fake_telephony(), monkeypatch.context() as patched:
+        point = "before:record_sip_outcome"
+        patched.setattr(dialer, "DatabaseJournal", lambda **kw: CrashingJournal(DatabaseJournal(**kw), point))
+        with pytest.raises(SimulatedCrash):
+            await dial(call_id)
+    await age(call_id, 605)
+    async with system_session() as session:
+        (await session.get(Call, call_id)).last_heartbeat_at = now()
+    for exists in (None, False):
+        rooms = Rooms(exists=exists)
+        await reconcile_once(rooms=rooms)
+        assert (await rows(call_id))[0].final_source == "none" and rooms.deleted == []
+    await age(call_id, 100)
+    await reconcile_once(rooms=Rooms(exists=None))
+    assert (await rows(call_id))[0].ended_reason == "unknown_outcome"
 
 
 async def test_calls_stuck_by_an_old_outage_are_settled_in_the_end():
@@ -801,15 +913,16 @@ async def test_the_background_loops_dial_queued_calls_and_stop():
     from control_plane.scheduler.loop import run_background
 
     call_id = await launch()
+    await park_other_dials(call_id)
     stop = asyncio.Event()
     with fake_telephony(default=Outcome.BUSY):
         running = asyncio.create_task(run_background(stop))
-        for _ in range(100):
+        for _ in range(600):
             if (await rows(call_id))[0].ended_at:
                 break
             await asyncio.sleep(0.05)
         stop.set()
-        await asyncio.wait_for(running, 10)
+        await asyncio.wait_for(running, 30)
     assert (await rows(call_id))[0].status == "busy"
 
 
@@ -818,12 +931,13 @@ async def test_a_dial_job_that_runs_again_does_not_dial_again():
     from control_plane.scheduler.loop import dial_runner
 
     call_id = await launch()
+    await park_other_dials(call_id)
     with fake_telephony() as fake:
         await dial_runner().drain()
         dialled = len(fake.sip_requests)
         async with system_session() as session:
             key = f"{WS}:dial:{call_id}"
             await session.execute(update(Job).where(Job.idempotency_key == key).values(status="queued"))
-        assert await dial_runner().drain() >= 1
+        assert await dial_runner().drain() == 1
         assert len(fake.sip_requests) == dialled
     assert queue.LEASE_S < dialer.LEASE_S
