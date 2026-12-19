@@ -11,8 +11,12 @@ from datetime import datetime, timezone
 from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 
+from control_plane.compliance.audit import record_decision
+from control_plane.compliance.gate import Decision
+from control_plane.compliance.permit import issue_permit
 from control_plane.crypto import encrypt
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Credential, DndRegistry, PhoneNumber, SystemFlag, Workspace
+from control_plane.tenancy.queries import get_scoped
 from core.config.enums import TrustLevel
 from core.config.settings import get_settings
 from tests.db import system_session
@@ -77,6 +81,26 @@ async def open_the_gate(monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID) -
         workspace.trust_level, workspace.is_active = TrustLevel.APPROVED, True
 
 
+async def allow(session, req) -> Decision:
+    """A gate that lets everybody call anybody, on record and with a real permit."""
+    purpose = req.requested_purpose or "service"
+    own = await get_scoped(session, PhoneNumber, req.caller_id_number_id) if req.caller_id_number_id else None
+    caller_id = own.e164 if own else SHARED_DID
+    permit = issue_permit(
+        attempt_id=req.attempt_id, call_id=req.call_id, phone=req.phone, caller_id=caller_id, now=req.now
+    )
+    audit_id = await record_decision(
+        session, workspace_id=req.workspace_id, kind="dial", verdict="allow", phone=req.phone, purpose=purpose,
+        reasons=(), exempt=False, checks=[], actor=req.actor, brief_id=req.brief_id, attempt_id=req.attempt_id,
+        call_id=req.call_id, occurred_at=req.now,
+    )
+    return Decision(
+        verdict="allow", effective_purpose=purpose, audit_id=audit_id, permit=permit, caller_id_e164=caller_id,
+        caller_id_number_id=own.id if own else None, outbound_trunk_id=own.outbound_trunk_id if own else None,
+        max_duration_s=req.max_duration_s,
+    )
+
+
 __all__ = [
-    "SHARED_DID", "dnd_list_exists", "open_the_gate", "providers_ready", "registered_number",
+    "SHARED_DID", "allow", "dnd_list_exists", "open_the_gate", "providers_ready", "registered_number",
 ]

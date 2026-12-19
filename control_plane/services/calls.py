@@ -1,7 +1,7 @@
 """Launching calls: the single, batch, CSV and retry surfaces.
 
-Nothing here dials. :func:`launch` writes the call, its brief and a
-``call.dial`` job in one transaction; ``scheduler/dialer.py`` does the rest. How
+Nothing here dials. :func:`launch` writes the call and its brief, which is due
+now or at ``scheduled_at``; ``scheduler/dialer.py`` does the rest. How
 a call ends is in ``briefs/lifecycle.py``.
 """
 
@@ -14,11 +14,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import completion
+from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.compliance import costguard
 from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
-from control_plane.jobs import enqueue
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan, without_plan
@@ -32,6 +31,7 @@ from control_plane.services.telephony import (
 from control_plane.tenancy import require_tenant_scope
 from control_plane.tenancy.queries import get_scoped, require_scoped
 from core.briefs.contract import (
+    LAUNCHED,
     BriefCreate,
     BriefSchedule,
     BriefStatus,
@@ -45,9 +45,7 @@ from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-#: ``scheduler.dialer.DIAL_JOB``, which this layer may not import.
-DIAL_JOB = "call.dial"
-#: Job priorities: a call somebody just asked for goes before a batch.
+#: ``call_briefs.priority``: a call somebody just asked for goes before a batch.
 PRIORITY_SINGLE, PRIORITY_BULK = 50, 100
 
 
@@ -65,7 +63,8 @@ async def launch(
     priority: int = PRIORITY_SINGLE,
     idempotency_key: str | None = None,
 ) -> Call:
-    """Create a call and queue it to be dialled once the caller commits.
+    """Create a call and queue it to be dialled once the caller commits, or at
+    ``scheduled_at``.
 
     The call is ``queued`` until the dialer takes it, usually within a second.
     What the gate or the phone network says ends up on its row.
@@ -130,26 +129,14 @@ async def launch(
     session.add(call)
     await session.flush()
 
-    if scheduled_at:
-        logger.info("call %s scheduled for %s", call_id, scheduled_at.isoformat())
-        return call
-
     # The stored plan has no token yet: the dialer mints one when it dials.
     await attach_plan(session, call, config)
-    brief = await _brief_for(session, call, agent, contact, config, idempotency_key)
+    brief = await _brief_for(session, call, agent, contact, config, idempotency_key, priority)
     call.brief_id = brief.id
     call.call_metadata = {
         **call.call_metadata,
         "plan": {**call.call_metadata["plan"], "brief_id": brief.id},
     }
-    await enqueue(
-        session,
-        DIAL_JOB,
-        {"call_id": call.id},
-        key=f"dial:{call.id}",
-        run_at=datetime.now(timezone.utc),
-        priority=priority,
-    )
     await session.flush()
     return call
 
@@ -161,11 +148,12 @@ async def _brief_for(
     contact: Contact,
     config: AgentConfig,
     idempotency_key: str | None,
+    priority: int,
 ) -> CallBrief:
-    """TEMPORARY(F2): every dial is an attempt of a brief (A6), so a launch gets one.
+    """Every dial is an attempt of a brief (A6), so a launch gets one.
 
-    It is born ``dialing``, so a scheduler looking for ``scheduled`` briefs never
-    picks it up, and it has no retries: campaigns still do their own.
+    It stands for this one call and is never retried (:data:`LAUNCHED`):
+    campaigns still do their own.
     """
     workspace = (
         await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
@@ -177,14 +165,19 @@ async def _brief_for(
         target=BriefTarget(phone=call.phone_number, contact_id=contact.id, name=contact.name, timezone=tz),
         agent_id=agent.id,
         objective=(config.goal or f"Call placed with agent {agent.name}")[:2000],
-        schedule=BriefSchedule(timezone=tz, retries=RetryPolicy(max=0)),
+        schedule=BriefSchedule(
+            run_at=call.scheduled_at, timezone=tz, retries=RetryPolicy(max=0)
+        ),
         campaign_id=call.campaign_id,
     )
     brief = CallBrief(
         workspace_id=call.workspace_id,
-        created_by="api",
+        created_by=LAUNCHED,
         kind=kind,
-        status=BriefStatus.DIALING,
+        status=BriefStatus.SCHEDULED,
+        priority=priority,
+        run_at=call.scheduled_at,
+        next_attempt_at=call.scheduled_at or datetime.now(timezone.utc),
         requested_purpose=derive_purpose(kind, preset=None, target_is_own_verified_phone=False),
         campaign_id=call.campaign_id,
         agent_id=agent.id,
@@ -246,6 +239,9 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
 # reason - see `telephony.dispatch_agent`.
 
 
+ALL_BUSY = "every line is busy, or calls are paused; try again in a few minutes"
+
+
 async def start_web_call(
     session: AsyncSession,
     *,
@@ -274,7 +270,8 @@ async def start_web_call(
     )
     if not admission:
         await session.commit()  # the refusal is on record
-        raise ValueError(f"No browser call right now ({admission.reason}).")
+        busy = admission.reason == "CONCURRENCY"
+        raise ValueError(ALL_BUSY if busy else f"No browser call right now ({admission.reason}).")
 
     call = Call(
         id=call_id,
@@ -319,9 +316,7 @@ async def start_web_call(
 
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
-    may_connect = await costguard.may_connect(
-        session, workspace_id=require_tenant_scope().workspace_id, call_id=call_id
-    )
+    may_connect = await costguard.may_connect(session)  # before the row, like every dial lock
     # Locked so that two clicks cannot both see a queued call.
     call = await require_scoped(session, Call, call_id, for_update=True)
     if call.direction != CallDirection.WEB:
@@ -332,7 +327,7 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         raise ValueError("this call has already started")
 
     if not may_connect:
-        raise ValueError("every line is busy, or calls are paused; try again in a few minutes")
+        raise ValueError(ALL_BUSY)
 
     agent = await get_scoped(session, Agent, call.agent_id) if call.agent_id else None
     if agent is None:
@@ -421,6 +416,9 @@ def _implicit_variables(contact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+OPERATOR_HANGUP = "operator_hangup"
+
+
 async def hang_up(session: AsyncSession, call_id: str) -> Call:
     """Stop a call on request, whatever it is doing. Commits.
 
@@ -432,24 +430,24 @@ async def hang_up(session: AsyncSession, call_id: str) -> Call:
     call = await require_scoped(session, Call, call_id, for_update=True)
     if call.ended_at is not None or call.final_source != FinalSource.NONE:
         raise ValueError("this call has already ended")
+    if call.brief_id:
+        now = datetime.now(timezone.utc)
+        await cancel_and_hang_up(session, call.brief_id, now=now, reason=OPERATOR_HANGUP)
+        call = await require_scoped(session, Call, call_id, for_update=True)
+        await session.refresh(call)
+        if call.status == CallStatus.CANCELED:
+            return call
+    # No brief, or one that was over before its call.
     never_dialled = call.status in (CallStatus.QUEUED, CallStatus.SCHEDULED)
-    call.status = CallStatus.CANCELED
+    call.status, call.ended_reason = CallStatus.CANCELED, OPERATOR_HANGUP
     if never_dialled:
         await finalise(
             session,
             call.id,
             source=FinalSource.RECONCILED,
             status=CallStatus.CANCELED,
-            ended_reason="operator_hangup",
+            ended_reason=OPERATOR_HANGUP,
         )
-    else:
-        call.ended_reason = "operator_hangup"
-        if call.brief_id:
-            brief = await get_scoped(session, CallBrief, call.brief_id, for_update=True)
-            if brief is not None and not BriefStatus(brief.status).is_terminal:
-                brief.cancelled_at = datetime.now(timezone.utc)
-                brief.status = BriefStatus.CANCELLED
-                await completion.closed(session, brief, now=brief.cancelled_at)
     await session.commit()
     if call.direction == CallDirection.WEB or not never_dialled:
         await telephony.hangup(call.room_name or build_room_name(call.id))
@@ -503,26 +501,9 @@ async def retry_failed(
     )
 
 
-async def due_scheduled_calls(session: AsyncSession, limit: int = 50) -> list[Call]:
-    """Scheduled calls whose time has arrived, in the current scope.
-
-    A scheduler runs this in ``system_scope`` to see every workspace, then
-    enters ``with_scope(call.workspace_id)`` for each call.
-    """
-    now = datetime.now(timezone.utc)
-    rows = await session.execute(
-        select(Call)
-        .where(Call.status == CallStatus.SCHEDULED, Call.scheduled_at <= now)
-        .order_by(Call.scheduled_at)
-        .limit(limit)
-    )
-    return list(rows.scalars().all())
-
-
 __all__ = [
     "RETRYABLE_STATUSES",
     "connect_web_call",
-    "due_scheduled_calls",
     "finalise",
     "hang_up",
     "latest_retry",

@@ -26,7 +26,8 @@ from typing import Any
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import completion
+from control_plane.briefs import settle
+from control_plane.briefs.settle import BLOCKED, UNKNOWN_OUTCOME
 from control_plane.compliance import disclosure
 from control_plane.db.models import (
     Agent,
@@ -44,7 +45,13 @@ from control_plane.metering import pools
 from control_plane.metering.ledger import upsert_usage
 from control_plane.services import contacts as contact_service
 from control_plane.tenancy.queries import get_scoped
-from core.briefs.contract import TERMINAL_BRIEF_STATUSES, AttemptState, BriefStatus, can_advance_attempt
+from core.briefs.contract import (
+    LAUNCHED,
+    TERMINAL_BRIEF_STATUSES,
+    AttemptState,
+    BriefStatus,
+    can_advance_attempt,
+)
 from core.briefs.outcome import ANSWERED, REQUEST_TERMINATED, UNANSWERED_STATUSES
 from core.config.enums import (
     AnalysisStatus,
@@ -62,11 +69,7 @@ logger = logging.getLogger(__name__)
 
 ANALYSIS_JOB = "call.analyze"
 
-#: ``calls.ended_reason``: the phone may have rung and nobody knows what happened.
-UNKNOWN_OUTCOME = "unknown_outcome"
-#: The compliance gate refused the dial.
-BLOCKED = "blocked"
-#: The worker died with the caller on the line.
+#: ``calls.ended_reason``: the worker died with the caller on the line.
 WORKER_LOST = "worker_lost"
 
 #: Statuses worth another attempt. ``declined`` is not one: the person said no.
@@ -144,7 +147,15 @@ async def mark_answered(
     call.sip_status_code = call.sip_status_code or sip_status_code
     if news and call.final_source != FinalSource.NONE:
         # Recorded as unanswered, and perhaps queued for another call.
-        await _advance_campaign(session, call, first=False, now=at)
+        await _advance_campaign(session, call, brief, first=False, now=at)
+        if (
+            brief is not None
+            and brief.status == BriefStatus.SCHEDULED
+            and await settle.is_latest(session, brief, attempt)
+        ):
+            # They are on the line: the retry must not ring. The final report,
+            # or the reconciler, closes the brief.
+            brief.status, brief.next_attempt_at = BriefStatus.IN_PROGRESS, None
     if not is_wanted(call, brief):
         return
     call.status = CallStatus.IN_PROGRESS
@@ -226,7 +237,15 @@ async def finalise(
     first = call.final_source == FinalSource.NONE
     if not first and (source == FinalSource.RECONCILED or call.final_source == FinalSource.REPORTED):
         if sip_status_code is not None:
-            await _correct_unanswered(session, call, attempt, status, sip_status_code, sip_call_id, now=now)
+            await _correct_unanswered(session, call, attempt, brief, status, sip_status_code, sip_call_id)
+        if source == FinalSource.RECONCILED and attempt is not None:
+            # The dialer has nothing more to say. The brief may have waited for it.
+            attempt.lease_until = None
+            await settle.settle(
+                session, call, attempt, brief, answered=call.answered_at is not None, now=now
+            )
+            if attempt.refused_at is not None:  # the report has counted it
+                await _record_usage(session, call, attempt, answered=False, now=now)
         return call
 
     # The worker can only report an answer it saw; a SIP code of 300 and up on
@@ -237,8 +256,10 @@ async def finalise(
         bool(transcript) and not (call.sip_status_code and call.sip_status_code >= 300)
     )
 
+    if attempt is not None and (answered or rang):
+        attempt.refused_at = None  # the dialer, which spoke first, could not know
+
     known = None if first else call.status
-    was_over = brief is not None and BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES
     call.final_source, call.finalised_at = source, now
     informed = (
         first
@@ -278,13 +299,7 @@ async def finalise(
         now=now,
         result={"summary": summary, "outcome": outcome, "sentiment": sentiment, "extracted": extracted},
     )
-    _settle_journal(call, attempt, brief, sip_call_id=sip_call_id, answered=answered)
-    unresolved = ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
-    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, now=now)
-    await disclosure.settle(session, call, attempt, at=now)
-    await _advance_campaign(session, call, first=first, now=now)
-    await update_contact(session, call, count=first)
-
+    _close_attempt(call, attempt, sip_call_id=sip_call_id)
     if call.status != known:  # a late report may turn "failed" into a real call
         await emit_call_event(
             session,
@@ -296,11 +311,12 @@ async def finalise(
             answered_at=call.answered_at.isoformat() if call.answered_at else None,
             ended_at=call.ended_at.isoformat() if call.ended_at else None,
         )
-    if brief is not None:
-        if not was_over and BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES:
-            await completion.closed(session, brief, now=now)
-        if call.analysis_status != AnalysisStatus.PENDING:
-            await completion.record_result(session, call, brief, now=now)
+    await settle.settle(session, call, attempt, brief, answered=answered, now=now)
+    unresolved = ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
+    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, now=now)
+    await disclosure.settle(session, call, attempt, at=now)
+    await _advance_campaign(session, call, brief, first=first, now=now)
+    await update_contact(session, call, count=first)
     return call
 
 
@@ -356,11 +372,10 @@ async def _correct_unanswered(
     session: AsyncSession,
     call: Call,
     attempt: BriefAttempt | None,
+    brief: CallBrief | None,
     status: str,
     sip_status_code: int,
     sip_call_id: str | None,
-    *,
-    now: datetime,
 ) -> None:
     """The SIP response came after the worker's "the line closed"."""
     if call.answered_at is not None or call.sip_status_code is not None:
@@ -372,52 +387,56 @@ async def _correct_unanswered(
         attempt.sip_status_code, attempt.sip_call_id = sip_status_code, sip_call_id or attempt.sip_call_id
         attempt.call_status = status
         if can_advance_attempt(attempt.state, AttemptState.ENDED):
-            attempt.state = AttemptState.ENDED
-        # Our own clock, which also timed the request: how long the carrier took says
-        # whether it can have rung (the gate's REFUSED_WITHIN).
-        attempt.ended_at = now
+            attempt.state, attempt.ended_at = AttemptState.ENDED, call.ended_at
     if call.status in (status, CallStatus.CANCELED):
         return
     logger.info("call %s: %s corrected to %s (SIP %d)", call.id, call.status, status, sip_status_code)
     call.status, call.ended_reason = status, status
-    await _advance_campaign(session, call, first=False, now=call.finalised_at)
+    await _advance_campaign(session, call, brief, first=False, now=call.finalised_at)
 
 
-def _settle_journal(
-    call: Call,
-    attempt: BriefAttempt | None,
-    brief: CallBrief | None,
-    *,
-    sip_call_id: str | None,
-    answered: bool,
-) -> None:
-    """Close the attempt and the brief.
-
-    An attempt that never reached SIP is left to the dialer, which deletes the
-    room and abandons it. TEMPORARY(F2): a brief gets one attempt here. F2
-    reschedules by ``should_retry`` instead of failing it.
-    """
-    if attempt is not None:
-        unresolved = call.ended_reason == UNKNOWN_OUTCOME
-        target = AttemptState.UNKNOWN if unresolved else AttemptState.ENDED
-        if can_advance_attempt(attempt.state, target):
-            attempt.state = target
-            attempt.ended_at = call.ended_at
-            attempt.call_status = str(call.status)
-            attempt.sip_status_code = call.sip_status_code
-            attempt.sip_call_id = sip_call_id or attempt.sip_call_id
-            attempt.error = call.error
+def _close_attempt(call: Call, attempt: BriefAttempt | None, *, sip_call_id: str | None) -> None:
+    """An attempt that never reached SIP is left to the dialer, which deletes the
+    room and abandons it. The lease stays while a dialer may still hold the SIP
+    response; :func:`finalise` clears it when that arrives."""
+    if attempt is None:
+        return
+    target = AttemptState.UNKNOWN if call.ended_reason == UNKNOWN_OUTCOME else AttemptState.ENDED
+    if can_advance_attempt(attempt.state, target):
+        attempt.state = target
+        attempt.ended_at = call.ended_at
+        attempt.call_status = str(call.status)
+        attempt.sip_status_code = call.sip_status_code
+        attempt.sip_call_id = sip_call_id or attempt.sip_call_id
+        attempt.error = call.error
+    if call.final_source == FinalSource.RECONCILED or call.status not in settle.UNSURE:
         attempt.lease_until = None
-    if brief is not None and BriefStatus(brief.status) not in TERMINAL_BRIEF_STATUSES:
-        if call.status == CallStatus.CANCELED:
-            brief.status = BriefStatus.CANCELLED
-            brief.cancelled_at = brief.cancelled_at or call.ended_at
-        elif answered:
-            brief.status = BriefStatus.DONE
-        else:
-            brief.status = BriefStatus.FAILED
-            brief.failure_reason = (call.ended_reason or str(call.status)).upper()
-        brief.completed_at = call.ended_at
+
+
+async def settle_analysed(
+    session: AsyncSession, call: Call, attempt: BriefAttempt | None, brief: CallBrief | None, *, now: datetime
+) -> None:
+    """The analysis of a call is over, with or without a result. Its brief may have
+    waited to hear whether a machine picked up, and ``brief.completed`` for this."""
+    if brief is not None and brief.status in (BriefStatus.IN_PROGRESS, BriefStatus.DONE):
+        await settle.settle(session, call, attempt, brief, answered=True, now=now)
+
+
+async def settle_overdue(session: AsyncSession, call_id: str, *, now: datetime) -> bool:
+    """Decide a brief without the report it waited for: the dialer died before the
+    SIP code came, or the analysis never ran."""
+    call, attempt, brief = await lock_call(session, call_id)
+    if call is None or brief is None or call.final_source == FinalSource.NONE:
+        return False
+    if attempt is not None:
+        attempt.lease_until = None
+    if call.analysis_status == AnalysisStatus.PENDING:
+        call.analysis_status = AnalysisStatus.FAILED
+    before = brief.status
+    await settle.settle(
+        session, call, attempt, brief, answered=brief.status == BriefStatus.IN_PROGRESS, now=now
+    )
+    return brief.status != before
 
 
 # --------------------------------------------------------------------------- #
@@ -439,7 +458,7 @@ async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | 
 
 
 async def _record_usage(
-    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, unresolved: bool,
+    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, unresolved: bool = False,
     now: datetime,
 ) -> None:
     """Absolute values, so a replayed or upgraded record never counts twice.
@@ -457,16 +476,17 @@ async def _record_usage(
         return
     talked = answered or call.direction != CallDirection.OUTBOUND
     seconds = (call.duration_s or 0.0) if talked or unresolved else 0.0
+    refused = attempt is not None and attempt.refused_at is not None and not answered
     # The worker knows neither what the carrier charges nor every provider's price,
     # so its figure can only raise the cost.
     cost = max(call.cost_total or 0.0, pools.call_cost(seconds))
     unknown = not call.metrics and (talked or unresolved)
-    if unknown and await pools.booked(session, call.id) >= cost:
+    if unknown and (booked := await pools.booked(session, call.id)) and booked >= cost:
         return  # nobody measured it, so what was booked stands
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (
-        (UsageCategory.CALLS, 1),
+        (UsageCategory.CALLS, 0 if refused else 1),
         (UsageCategory.SECONDS, round(seconds, 3)),
         (UsageCategory.USD, round(cost, 6)),
     ):
@@ -560,9 +580,10 @@ async def _capture_promotions(session: AsyncSession, agent_id: str | None) -> di
 
 
 async def _advance_campaign(
-    session: AsyncSession, call: Call, *, first: bool, now: datetime | None
+    session: AsyncSession, call: Call, brief: CallBrief | None, *, first: bool, now: datetime | None
 ) -> None:
-    """Update the campaign's contact and schedule a retry if warranted.
+    """Update the campaign's contact and schedule a retry if warranted. A brief
+    that retries by itself is only mirrored.
 
     ``first=False`` is a better record of a call already counted: only the
     decision is revised, and only while this is still the contact's latest call.
@@ -593,7 +614,8 @@ async def _advance_campaign(
 
     # A report may arrive days late: a completed campaign calls nobody again.
     over = campaign.status == CampaignStatus.COMPLETED
-    if is_retryable(call) and contact.attempts < campaign.max_attempts and not over:
+    launched = brief is None or brief.created_by == LAUNCHED
+    if launched and is_retryable(call) and contact.attempts < campaign.max_attempts and not over:
         contact.status = CallStatus.QUEUED
         contact.next_attempt_at = (now or datetime.now(timezone.utc)) + timedelta(
             minutes=campaign.retry_delay_minutes
@@ -621,6 +643,8 @@ __all__ = [
     "lock_call",
     "mark_answered",
     "retryable_calls",
+    "settle_analysed",
+    "settle_overdue",
     "update_contact",
     "usage_pool",
 ]

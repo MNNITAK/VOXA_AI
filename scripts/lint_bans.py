@@ -92,7 +92,7 @@ SYMBOL_BANS = (
         "legacy-dial",
         frozenset({"launch", "launch_batch", "retry_failed"}),
         (LEGACY_CALLS,),
-        "legacy dial path around the brief dialer; no new callers (§5)",
+        "makes a one-call brief from an agent; new code creates a brief (§5)",
         words=True,
     ),
     SymbolBan(
@@ -181,14 +181,14 @@ EXCEPTIONS: dict[Key, str] = {
     **_exceptions(
         "legacy-dial",
         "control_plane/api/calls.py",
-        "F2",
+        "F5",
         "create_call",
         "create_batch",
         "retry_call",
         "retry_all_failed",
     ),
-    **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "F2", "start_campaign"),
-    **_exceptions("legacy-dial", "scripts/make_test_agent.py", "F2", "run"),
+    **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "F5", "start_campaign"),
+    **_exceptions("legacy-dial", "scripts/make_test_agent.py", "F5", "run"),
 }
 
 

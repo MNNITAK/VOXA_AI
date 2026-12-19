@@ -663,25 +663,21 @@ async def test_a_call_the_carrier_had_no_line_for_rang_nobody(approved, monkeypa
             await approved.rang(phone, ago=timedelta(minutes=10 + i), purpose=purpose, **how)
 
     await before(cap - 1, sip=486)
-    await before(10, sip=503, after_s=1)
-    await before(gate.REFUSED_DAILY - 11, sip=429, after_s=2)
+    await before(10, sip=503, refused=True)
+    await before(gate.REFUSED_DAILY - 11, sip=429, refused=True)
     assert (await approved.ask(phone, **ended, **request)).allowed
-    await before(1, sip=503, after_s=4)
+    await before(1, sip=503, refused=True)
     assert not (await approved.ask(phone, **ended, **request)).allowed, "a storm of refusals"
     monkeypatch.setattr(gate, "REFUSED_DAILY", 1_000)
     assert (await approved.ask(phone, **ended, **request)).allowed
 
 
-@pytest.mark.parametrize("how,allowed", [
-    ({"after_s": 1}, True), ({"after_s": 20}, False), ({"after_s": -2}, False), ({"after_s": 1, "ringing": True}, False),
-])
-async def test_a_refused_call_that_may_have_rung_counts(approved, how, allowed):
-    """Whatever the code says: the carrier took long, a clock is wrong, or the worker saw it ring."""
+async def test_a_congestion_code_alone_does_not_make_a_call_uncounted(approved):
+    """Only the decision on record does: the phone may have rung before the code came."""
     phone = number()
-    for n in range(2):
-        await approved.rang(phone, ago=timedelta(minutes=30 + n), sip=486)
-    await approved.rang(phone, ago=timedelta(minutes=10), sip=503, **how)
-    assert (await approved.ask(phone)).allowed is allowed
+    for n in range(3):
+        await approved.rang(phone, ago=timedelta(minutes=30 + n), sip=503)
+    refused(await approved.ask(phone), "defer", R.FREQ_CAP_24H)
 
 
 async def test_a_transferred_call_rings_the_person_like_any_other(approved):
@@ -1028,7 +1024,7 @@ ONLY_IN = {
     "transfer_sip_participant": {("worker/transport.py", "transfer_with_approval")},
     "issue_permit": {("control_plane/compliance/gate.py", "can_dial")},
     "place_call": {
-        ("control_plane/scheduler/dialer.py", "dial_call"),
+        ("control_plane/scheduler/dialer.py", "_dial"),
         ("control_plane/sim/headless.py", "run_headless_call"),
         ("control_plane/services/telephony.py", "place_call"),  # hands over to the backend
     },

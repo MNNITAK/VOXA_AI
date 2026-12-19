@@ -17,6 +17,7 @@ from control_plane.compliance.audit import record_decision
 from control_plane.db.locks import lock_lines
 from control_plane.db.models import BriefAttempt, Call, UsageLedger, User, Workspace
 from control_plane.metering import brakes, pools
+from control_plane.metering.lines import take_line
 from control_plane.security import ratelimit
 from control_plane.tenancy.platform import platform_read
 from control_plane.tenancy.queries import get_scoped
@@ -97,11 +98,6 @@ def lines_full(lines: Lines, *, to_self: bool) -> bool:
     ceiling = settings.max_concurrent_calls
     for_others = ceiling * (100 - settings.personal_reserve_pct) / 100
     return lines.total >= ceiling or (not to_self and lines.others >= for_others)
-
-
-async def line_free(session: AsyncSession, *, workspace_id: str, call_id: str) -> bool:
-    """For a browser or inbound call. Final only under the global lock."""
-    return not lines_full(await lines_in_use(session, workspace_id=workspace_id, call_id=call_id), to_self=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -204,7 +200,7 @@ async def _admit(
             window_s=ratelimit.DAY_S, now=now,
         ):
             return Admission(0, "USER_CAP_CALLS")
-    if not await line_free(session, workspace_id=workspace_id, call_id=call_id):
+    if not await take_line(session):
         return Admission(0, "CONCURRENCY")
     left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id)
     shortest = min(seconds, MIN_CALL_S)
@@ -225,13 +221,10 @@ async def _admit(
     return Admission(granted)
 
 
-async def may_connect(session: AsyncSession, *, workspace_id: str, call_id: str) -> bool:
+async def may_connect(session: AsyncSession) -> bool:
     """A browser call was admitted earlier; may it take a line now? Takes the global
     lock, so call it before locking the row."""
-    await lock_lines(session)
-    return not await brakes.dialing_paused(session) and await line_free(
-        session, workspace_id=workspace_id, call_id=call_id
-    )
+    return await take_line(session) and not await brakes.dialing_paused(session)
 
 
 async def granted_seconds(session: AsyncSession, call_id: str) -> int:
@@ -262,7 +255,6 @@ __all__ = [
     "calls_per_day",
     "granted_seconds",
     "is_live",
-    "line_free",
     "lines_full",
     "lines_in_use",
     "may_connect",

@@ -87,8 +87,10 @@ def _create_test_database() -> None:
     os.environ["MAX_NEW_WORKSPACES_PER_DAY"] = "1000000"
     # Never a real call from a test (ARCHITECTURE §1.1 rule 7).
     os.environ["TELEPHONY_BACKEND"] = "fake"
-    # Tests run jobs when they choose to (tests.calls.run_dials).
+    # Tests dial when they choose to (tests.calls.run_dials).
     os.environ["BACKGROUND_LOOPS"] = "false"
+    # Tests leave calls "in progress"; those of the limit set their own.
+    os.environ["MAX_CONCURRENT_CALLS"] = "1000000"
     # /internal/v1 is closed without one, even in development.
     os.environ["SERVICE_TOKEN"] = "test-service-token"
 

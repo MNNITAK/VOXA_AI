@@ -66,7 +66,6 @@ from core.briefs.contract import (
     Purpose,
     derive_purpose,
 )
-from core.briefs.outcome import CONGESTION_CODES
 from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, UsageSourceKind
 from core.config.settings import Settings, get_settings
 
@@ -180,11 +179,8 @@ class Decision:
         return self.verdict == "allow"
 
 
-#: A carrier without a free channel says so at once, and no phone rings. Later than
-#: this it may have rung, whatever the code says.
-REFUSED_WITHIN = timedelta(seconds=5)
-#: Such attempts count towards no frequency cap, but one number gets no more of them
-#: in 24 hours. The daily limits on calls count them as well.
+#: Attempts the carrier refused before any phone rang (``refused_at``) count towards
+#: no frequency cap and no daily limit, but one number gets no more of them in 24 h.
 REFUSED_DAILY = 20
 
 #: Retry delays for refusals that pass by themselves.
@@ -780,22 +776,13 @@ async def _check_frequency(
     midnight = tomorrow - timedelta(days=1)
     today = or_(BriefAttempt.sip_requested_at >= midnight, BriefAttempt.state.in_(costguard.LIVE_ATTEMPTS))
     to_phone = Call.phone_number == req.phone
-    no_channel = func.coalesce(
-        and_(
-            BriefAttempt.sip_status_code.in_(CONGESTION_CODES),
-            (BriefAttempt.ended_at - BriefAttempt.sip_requested_at).between(timedelta(0), REFUSED_WITHIN),
-            BriefAttempt.answered_at.is_(None),
-            Call.answered_at.is_(None),
-            func.coalesce(Call.call_metadata["rang"].as_boolean(), False).is_(False),
-        ),
-        False,
-    )
+    refused = BriefAttempt.refused_at  # decided once, by briefs.settle.was_refused()
 
     def attempts(*where: Any, rang: bool = True):
         return (
             select(BriefAttempt.sip_requested_at)
             .join(Call, Call.id == BriefAttempt.call_id)
-            .where(Call.id != req.call_id, no_channel.is_(not rang), *where)
+            .where(Call.id != req.call_id, refused.is_(None) if rang else refused.is_not(None), *where)
         )
 
     def transfers(column: Any, *where: Any):
@@ -808,10 +795,10 @@ async def _check_frequency(
             return len((await session.execute(attempts(*where))).all())
 
     with platform_read():
-        refused = await session.execute(
+        turned_away = await session.execute(
             attempts(to_phone, BriefAttempt.sip_requested_at > now - timedelta(days=1), rang=False)
         )
-    if len(refused.all()) >= REFUSED_DAILY:
+    if len(turned_away.all()) >= REFUSED_DAILY:
         code = {"personal_self": ReasonCode.SELF_CAP, "verification": ReasonCode.VERIFY_CAP}.get(
             purpose, ReasonCode.FREQ_CAP_24H
         )

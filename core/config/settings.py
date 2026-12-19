@@ -126,7 +126,7 @@ class Settings(BaseSettings):
     worker_spool_dir: Path = REPO_ROOT / "data" / "spool"
 
     # -- engine tuning -----------------------------------------------------
-    #: Concurrent live calls a single worker will accept.
+    #: Live calls of the whole platform: dialled, inbound and browser.
     max_concurrent_calls: int = 5
     #: Retain raw per-frame audio metrics. Verbose; useful when tuning barge-in.
     debug_audio_metrics: bool = False

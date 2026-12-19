@@ -17,9 +17,18 @@ IFS=$'\t' read -r previous revision <<< "$(previous_good "$release")"
 After the first upgrade, deploy/first_upgrade.sh rollback returns to the old setup."
 docker image inspect "voxa-ai-app:$previous" "voxa-ai-dashboard:$previous" >/dev/null </dev/null ||
   die "the images of $previous are gone. Run: git switch --detach $previous && deploy/deploy.sh"
+# Services that run now and that release does not have: compose would leave them
+# running, and a scheduler goes on calling people.
+unknown=""
+for service in $(containers --format '{{.Label "com.docker.compose.service"}}'); do
+  git show "$previous:docker-compose.yml" "$previous:docker-compose.prod.yml" | grep "^  $service:" >/dev/null ||
+    unknown="$unknown $service"
+done
 git diff --quiet "$previous" -- docker-compose.yml docker-compose.prod.yml deploy/caddy ||
   die "the compose files or the Caddyfile changed since. First run: git switch --detach $previous
-(The next deploy starts with 'git switch main' again.)"
+(The next deploy starts with 'git switch main' again.)${unknown:+
+That release does not know these services and leaves them running. Stop them now:
+docker compose -f docker-compose.yml -f docker-compose.prod.yml stop$unknown}"
 take_lock
 
 skipped="$(tail -n 2 "$RELEASE_LOG" | head -n 1 | cut -f 1)"
@@ -52,6 +61,10 @@ if [ "$(schema_revision)" != "$revision" ]; then
 else
   stop_apps
 fi
+for service in $unknown; do
+  say "Stopping $service, which $previous does not have"
+  unbroken docker stop "$(container_of "$service")"
+done
 stage=starting
 set_release "$previous"
 start_apps

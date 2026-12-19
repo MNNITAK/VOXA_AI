@@ -1,9 +1,8 @@
 """What happens when a brief is over: its result, its events, its ``on_complete``.
 
-Whoever gives a brief a terminal status calls :func:`closed` in the same
-transaction, with the row locked: the lifecycle of a call, a cancel, and the
-scheduler when it gives a brief up without a call (missed, blocked, out of
-attempts).
+Called by ``briefs.settle``, with the row locked: :func:`closed` through its
+``announce()`` by whoever gives a brief a terminal status, and
+:func:`record_result` when its last call ends or is analysed.
 
 ``done`` is reached before the call has been analysed. ``brief.completed`` waits
 for that (:func:`record_result`), so that it carries the result.
@@ -14,10 +13,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.evaluate import PRICE_LIMIT, evaluate, load_spec
-from control_plane.db.models import Call, CallBrief, Event
+from control_plane.db.models import BriefAttempt, Call, CallBrief, Event
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs import enqueue
@@ -70,7 +70,7 @@ async def record_result(session: AsyncSession, call: Call, brief: CallBrief | No
     A call analysed again (a better report came in) gets its result rewritten.
     The event and the actions happen once.
     """
-    if brief is None or brief.status != BriefStatus.DONE:
+    if brief is None or brief.status != BriefStatus.DONE or not await _spoke_last(session, call, brief):
         return
     first = brief.result is None
     result = evaluate(load_spec(brief), call, now=now)
@@ -94,6 +94,18 @@ async def record_result(session: AsyncSession, call: Call, brief: CallBrief | No
             occurred_at=now,
         )
     await _queue_actions(session, brief, now=now)
+
+
+async def _spoke_last(session: AsyncSession, call: Call, brief: CallBrief) -> bool:
+    """Whether this is the call that finished the brief. The analysis of an earlier
+    attempt may come in after it."""
+    last = await session.execute(
+        select(BriefAttempt.id)
+        .where(BriefAttempt.brief_id == brief.id)
+        .order_by(BriefAttempt.attempt_no.desc())
+        .limit(1)
+    )
+    return last.scalar_one_or_none() == call.attempt_id
 
 
 async def _queue_actions(session: AsyncSession, brief: CallBrief, *, now: datetime) -> None:

@@ -261,14 +261,21 @@ class TelephonyClient:
             ],
         }
 
-    async def hangup(self, room_name: str) -> None:
-        """Force a call to end by deleting its room."""
+    async def hangup(self, room_name: str) -> bool:
+        """Force a call to end by deleting its room. Never raises.
+
+        False: LiveKit did not do it, so the call may go on.
+        """
         from livekit import api
 
         try:
             await self._client().room.delete_room(api.DeleteRoomRequest(room=room_name))
         except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) == api.TwirpErrorCode.NOT_FOUND:
+                return True
             logger.warning("could not delete room %s: %s", room_name, exc)
+            return False
+        return True
 
     async def create_web_room(self, call_id: str) -> DispatchResult:
         """Provision a room for a browser test call (no PSTN leg)."""

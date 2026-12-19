@@ -1,9 +1,8 @@
-"""The plan a worker fetches for a call that has no brief.
+"""The plan a worker fetches for a call that was made from an agent.
 
-TEMPORARY(W0-3/F2): brief attempts get their plan from
-``control_plane.briefs.compile.compile_call_plan``. Phone calls placed by the
-legacy ``launch()``, browser calls and inbound calls have no brief, so their
-:class:`~core.briefs.plan.CallPlan` is built here from the agent's config.
+``launch()``, browser calls and inbound calls start from an agent's config and
+not from a brief's spec, so their :class:`~core.briefs.plan.CallPlan` is built
+here. Other briefs get theirs from ``control_plane.briefs.compile``.
 """
 
 from __future__ import annotations

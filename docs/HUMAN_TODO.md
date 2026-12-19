@@ -28,6 +28,9 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       service account that can only add files to it: commands in DEPLOY.md step 0, done in
       the same stop of the VM. Set `BACKUP_GCS_BUCKET`. Create a daily check
       at healthchecks.io and set `BACKUP_PING_URL`, so someone hears when backups stop.
+- [ ] **Alarm for the scheduler.** No wake-up rings while it is down. At healthchecks.io create a
+      second check, period 1 minute, grace 5 minutes, and choose how it reaches you. Put its URL in
+      `.env` as `HEALTHCHECK_PING_URL`, then run `docker compose up -d scheduler`.
 - [ ] **Clerk account for Google sign-in.** Create an application at clerk.com, enable
       only "Google" as a sign-in method. Send Claude the *publishable key* (`pk_...`, not
       secret) and put the *secret key* (`sk_...`) on the server yourself:
@@ -74,6 +77,13 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
       code), or open a Vobiz support ticket quoting our
       origination URI (shown in the Vobiz trunk settings).
+- [ ] **How many calls at once does Vobiz allow?** Ask Vobiz support: "How many concurrent
+      channels does our account have, in and out together, how many new calls per second, and
+      which SIP code do you send when they are used up?" Every wake-up that rings at the same
+      moment needs one. Set `MAX_CONCURRENT_CALLS` in `.env` to that number or lower. Half of it
+      is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
+- [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
+      English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
 - [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** After inbound works:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
          ranges, and to tell you before it changes.

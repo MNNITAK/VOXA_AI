@@ -138,13 +138,13 @@ class World:
 
     async def rang(
         self, phone: str, *, ago: timedelta, purpose: str = "service", at: datetime = NOW,
-        sip: int | None = None, after_s: float = 0, ringing: bool = False,
+        sip: int | None = None, refused: bool = False,
     ) -> None:
-        """An earlier call that is over, ``after_s`` seconds after it was dialled."""
+        """An earlier call that is over."""
         async with system_session() as session:
             call = Call(
                 workspace_id=self.workspace_id, agent_id=self.agent_id, direction="outbound", phone_number=phone,
-                status="completed", ended_at=at - ago, call_metadata={"rang": True} if ringing else {},
+                status="completed", ended_at=at - ago,
             )
             brief = CallBrief(
                 workspace_id=self.workspace_id, user_id=self.user_id, created_by="dashboard",
@@ -159,7 +159,7 @@ class World:
                 workspace_id=self.workspace_id, call_id=call.id, brief_id=None if verification else brief.id,
                 attempt_no=1, kind="verification" if verification else "brief", state=AttemptState.ENDED,
                 effective_purpose=purpose, sip_requested_at=at - ago,
-                ended_at=at - ago + timedelta(seconds=after_s), sip_status_code=sip,
+                ended_at=at - ago, sip_status_code=sip, refused_at=at - ago if refused else None,
             )
             session.add(attempt)
             await session.flush()

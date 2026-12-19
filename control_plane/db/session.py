@@ -22,6 +22,8 @@ engine = create_async_engine(
     _settings.database_url,
     echo=False,
     future=True,
+    # An error would quote the row: brief contents, phone numbers, hashes.
+    hide_parameters=True,
     pool_pre_ping=True,
     # asyncpg connections belong to the event loop that opened them. The test
     # suite gives every test its own loop, so a pooled connection would be

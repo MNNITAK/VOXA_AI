@@ -319,9 +319,8 @@ names them.
   account.
 - **Recording is not implemented.** The schema and UI carry the field; capturing
   and storing audio is not wired up.
-- **The scheduler is pull-based.** Scheduled calls and campaign batches advance
-  when `/campaigns/{id}/start` is called. Production wants a background ticker
-  or an external cron; the query (`due_scheduled_calls`) is already there.
+- **Campaigns need a person.** Scheduled calls are placed by the scheduler, but the
+  next batch of a campaign, and its retries, go out when somebody clicks Start.
 - **`create_all`, not migrations.** Deliberate for a self-hosted product where
   the first experience should be `docker compose up`, not `alembic upgrade
   head`. Alembic slots in without changing anything above the DB layer.

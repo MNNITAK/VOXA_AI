@@ -90,7 +90,7 @@ def test_a_copied_env_example_cannot_open_the_api(services) -> None:
     """.env.example says ENVIRONMENT=development and AUTH_PROVIDER=none."""
     example = (ROOT / ".env.example").read_text()
     assert "\nENVIRONMENT=development\n" in example and "\nAUTH_PROVIDER=none\n" in example
-    for name in ("control-plane", "worker", "migrate"):
+    for name in ("control-plane", "scheduler", "worker", "migrate"):
         assert services[name]["environment"]["ENVIRONMENT"] == "production"
     env = services["control-plane"]["environment"]
     settings = Settings(**{k.lower(): v for k, v in env.items() if k.lower() in Settings.model_fields})
@@ -126,7 +126,7 @@ def test_postgres_is_reachable_only_by_what_needs_it(stack, services) -> None:
     assert set(services["postgres"]["networks"]) == {"db"}
     assert stack["networks"]["db"]["internal"] is True
     members = {name for name, service in services.items() if "db" in service["networks"]}
-    assert members == {"postgres", "control-plane", "migrate"}
+    assert members == {"postgres", "control-plane", "scheduler", "migrate"}
 
 
 def test_secrets_reach_only_the_services_that_use_them(services) -> None:
@@ -141,7 +141,7 @@ def test_secrets_reach_only_the_services_that_use_them(services) -> None:
     assert holders["MIGRATE_DATABASE_URL"] == {"migrate"}
     assert holders["CLERK_SECRET_KEY"] <= {"dashboard", "migrate"}
     assert holders["PROXY_SECRET"] <= {"dashboard", "control-plane", "migrate"}
-    assert holders["MASTER_KEY"] <= {"control-plane", "migrate"}
+    assert holders["MASTER_KEY"] <= {"control-plane", "scheduler", "migrate"}
     assert holders["SERVICE_TOKEN"] <= {"control-plane", "worker", "migrate"}
     assert holders["POSTGRES_PASSWORD"] <= {"postgres", "migrate"}
     # The worker has no database access (§16.1).
@@ -182,7 +182,7 @@ def test_the_first_deployments_volume_is_left_alone(services) -> None:
 
 
 def test_images_are_pinned_or_tagged_by_release(services) -> None:
-    for name in ("control-plane", "worker", "migrate", "embedder"):
+    for name in ("control-plane", "scheduler", "worker", "migrate", "embedder"):
         assert services[name]["image"] == "voxa-ai-app:unreleased"
     for name in ("caddy", "postgres"):
         assert re.search(r":\d+\.\d+\.\d+-", services[name]["image"]), name

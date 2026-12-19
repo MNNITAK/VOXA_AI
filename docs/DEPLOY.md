@@ -203,7 +203,7 @@ checks, stamps and migrates.
 deploy/first_upgrade.sh start
 ```
 
-Starts the control plane, worker, dashboard and Caddy in that order, then runs
+Starts the control plane, worker, scheduler, dashboard and Caddy in that order, then runs
 `deploy/smoke.sh`. The first certificate can take up to two minutes. If it never comes,
 the services are running all the same: check DNS and port 80, look at
 `docker compose logs caddy`, then run `deploy/smoke.sh` until it
@@ -287,6 +287,10 @@ script had to say is also in `~/voxa-backups/last-failure.log`, for when the ter
 
 If it asks for `git switch --detach <commit>` first, do that. The next deploy starts with
 `git switch main` again, so you cannot get stuck there.
+
+A release from before the scheduler does not know that service, and its scripts would leave
+it running and **calling people**. The message then also names the services to stop: run that
+command **before** `git switch --detach`. To check: `docker ps` must list no `scheduler`.
 
 To change a database password: edit the URL in `.env` and run `deploy/deploy.sh`.
 `POSTGRES_PASSWORD` is only read when the volume is created; changing it needs
