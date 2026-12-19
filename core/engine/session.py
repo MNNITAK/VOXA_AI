@@ -267,6 +267,8 @@ class VoiceSession:
         self._pin_capture = False
         #: When capture began or a key was last pressed.
         self._pin_active_at = 0.0
+        #: The call was handed to somebody else, who is still on the line.
+        self.transferred = False
         #: ``played_ms`` when the caller last started speaking.
         self._speech_onset_ms = 0.0
         #: A backchannel set aside while the agent was asking something:
@@ -1575,6 +1577,7 @@ class VoiceSession:
 
             if result.transfers_call:
                 self.status = CallStatus.TRANSFERRED
+                self.transferred = True
                 self.events.emit(EventType.CALL_TRANSFERRED, destination=call.arguments)
             if result.ends_call:
                 # Deferred: the closing sentence must finish playing first.
@@ -1816,7 +1819,8 @@ class VoiceSession:
         if self.state is SessionState.ENDING or self._closed:
             return
         self.state = SessionState.ENDING
-        self.status = CallStatus.COMPLETED
+        if not self.transferred:
+            self.status = CallStatus.COMPLETED
 
         if self.config.end_call_message:
             with contextlib.suppress(Exception):
@@ -1834,7 +1838,7 @@ class VoiceSession:
 
     async def _drain_playback(self) -> None:
         """Wait for queued audio to finish so the last sentence is not clipped."""
-        deadline = time.monotonic() + 15.0
+        deadline = time.monotonic() + self.playback.pending_ms / 1000 + 5.0
         while self.playback.is_draining and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
 

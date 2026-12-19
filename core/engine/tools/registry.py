@@ -160,7 +160,12 @@ class ToolRegistry:
             # By configured name, and never for a connector tool: "end.call"
             # may be advertised as "end_call".
             ends_call=cfg.kind != "connector" and cfg.name == "end_call",
-            transfers_call=cfg.kind != "connector" and cfg.name == "transfer_call",
+            # A transfer that did not happen is reported to the model as text.
+            transfers_call=(
+                cfg.kind != "connector"
+                and cfg.name == "transfer_call"
+                and not content.startswith("Error:")
+            ),
         )
 
     async def _call_webhook(self, cfg: ToolConfig, arguments: dict[str, Any]) -> str:

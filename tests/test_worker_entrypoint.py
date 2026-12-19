@@ -16,6 +16,11 @@ import pytest
 from livekit import rtc
 
 from core.config.prompt import NON_NEGOTIABLE
+from core.config.schemas import ProviderLink
+from core.engine.events import EventType
+from core.engine.tools import BUILTIN_TOOL_CONFIGS
+from core.providers.base import ToolCall
+from core.providers.registry import DictCredentialResolver
 from tests import fakes
 from tests.fakes import tone
 from tests.test_engine import (  # noqa: F401 - _clean_state is an autouse fixture
@@ -90,11 +95,13 @@ class FakeAudioStream:
 
 class FakeAudioSource:
     queued_duration = 0.0
+    played_ms = 0.0
 
     def __init__(self, *_args) -> None: ...
 
-    async def capture_frame(self, _frame) -> None:
+    async def capture_frame(self, frame) -> None:
         await asyncio.sleep(0.005)
+        FakeAudioSource.played_ms += frame.samples_per_channel / frame.sample_rate * 1000
 
     def clear_queue(self) -> None: ...
 
@@ -135,10 +142,13 @@ class Call:
             **plan,
         }
         FakeReporter.results = []
+        FakeAudioSource.played_ms = 0.0
         ControlPlaneClient._credentials = None
 
         async def delete_room(request):
             self.deleted.append(request.room)
+            self.played_at_hangup = FakeAudioSource.played_ms
+            self.reported_at_hangup = bool(FakeReporter.results)
 
         async def nothing(*_args, **_kwargs):
             return None
@@ -328,3 +338,101 @@ async def test_the_answer_timeout_leaves_an_answered_call_alone(monkeypatch):
         assert not task.done()
     assert call.result["status"] == "completed"
     assert call.deleted == []
+
+
+# --------------------------------------------------------------------------- #
+#  Hanging up
+# --------------------------------------------------------------------------- #
+
+CLOSING = "Thank you for your time. Goodbye."
+
+
+async def ended_by_the_engine(call: Call) -> None:
+    async with call.running() as task:
+        await asyncio.wait_for(asyncio.shield(task), timeout=20)
+
+
+@pytest.mark.parametrize("cause", ["silence", "max_duration", "end_call"])
+async def test_the_callee_is_hung_up_on_once_the_closing_line_has_played(monkeypatch, cause):
+    config = build_config(end_call_message=CLOSING, tools=[BUILTIN_TOOL_CONFIGS["end_call"]])
+    if cause == "silence":
+        config.turn_detection.silence_timeout_ms = 1_000
+        config.turn_detection.max_silence_prompts = 0
+    call = Call(monkeypatch, "outbound", agent_config=config.model_dump(mode="json"))
+    call.room.join({STATUS: "active"}, audio=False)
+
+    async def steer() -> None:
+        assert await wait_for(lambda: spoken(GREETING))
+        # Each utterance counts from zero, so what is left is the closing line.
+        call.session.events.subscribe(
+            EventType.AGENT_SPEECH_STARTED, lambda _: setattr(FakeAudioSource, "played_ms", 0.0)
+        )
+        if cause == "max_duration":
+            call.session.answered_at -= 1_000
+            call.session.metrics.started_at -= 1_000
+        elif cause == "end_call":
+            fakes.FakeLLM.next_tool_calls = [ToolCall("t1", "end_call", {})]
+            assert await wait_for(lambda: call.session.state.value == "listening")
+            await call.session._on_turn_committed("Bye.", "test", None)
+
+    steering = asyncio.create_task(steer())
+    await ended_by_the_engine(call)
+    await steering
+
+    assert spoken(CLOSING)
+    assert call.deleted == ["call-x"]
+    assert call.played_at_hangup >= call.session._pushed_audio_ms - 20
+    assert not call.reported_at_hangup, "the analysis must not keep the callee waiting"
+    assert call.result["status"] == "completed"
+
+
+async def test_a_session_that_cannot_start_hangs_up_while_ringing(monkeypatch):
+    monkeypatch.setattr(worker, "EnvCredentialResolver", lambda: DictCredentialResolver({}))
+    config = build_config()
+    config.llm.links = [ProviderLink(provider="openai")]  # nobody has a key for it
+    call = Call(monkeypatch, "outbound", agent_config=config.model_dump(mode="json"))
+    call.room.join({STATUS: "ringing"})
+    await ended_by_the_engine(call)
+    assert call.deleted == ["call-x"] and call.result["status"] == "failed"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_a_transferred_caller_is_left_alone(monkeypatch, accepted):
+    """The engine still ends, here by its time limit, but the room stays."""
+    config = build_config(
+        transfer_number="+911140000001", tools=[BUILTIN_TOOL_CONFIGS["transfer_call"]]
+    )
+    call = Call(monkeypatch, "inbound", agent_config=config.model_dump(mode="json"))
+
+    async def transfer(_self, _destination):
+        return accepted
+
+    monkeypatch.setattr(lk.LiveKitTransport, "transfer", transfer)
+    call.room.join({"sip.trunkPhoneNumber": "+911140000000", STATUS: "active"})
+
+    async def steer() -> None:
+        assert await wait_for(lambda: spoken(GREETING))
+        fakes.FakeLLM.next_tool_calls = [ToolCall("t1", "transfer_call", {})]
+        await call.session._on_turn_committed("A person please.", "test", None)
+        assert await wait_for(lambda: fakes.FakeLLM.calls > 0)
+        call.session.answered_at -= 1_000
+        call.session.metrics.started_at -= 1_000
+
+    steering = asyncio.create_task(steer())
+    await ended_by_the_engine(call)
+    await steering
+    assert call.deleted == ([] if accepted else ["call-x"])
+    assert call.result["status"] == ("transferred" if accepted else "completed")
+
+
+async def test_key_presses_reach_the_idle_clock_without_the_digit(monkeypatch):
+    call = Call(monkeypatch, "web")
+    caller = call.room.join({})
+    async with call.running():
+        assert await wait_for(lambda: spoken(GREETING))
+        noted = []
+        monkeypatch.setattr(call.session, "note_keypress", lambda *args: noted.append(args))
+        call.room.emit("sip_dtmf_received", SimpleNamespace(digit="7", participant=caller))
+        stranger = SimpleNamespace(identity="someone-else")
+        call.room.emit("sip_dtmf_received", SimpleNamespace(digit="8", participant=stranger))
+        assert noted == [()]

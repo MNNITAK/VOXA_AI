@@ -179,6 +179,14 @@ async def _prepare(
         raise
 
 
+async def _delete_room(lkapi: api.LiveKitAPI, name: str) -> None:
+    """Hang up on everybody in the room."""
+    try:
+        await lkapi.room.delete_room(api.DeleteRoomRequest(room=name))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("room %s: could not be deleted: %s", name, exc)
+
+
 async def _abandon(ctx: agents.JobContext, lkapi: api.LiveKitAPI, reason: str) -> None:
     """Hang up on a call we cannot run.
 
@@ -186,8 +194,7 @@ async def _abandon(ctx: agents.JobContext, lkapi: api.LiveKitAPI, reason: str) -
     to silence.
     """
     logger.error("room %s: not running this call: %s", ctx.room.name, reason)
-    with contextlib.suppress(Exception):
-        await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+    await _delete_room(lkapi, ctx.room.name)
     with contextlib.suppress(Exception):
         await lkapi.aclose()
     ctx.shutdown(reason="call could not be started")
@@ -261,6 +268,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
 
     status = CallStatus.COMPLETED
     error: str | None = None
+    room_deleted = False
 
     try:
         await transport.start()
@@ -291,9 +299,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         logger.error("call %s: %s; hanging up", call_id, exc)
         status = CallStatus.FAILED
         error = str(exc)
-        # Somebody may be on the line after all, hearing nothing.
-        with contextlib.suppress(Exception):
-            await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
+        # At once: somebody may be on the line after all, hearing nothing.
+        await _delete_room(lkapi, ctx.room.name)
+        room_deleted = True
 
     except Exception as exc:  # noqa: BLE001
         logger.exception("call %s: failed", call_id)
@@ -301,7 +309,14 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         error = str(exc)
 
     finally:
+        # The engine has drained its closing line; this covers what is still
+        # queued in LiveKit (``TARGET_QUEUE_MS``).
         await asyncio.sleep(SHUTDOWN_GRACE_S)
+        # We ended the call, so hang up on the other side too, and before the
+        # analysis, which can take half a minute. Not after a transfer: then the
+        # caller is talking to somebody else.
+        if not (room_deleted or transport.caller_gone or session.transferred):
+            await _delete_room(lkapi, ctx.room.name)
         result = await _finalise(session, config, status=status, error=error)
 
         await transport.aclose()
