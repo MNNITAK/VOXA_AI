@@ -32,9 +32,12 @@ the worker still replaces anything written here.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import Coroutine
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
@@ -64,6 +67,10 @@ OVERDUE_GRACE_S = 600.0
 #: How long a brief waits for the SIP code or the analysis after its call.
 DECISION_S = 600.0
 BATCH = 100
+#: Rooms of cancelled calls deleted in one pass, all at the same time.
+HANGUPS = 20
+#: How long one answer of LiveKit may take, and all of a pass together.
+ROOM_S, ROOMS_S = 5.0, 30.0
 
 _UNDIALLED = (AttemptState.CLAIMED, AttemptState.DISPATCHING, AttemptState.DISPATCHED)
 _LIVE = (CallStatus.DIALING, CallStatus.RINGING, CallStatus.IN_PROGRESS, CallStatus.CANCELED)
@@ -74,17 +81,44 @@ class Rooms(Protocol):
     async def hangup(self, room_name: str) -> bool: ...
 
 
+class _Hurried:
+    """Asks ``rooms``, but waits ``budget_s`` in all and ``ROOM_S`` for one answer.
+
+    LiveKit may be away, with a hundred calls to look at. Without an answer the
+    room counts as not known to be gone, and the next pass asks again.
+    """
+
+    def __init__(self, rooms: Rooms, budget_s: float) -> None:
+        self.rooms = rooms
+        self.left = budget_s
+
+    async def room_exists(self, room_name: str) -> bool | None:
+        return await self._ask(self.rooms.room_exists(room_name), None)
+
+    async def hangup(self, room_name: str) -> bool:
+        return await self._ask(self.rooms.hangup(room_name), False)
+
+    async def _ask(self, answer: Coroutine[Any, Any, Any], otherwise: bool | None) -> Any:
+        started = time.monotonic()
+        try:
+            return await asyncio.wait_for(answer, max(min(self.left, ROOM_S), 0.0))
+        except TimeoutError:
+            return otherwise
+        finally:
+            self.left -= time.monotonic() - started
+
+
 async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_clock) -> int:
     """Settle every call that is due. Returns how many were. Safe to run in parallel."""
     now = clock.now()
     with system_scope("scheduler.reconcile"):
         async with session_scope() as session:
             found = (await session.execute(_stale(now))).all()
-    settled = 0
+    settled, hurried = 0, _Hurried(rooms, ROOMS_S)
     for call_id, workspace_id in found:
         try:
             with with_scope(workspace_id):
-                settled += await _settle(call_id, rooms, clock)
+                settled += await _settle(call_id, hurried, clock)
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
     await _hang_up_cancelled(rooms)
@@ -92,18 +126,21 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
 
 
 async def _hang_up_cancelled(rooms: Rooms) -> None:
+    """A few at a time and in no order: one that always fails never keeps others waiting."""
     with system_scope("scheduler.reconcile"):
         async with session_scope() as session:
             calls = (
                 await session.execute(
                     select(Call.id, Call.room_name)
                     .where(Call.final_source == FinalSource.NONE, Call.status == CallStatus.CANCELED)
-                    .order_by(Call.started_at)
-                    .limit(BATCH)
+                    .order_by(func.random())
+                    .limit(HANGUPS)
                 )
             ).all()
-    for call_id, room in calls:
-        await rooms.hangup(room or build_room_name(call_id))
+    hurried = [_Hurried(rooms, ROOM_S).hangup(room or build_room_name(call_id)) for call_id, room in calls]
+    for error in await asyncio.gather(*hurried, return_exceptions=True):
+        if isinstance(error, Exception):
+            logger.error("could not delete a room: %s", type(error).__name__)
 
 
 async def _finish_analyses() -> int:
