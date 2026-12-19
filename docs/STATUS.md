@@ -12,7 +12,7 @@ merged (to `integration`), blocked.
 | Test temp dir | `chore/test-tmpdir` | merged | parallel suites no longer collide |
 | W0-1 contracts | `chore/w0-contracts` | merged | 328 tests on Postgres; re-review approved; follow-ups N1-N6 assigned to W0-4 and W0-6 |
 | W0-2 secure access | `fix/w0-secure-access` | merged | 408 tests, re-review approved; must not deploy without W0-T; F1 pins ENVIRONMENT=production in server compose |
-| W0-T tenancy | `feat/w0-tenancy` | in review | 729 tests; two reviewers (data guard; routes and identity); inbound on shared DID refused until F8 |
+| W0-T tenancy | `feat/w0-tenancy` | in review | routes/identity review approved; data guard review running; follow-ups (webhook SSRF, sign-up limits) on `fix/w0-tenancy-followups`, required before public sign-up |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
 | W0-4 engine follow-ups | `fix/w0-engine-followups` | in review | 676 tests; needs one real call to confirm answer detection |
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | merged | approved; W0-4 removes the engine-gap xfails and wires answer handling |
