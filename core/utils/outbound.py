@@ -38,6 +38,10 @@ _EMBEDDING = tuple(
     ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")
 )
 
+#: Retired ranges that ``is_global`` calls public: site-local IPv6, which old
+#: networks still route internally, and the 6to4 relay anycast addresses.
+_RETIRED = tuple(ipaddress.ip_network(n) for n in ("fec0::/10", "192.88.99.0/24"))
+
 #: Replaces the network in tests.
 _transport: httpx.AsyncBaseTransport | None = None
 
@@ -60,6 +64,8 @@ def is_public(address: str) -> bool:
             return is_public(str(ip.ipv4_mapped))
         if any(ip in network for network in _EMBEDDING):
             return False
+    if any(ip in network for network in _RETIRED):
+        return False
     # ``is_global`` is False for private, loopback, link-local (cloud metadata),
     # CGNAT, documentation and reserved ranges.
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
