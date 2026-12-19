@@ -30,16 +30,21 @@ class OptOutDesk:
     ) -> None:
         self._session, self._client = session, client
         self._call_id, self._call_token = call_id, call_token
-        self._noted = self._recorded = False
+        #: "unsure" or "clear": the request the agent has been told about.
+        self._noted = ""
+        self._recorded = False
 
     def _question(self) -> str:
         return optout.question_for(self._session.context.active_language)
 
     def on_turn(self, event: Event) -> None:
-        """A phrase only makes the agent ask; it stores nothing."""
-        if self._noted or not optout.asks_to_stop(str(event.data.get("text") or "")):
+        """A phrase only makes the agent ask; it stores nothing. It asks once, and
+        again if "not now" is followed by a clear request."""
+        text = str(event.data.get("text") or "")
+        heard = "clear" if optout.asks_clearly(text) else "unsure" if optout.asks_to_stop(text) else ""
+        if not heard or self._noted in (heard, "clear"):
             return
-        self._noted = True
+        self._noted = heard
         self._session.add_system_note(
             "The caller may be asking not to be called again. Ask them, word for word: "
             f'"{self._question()}" Then call {opt_out.NAME}.'

@@ -27,6 +27,7 @@ from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.queries import require_scoped  # noqa: E402
 from core.briefs.contract import AttemptState  # noqa: E402
 from core.config import languages  # noqa: E402
+from core.config.prompt import build_system_prompt  # noqa: E402
 from core.config.schemas import AgentConfig, ToolConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
 from core.engine.context import TranscriptEntry  # noqa: E402
@@ -94,13 +95,69 @@ def test_not_agreeing(said):
     assert not optout.agrees(said)
 
 
+@pytest.mark.parametrize("said", [
+    "remove me from your list", "Take my number off your list", "please delete my number from your database",
+    "take me off your calling list", "mera number list se hata do", "apni list se mera number hata dijiye",
+    "मेरा नंबर लिस्ट से हटा दो", "माझा नंबर यादीतून काढून टाका", "maza number list madhun kadhun taka",
+    "আমার নম্বর লিস্ট থেকে মুছে দিন", "amar number list theke bad din", "મારો નંબર લિસ્ટમાંથી કાઢી નાખો",
+    "maro number list mathi kadhi nakho", "ਮੇਰਾ ਨੰਬਰ ਲਿਸਟ ਵਿੱਚੋਂ ਹਟਾ ਦਿਓ", "mera number list vicho kadh deo",
+    "ମୋ ନମ୍ବର ଲିଷ୍ଟରୁ ହଟାଇ ଦିଅନ୍ତୁ", "mo number list ru hatai diantu", "என் நம்பரை லிஸ்ட்ல இருந்து எடுத்துடுங்க",
+    "en number list irundhu remove pannunga", "నా నంబర్ లిస్ట్ నుంచి తీసేయండి", "naa number list nunchi teeseyandi",
+    "ನನ್ನ ನಂಬರ್ ಲಿಸ್ಟ್ ನಿಂದ ತೆಗೆದುಹಾಕಿ", "nanna number list ninda tegedu haki", "എന്റെ നമ്പർ ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കൂ",
+    "ente number list ninnu ozhivakku",
+    "I do not wish to be called again", "Stop spamming me", "Block my number", "Don't message or call me",
+    "phone karna band kar dijiye", "dobara phone kiya to police mein complaint kar dunga", "aaj ke baad call mat karna",
+    "don't call me from now on", "Stop calling me, I'm at work now", "stop calling me every morning",
+])
+def test_a_clear_request(said):
+    assert optout.asks_clearly(said)
+
+
+@pytest.mark.parametrize("said", [
+    "Don't call me before 5", "abhi call mat karo", "don't call me in the evening", "raat ko phone mat karna",
+    "இப்போ கால் பண்ணாதீங்க", "ఇప్పుడు కాల్ చేయకండి", "ಈಗ ಕಾಲ್ ಮಾಡಬೇಡಿ", "ഇപ്പോൾ വിളിക്കരുത്", "এখন ফোন করবেন না",
+    "હમણાં ફોન ન કરો", "ਹੁਣੇ ਫੋਨ ਨਾ ਕਰੋ", "ଏବେ କଲ କରନ୍ତୁ ନାହିଁ", "आत्ता फोन करू नका",
+    "Don't call my office, call my mobile", "aapka phone nahi chahiye",
+])
+def test_a_request_that_may_mean_less_is_asked_about(said):
+    assert optout.asks_to_stop(said) and not optout.asks_clearly(said)
+
+
+@pytest.mark.parametrize("said", [
+    "phone nahi chahiye, laptop chahiye", "mujhe naya phone nahi chahiye", "phone vendam, laptop venum", "phone beda",
+    "फोन बंद करो", "phone band kar do beta", "ಫೋನ್ ಬೇಡ", "Don't call now, I'm in a meeting, call after 6",
+    "abhi call mat karo, shaam ko karna", "कल कॉल मत करना, परसों करना", "You never call me back", "take me off hold",
+    "take me off speaker", "unsubscribe from what?", "remove that item from my list", "mera order list se hata do",
+    "take my number and call me", "I want to delete the number of my brother",
+])
+def test_nobody_asked_for_anything(said):
+    assert not optout.asks_to_stop(said)
+
+
+@pytest.mark.parametrize("yes", ["हो", "होय", "aama", "avunu", "howdu", "ஆமாம்", "అవును", "ಹೌದು"])
+def test_a_yes_in_the_callers_language(yes):
+    assert optout.agrees(yes)
+
+
 @pytest.mark.parametrize("turns,verdict", [
     ([("agent", "Hi."), ("user", "Yes, Tuesday.")], "nothing"),
     ([("user", "Stop calling me.")], "unconfirmed"),
     ([("user", "Stop calling me."), ("agent", EN), ("user", "Yes.")], "confirmed"),
     ([("user", "call mat karo"), ("agent", f"Ji. {HI}"), ("user", "Haan")], "confirmed"),
     ([("user", "Stop calling me."), ("agent", EN), ("user", "Um"), ("user", "Yes")], "confirmed"),
-    ([("user", "Don't call now, I'm busy."), ("agent", EN), ("user", "No.")], "unconfirmed"),
+    ([("user", "Don't call now, I'm busy."), ("agent", EN), ("user", "No.")], "refused"),
+    ([("user", "Don't call now, I'm busy.")], "unconfirmed"),
+    ([("user", "Don't call me before 5"), ("agent", EN), ("user", "no, just call after 5")], "refused"),
+    ([("user", "Don't call me before 5"), ("agent", EN), ("user", "call me after 5")], "refused"),
+    ([("user", "Don't call me before 5"), ("agent", EN), ("user", "Yes.")], "confirmed"),
+    ([("user", "abhi call mat karo"), ("agent", HI), ("user", "nahi nahi, baad mein karna")], "refused"),
+    # Not now is not never: at most this workspace stops.
+    ([("user", "abhi call mat karo"), ("agent", HI), ("user", "abhi call mat karo")], "unconfirmed"),
+    ([("agent", EN), ("user", "yes, don't call me now")], "unconfirmed"),
+    # A clear request stays, whatever comes before or after it.
+    ([("user", "Stop calling me."), ("agent", EN), ("user", "ok, call me after 5")], "unconfirmed"),
+    ([("user", "Don't call before 5"), ("agent", EN), ("user", "No."), ("user", "Stop calling me!")], "unconfirmed"),
+    ([("user", "mera number list se hata do"), ("agent", HI), ("user", "Nahi")], "unconfirmed"),
     ([("agent", EN), ("user", "No.")], "refused"),
     *(([("user", "call mat karo"), ("agent", EN), ("user", no)], "unconfirmed") for no in (
         "No, I don't want any more calls", "nahi chahiye", "nahi, nahi chahiye call", "no never call",
@@ -527,6 +584,16 @@ async def test_a_browser_call_cannot_be_transferred():
     assert sip.transfers == plane.requests == []
 
 
+def test_the_question_is_asked_once_and_again_only_for_a_clear_request():
+    session = wire(ControlPlane())
+    for text in ("abhi call mat karo", "abhi call mat karo"):
+        session.hear("user", text)
+    assert len(session.notes) == 1
+    for text in ("stop calling me", "stop calling me", "abhi call mat karo"):
+        session.hear("user", text)
+    assert len(session.notes) == 2
+
+
 @pytest.mark.parametrize("statuses,requests", [([200], 1), ([503, 200], 2), ([401], 1), ([500] * 3, 3)])
 async def test_a_finished_disclosure_is_reported(monkeypatch, statuses, requests):
     monkeypatch.setattr(compliance, "RETRY_DELAYS_S", (0, 0))
@@ -547,9 +614,13 @@ def test_every_phone_call_can_be_opted_out_of(monkeypatch):
     mine = ToolConfig(name="opt_out", kind="webhook", url="https://example.com", description="Mine.")
     config = with_call_rules(AgentConfig(name="A", goal="Talk.", tools=[old, mine]))
     assert config.tools == [opt_out.CONFIG], "no promise of a transfer while they are off"
+    prompt = build_system_prompt(config)
+    assert "cannot transfer" in prompt and "take a message" in prompt and "callback" in prompt
+    assert with_call_rules(config) == config, "said once"
     monkeypatch.setattr(get_settings(), "transfers_enabled", True)
     config = with_call_rules(AgentConfig(name="A", goal="Talk.", tools=[old, mine]))
     moved, stop = config.tools
+    assert "cannot transfer" not in build_system_prompt(config)
     assert moved.description == "Mine." and moved.parameters == transfer.CONFIG.parameters
     assert stop == opt_out.CONFIG
     assert with_call_rules(config) == config

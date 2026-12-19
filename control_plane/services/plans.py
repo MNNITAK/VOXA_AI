@@ -60,21 +60,36 @@ async def runnable_config(
     )
 
 
+#: The operator's own text may still promise one.
+NO_TRANSFERS = (
+    "You cannot transfer or connect this call to anybody, whatever else these instructions say. Never "
+    "offer it or say you are doing it. If the caller wants to speak to a person, say that you cannot "
+    "connect them now, and offer to take a message or to arrange a callback."
+)
+
+
+def without_transfers(config: AgentConfig) -> AgentConfig:
+    """``config`` for an agent that knows it cannot transfer, while transfers are off (§6.6)."""
+    if get_settings().transfers_enabled or NO_TRANSFERS in config.conversation_instructions:
+        return config
+    tools = [t for t in config.tools if not (t.kind == "builtin" and t.name == transfer.CONFIG.name)]
+    said = f"{config.conversation_instructions}\n{NO_TRANSFERS}".strip()
+    return config.model_copy(update={"tools": tools, "conversation_instructions": said})
+
+
 def with_call_rules(config: AgentConfig) -> AgentConfig:
     """``config`` with the tools a phone call must have in our form (§6.3, §6.6).
 
     Every way of compiling a plan for a phone call must go through here: the
     person called can always opt out, and a ``transfer_call`` saved before
-    destinations were labels does not ask the model for a number. While transfers
-    are off the model has no such tool, so it promises none.
+    destinations were labels does not ask the model for a number.
     """
+    config = without_transfers(config)
     tools = []
     for tool in config.tools:
         if tool.name == opt_out.NAME:
             continue
         if tool.kind == "builtin" and tool.name == transfer.CONFIG.name:
-            if not get_settings().transfers_enabled:
-                continue
             fixed = {"parameters": transfer.CONFIG.parameters, "timeout_ms": transfer.CONFIG.timeout_ms}
             tool = tool.model_copy(update=fixed)
         tools.append(tool)
@@ -92,8 +107,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     ).scalar_one_or_none()
     config = await runnable_config(session, workspace, config)
     metadata = without_plan(call.call_metadata)
-    if call.phone_number:
-        config = with_call_rules(config)
+    config = with_call_rules(config) if call.phone_number else without_transfers(config)
     config = await with_connector_tools(session, call, config)
 
     plan = CallPlan(
