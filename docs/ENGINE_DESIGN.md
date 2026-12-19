@@ -220,6 +220,15 @@ already hearing audio derived from that provider's output; splicing in a second
 generation produces two half-sentences. So a mid-stream failure **truncates the
 turn** and the engine recovers on the next one.
 
+### When nobody can hear the caller
+
+Losing STT is the one failure the agent cannot talk its way around. While no stream
+is open, audio is kept (10 s) and reconnecting backs off. After `STT_GIVE_UP_S` (8 s)
+the agent lets its current sentence finish, apologises in the call's language
+(`core/engine/apology.py`), hangs up with reason `stt_unavailable`, and the call is
+recorded as failed. The apology needs TTS: if the same vendor's TTS is down too, the
+call still ends, without it. Links without a key are not part of the chain.
+
 ### Why sticky failover defaults on
 
 Re-probing a dead primary on every turn costs a full timeout each time, and the
