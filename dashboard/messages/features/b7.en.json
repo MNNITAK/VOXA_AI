@@ -38,5 +38,10 @@
   "reconnectFirst": "{name} has to be reconnected before this works.",
   "openConnectors": "Open Connectors",
   "never": "You have set this to “Never” on the Connectors page, so it stays off.",
-  "webhooks": "Your webhooks that are allowed with other people work for every agent: {names}. You choose that on the Connectors page."
+  "webhooks": "Your webhooks that are allowed with other people work for every agent: {names}. You choose that on the Connectors page.",
+  "always": "Bookings and payment links are always read back to the caller and need a clear yes, whatever you chose on the Connectors page.",
+  "perDay": "Most bookings a day",
+  "perDayHint": "For all callers together. One number can hold two future appointments.",
+  "about": "What the payment is for",
+  "aboutHint": "Your own words on every link, such as your business name. Callers cannot change them. One person gets at most 2 links a day."
 }

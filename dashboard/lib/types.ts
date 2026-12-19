@@ -118,6 +118,8 @@ export interface CallerActions {
   booking_opens: string;
   booking_closes: string;
   booking_minutes: number;
+  bookings_per_day: number;
+  payment_description: string;
   payment_limit_rupees: number | null;
 }
 

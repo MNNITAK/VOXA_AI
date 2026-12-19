@@ -30,6 +30,8 @@ const DEFAULTS: CallerActions = {
   booking_opens: "10:00",
   booking_closes: "18:00",
   booking_minutes: 30,
+  bookings_per_day: 20,
+  payment_description: "",
   payment_limit_rupees: null,
 };
 
@@ -85,6 +87,7 @@ export function CallerTools({
               </li>
             );
           })}
+          <li className="pt-4 text-xs leading-relaxed text-[var(--text-muted)]">{t("always")}</li>
           {webhooks.length > 0 && (
             <li className="pt-4 text-xs leading-relaxed text-[var(--text-dim)]">
               {t("webhooks", { names: webhooks.join(", ") })}
@@ -168,6 +171,13 @@ function Booking({ actions, onChange }: Edit) {
             options={lengths.map((n) => ({ value: String(n), label: t("minutesValue", { count: n }) }))}
           />
         </Field>
+        <Field label={t("perDay")} hint={t("perDayHint")}>
+          <Input
+            type="number"
+            value={String(actions.bookings_per_day)}
+            onChange={(v) => onChange({ bookings_per_day: Math.min(200, Math.max(1, Math.floor(Number(v)))) })}
+          />
+        </Field>
       </div>
     </div>
   );
@@ -176,7 +186,7 @@ function Booking({ actions, onChange }: Edit) {
 function Limit({ actions, onChange }: Edit) {
   const t = useTranslations("b7");
   return (
-    <div className="max-w-xs">
+    <div className="grid gap-3 sm:grid-cols-2">
       <Field label={t("limit")} hint={t("limitHint")}>
         <Input
           type="number"
@@ -185,6 +195,12 @@ function Limit({ actions, onChange }: Edit) {
             const rupees = Math.min(MAX_RUPEES, Math.floor(Number(v)));
             onChange({ payment_limit_rupees: rupees >= 1 ? rupees : null });
           }}
+        />
+      </Field>
+      <Field label={t("about")} hint={t("aboutHint")}>
+        <Input
+          value={actions.payment_description}
+          onChange={(v) => onChange({ payment_description: v.slice(0, 100) })}
         />
       </Field>
     </div>
