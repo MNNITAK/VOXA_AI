@@ -1,0 +1,35 @@
+{
+  "host": "darwin-arm64-py3.12",
+  "modelled": {
+    "voice_to_voice_ms": {
+      "p50": 1140.0,
+      "p95": 1700.0
+    },
+    "commit_to_audio_ms": {
+      "p50": 400.0,
+      "p95": 400.0
+    },
+    "greeting_ms": {
+      "p50": 150.0,
+      "p95": 150.0
+    },
+    "barge_in_played_ms": {
+      "p50": 1940.0,
+      "p95": 1940.0
+    }
+  },
+  "cpu": {
+    "frame_quiet_us": {
+      "p50": 73.792,
+      "p95": 77.0
+    },
+    "frame_speech_us": {
+      "p50": 74.125,
+      "p95": 77.417
+    },
+    "turn_us": {
+      "p50": 114.042,
+      "p95": 145.5
+    }
+  }
+}

@@ -1,0 +1,11 @@
+name: angry_caller
+description: Interrupts, then cuts the line mid-sentence.
+agent:
+  replies:
+    - I am sorry about that, I completely understand, and I will make a note on your file right away so that this stops.
+    - I have noted your request and you will not hear from us about this matter again in the future.
+latency: {tts_speed: 1.2}
+caller: angry
+expect:
+  ended_by: caller
+  interruptions: 1

@@ -1,0 +1,15 @@
+name: fees_hindi
+description: Hindi caller; the agent answers in Hindi and the caller hangs up.
+agent:
+  config:
+    first_message: नमस्ते, मैं सिटी स्कूल से बोल रही हूँ।
+    language: {input_language: hi-IN, output_language: hi-IN, auto_detect: true}
+  rules:
+    - {when: फीस, say: प्रवेश शुल्क पाँच हज़ार रुपये है।}
+  fallback: जी, मैं कैसे मदद करूँ?
+caller: hindi
+expect:
+  ended_by: caller
+  agent_says: [पाँच हज़ार]
+  language: hi-IN
+  interruptions: 0

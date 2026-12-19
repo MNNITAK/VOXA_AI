@@ -1,0 +1,13 @@
+name: provider_failover
+description: The primary LLM dies mid-call and the backup answers.
+agent:
+  replies: [First answer., Second answer.]
+caller:
+  - say: First question?
+  - down: sim_llm
+  - say: Second question?
+  - hangup
+expect:
+  ended_by: caller
+  agent_says: [First answer, Second answer]
+  failovers: {llm: 1}
