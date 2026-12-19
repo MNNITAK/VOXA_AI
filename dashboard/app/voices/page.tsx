@@ -18,11 +18,13 @@ import {
   useToast,
 } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useSession } from "@/lib/session";
 import type { Language, ProviderInfo, Voice } from "@/lib/types";
 
 export default function VoicesPage() {
   const t = useTranslations("pages.voices");
   const toast = useToast();
+  const { isAdmin } = useSession();
 
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [languages, setLanguages] = useState<Language[]>([]);
@@ -131,10 +133,12 @@ export default function VoicesPage() {
           <EmptyState
             icon={<Waves className="h-8 w-8" />}
             title="Could not load voices"
-            description={`${error} — most providers need a credential before their catalogue is readable.`}
-            action={
-<ButtonLink href="/credentials">Add a credential</ButtonLink>
+            description={
+              isAdmin
+                ? `${error} — most providers need a credential before their catalogue is readable.`
+                : "This voice service is not available right now. Choose another one above, or try again later."
             }
+            action={isAdmin && <ButtonLink href="/credentials">Add a credential</ButtonLink>}
           />
         </Card>
       ) : !filtered.length ? (

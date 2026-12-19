@@ -453,20 +453,6 @@ export interface Voice {
   preview_url: string | null;
 }
 
-/**
- * `GET /me` (§12). The endpoint is not built yet; field names follow the
- * `users` and `workspaces` tables.
- */
-export interface Me {
-  user: { id: string; email: string; name: string; is_platform_admin: boolean };
-  workspace: {
-    id: string;
-    name: string;
-    trust_level: "sandbox" | "approved" | "suspended";
-    timezone: string | null;
-  };
-}
-
 export interface UsageMeter {
   used: number;
   /** `null`: not limited. */
@@ -619,4 +605,12 @@ export interface VadSegment {
   agent_audible_frames: number;
   agent_overlap: number;
   open: boolean;
+}
+
+export interface Me {
+  user: { id: string; email: string; name: string } | null;
+  is_platform_admin: boolean;
+  workspace: { id: string; name: string; trust_level: string | null; timezone: string | null };
+  personal_agent_id: string | null;
+  allowed_dial_prefixes: string[];
 }

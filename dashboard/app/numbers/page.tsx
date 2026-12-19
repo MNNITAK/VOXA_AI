@@ -22,13 +22,18 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
 
 export default function NumbersPage() {
   const t = useTranslations("pages.numbers");
   const toast = useToast();
   const { data: numbers, loading, error, reload } = useAsync(() => api.numbers.list(), []);
   const { data: agents } = useAsync(() => api.agents.list(), []);
-  const { data: status } = useAsync(() => api.numbers.inboundStatus(), []);
+  const { isAdmin } = useSession();
+  const { data: status } = useAsync(
+    async () => (isAdmin ? api.numbers.inboundStatus() : null),
+    [isAdmin],
+  );
 
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ e164: "", label: "", agent_id: "" });
@@ -83,9 +88,11 @@ export default function NumbersPage() {
         title={t("title")}
         description={t("description")}
         actions={
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            <Plus className="h-3.5 w-3.5" /> Add number
-          </Button>
+          isAdmin && (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add number
+            </Button>
+          )
         }
       />
 
@@ -128,11 +135,17 @@ export default function NumbersPage() {
           <EmptyState
             icon={<Hash className="h-8 w-8" />}
             title="No numbers yet"
-            description="Add the number your customers already call, then point it at an agent."
+            description={
+              isAdmin
+                ? "Add the number your customers already call, then point it at an agent."
+                : "We add numbers for you. Yours will show up here."
+            }
             action={
-              <Button variant="primary" onClick={() => setAdding(true)}>
-                <Plus className="h-3.5 w-3.5" /> Add number
-              </Button>
+              isAdmin && (
+                <Button variant="primary" onClick={() => setAdding(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Add number
+                </Button>
+              )
             }
           />
         </Card>
@@ -168,14 +181,16 @@ export default function NumbersPage() {
                       .filter((a) => a.is_active)
                       .map((a) => ({ value: a.id, label: a.name }))}
                   />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title="Remove"
-                    onClick={() => remove(number.id, number.e164)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="Remove"
+                      onClick={() => remove(number.id, number.e164)}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  )}
                 </div>
               </div>
 

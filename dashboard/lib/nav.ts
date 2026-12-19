@@ -7,8 +7,8 @@
  * its status to `"existing"`. Labels shown to users are `nav.items.<id>` in
  * `messages/*.json`; `label` here is the English reference.
  *
- * `admin: true` sections render only for platform admins (the server still
- * enforces it).
+ * `admin: true` sections, and the pages in them, render only for platform admins
+ * (the server still enforces it).
  */
 
 import type messages from "@/messages/en.json";
@@ -116,6 +116,12 @@ export function activeItem(pathname: string): NavItem | undefined {
     }
   }
   return best;
+}
+
+/** Whether a path belongs to the Admin section. */
+export function isAdminPath(pathname: string): boolean {
+  const item = activeItem(pathname);
+  return NAV.some((section) => section.admin && section.items.some((i) => i === item));
 }
 
 /** The planned page at exactly this path, for the "coming soon" route. */

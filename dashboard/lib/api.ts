@@ -53,6 +53,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.body && !(init.body instanceof FormData)
         ? { "Content-Type": "application/json" }
         : {}),
+      // A new workspace takes its timezone from here.
+      "X-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone ?? "",
       ...init?.headers,
     },
   });
@@ -110,8 +112,8 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 }
 
 export const api = {
-  /** 501 until W0-T ships it. */
-  me: { get: () => get<Me>("/me") },
+  /** Who is signed in. `/admin` routes answer 403 unless `is_platform_admin`. */
+  me: () => get<Me>("/me"),
 
   /** 501 until F3 ships it. */
   usage: { get: () => get<Usage>("/usage") },

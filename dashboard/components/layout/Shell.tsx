@@ -12,9 +12,9 @@ import { SignInButton, Show, UserButton } from "@clerk/nextjs";
 
 import { LanguageSwitch } from "@/components/layout/LanguageSwitch";
 import { NAV_ICONS } from "@/components/layout/nav-icons";
-import { Badge, Dot, cx } from "@/components/ui";
+import { Badge, ButtonLink, Card, Dot, ErrorState, Skeleton, cx } from "@/components/ui";
 import { api } from "@/lib/api";
-import { activeItem, visibleSections, type NavItem, type NavSection } from "@/lib/nav";
+import { activeItem, isAdminPath, visibleSections, type NavItem, type NavSection } from "@/lib/nav";
 import { SessionProvider, useSession } from "@/lib/session";
 import { useStored } from "@/lib/storage";
 import { useDialog } from "@/lib/useDialog";
@@ -119,9 +119,36 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
       )}
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 pt-14 outline-none lg:pl-64 lg:pt-0">
-        <div className="mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">{children}</div>
+        <div className="mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
+          {isAdminPath(pathname) ? <AdminOnly>{children}</AdminOnly> : children}
+        </div>
       </main>
     </div>
+  );
+}
+
+/**
+ * Admin pages call routes that refuse everyone else, so they are not mounted,
+ * and send nothing, until the visitor is known to be an admin.
+ */
+function AdminOnly({ children }: { children: ReactNode }) {
+  const t = useTranslations();
+  const { isAdmin, settled, error, reload } = useSession();
+
+  if (isAdmin) return children;
+  if (!settled) return <Skeleton className="h-64" />;
+  if (error) {
+    return (
+      <Card>
+        <ErrorState message={error} onRetry={reload} />
+      </Card>
+    );
+  }
+  return (
+    <>
+      <PageHeader title={t("errors.adminTitle")} description={t("errors.adminBody")} />
+      <ButtonLink href="/">{t("soon.backHome")}</ButtonLink>
+    </>
   );
 }
 

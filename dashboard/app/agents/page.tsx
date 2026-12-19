@@ -10,10 +10,12 @@ import { Badge, Button, ButtonLink, Card, EmptyState, ErrorState, Skeleton, useT
 import { api } from "@/lib/api";
 import { relativeTime, titleCase } from "@/lib/format";
 import { useAsync } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
 
 export default function AgentsPage() {
   const t = useTranslations("pages.agents");
   const toast = useToast();
+  const { isAdmin } = useSession();
   const { data, loading, error, reload } = useAsync(() => api.agents.list(), []);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -97,7 +99,7 @@ export default function AgentsPage() {
                   </Link>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     {!agent.is_active && <Badge tone="warn">inactive</Badge>}
-                    {agent.ready === false && <Badge tone="danger">no credentials</Badge>}
+                    {agent.ready === false && <Badge tone="danger">{isAdmin ? "no credentials" : "not ready"}</Badge>}
                   </div>
                 </div>
 
@@ -116,11 +118,13 @@ export default function AgentsPage() {
                     misconfigured agent without opening it. */}
                 {agent.ready === false && (
                   <p className="mt-3 rounded-md border border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
-                    Calls will connect to silence. No credential for{" "}
-                    {Object.entries(agent.missing_credentials)
-                      .map(([m, p]) => `${m.toUpperCase()} (${p.join(" or ")})`)
-                      .join(", ")}
-                    .
+                    {isAdmin
+                      ? `Calls will connect to silence. No credential for ${Object.entries(
+                          agent.missing_credentials,
+                        )
+                          .map(([m, p]) => `${m.toUpperCase()} (${p.join(" or ")})`)
+                          .join(", ")}.`
+                      : "This agent cannot talk yet: a voice service we run is not connected. You do not need to do anything."}
                   </p>
                 )}
 
