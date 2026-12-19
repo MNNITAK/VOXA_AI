@@ -47,6 +47,17 @@ TESTED_IN_REFERENCES = {
 }
 TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 
+#: Routes whose class enters no scope by itself (``H``, ``public``, ``ws``), so
+#: nothing above applies to them. Say what keeps tenants apart.
+NO_SCOPE = {
+    ("GET", f"{API}/public/meta/languages"): "constants",
+    ("WS", f"{API}/monitor/stream"): "the ticket names the workspace; test_streams.py",
+    ("WS", "/internal/v1/monitor/ingest"): "the call's row names the workspace; test_streams.py",
+}
+#: ``A`` and ``S`` run in a system scope: test_admin_routes_are_closed_to_users
+#: below, and the service token and call token tests in tests/test_access.py.
+KNOWN_CLASSES = {"U", "A", "S", "H", "public", "ws"}
+
 
 def _routes(auth: str) -> set[tuple[str, str, tuple[str, ...]]]:
     """``(method, path with {id}, parameter names)`` of every mounted route."""
@@ -81,6 +92,15 @@ def test_every_route_is_accounted_for():
     for method, path, names in mounted:
         if (method, path) not in NO_TENANT_DATA:
             assert set(names) <= params, f"no factory provides {names} of {method} {path}"
+
+
+def test_every_route_without_a_scope_is_explained():
+    """``H``, ``public`` and ``ws`` routes would otherwise pass unseen."""
+    classes = {m.auth for m in EXISTING_ROUTERS.values()}
+    assert classes <= KNOWN_CLASSES, "a new auth class: decide how the matrix checks it"
+    mounted = {(m, p) for auth in ("H", "public", "ws") for m, p, _ in _routes(auth)}
+    assert not mounted - set(NO_SCOPE), "say in NO_SCOPE what keeps tenants apart"
+    assert not set(NO_SCOPE) - mounted, "these routes no longer exist"
 
 
 CASES = [
