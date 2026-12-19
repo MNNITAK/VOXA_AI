@@ -3,14 +3,15 @@
 /** System status and setup checklist. */
 
 import { AlertTriangle, CheckCircle2, Server, Settings as SettingsIcon } from "lucide-react";
-import Link from "next/link";
+import { useTranslations } from "next-intl";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Button, Card, CardHeader, Dot, Skeleton } from "@/components/ui";
+import { Badge, ButtonLink, Card, CardHeader, Dot, ErrorState, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 
 export default function SettingsPage() {
+  const t = useTranslations("pages.settings");
   const health = useAsync(() => api.meta.health(), [], { pollMs: 30_000 });
   const languages = useAsync(() => api.meta.languages(), []);
   const credentials = useAsync(() => api.credentials.list(), []);
@@ -63,8 +64,8 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader
-        title="Settings"
-        description="Deployment status and the configuration this platform needs to place calls."
+        title={t("title")}
+        description={t("description")}
         actions={
           data && (
             <Badge tone={data.status === "ok" ? "ok" : "warn"}>
@@ -84,6 +85,8 @@ export default function SettingsPage() {
           />
           {health.loading && !data ? (
             <Skeleton className="h-64" />
+          ) : !data ? (
+            <ErrorState message={health.error ?? ""} onRetry={health.reload} />
           ) : (
             <div className="space-y-3">
               {checks.map((check) => (
@@ -146,21 +149,15 @@ export default function SettingsPage() {
           <Card>
             <CardHeader title="Quick links" />
             <div className="space-y-2">
-              <Link href="/credentials" className="block">
-                <Button size="sm" className="w-full">
-                  Manage credentials
-                </Button>
-              </Link>
-              <Link href="/providers" className="block">
-                <Button size="sm" className="w-full">
-                  Provider health
-                </Button>
-              </Link>
-              <Link href="/agents" className="block">
-                <Button size="sm" className="w-full">
-                  Configure agents
-                </Button>
-              </Link>
+              <ButtonLink href="/credentials" size="sm" className="w-full">
+                Manage credentials
+              </ButtonLink>
+              <ButtonLink href="/providers" size="sm" className="w-full">
+                Provider health
+              </ButtonLink>
+              <ButtonLink href="/agents" size="sm" className="w-full">
+                Configure agents
+              </ButtonLink>
             </div>
           </Card>
 

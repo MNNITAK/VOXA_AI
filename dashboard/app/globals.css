@@ -29,7 +29,7 @@
   /* Text. */
   --text: #e8eaf0;
   --text-muted: #9aa1b3;
-  --text-dim: #656d80;
+  --text-dim: #7f889c;
 
   /* Accent. */
   --accent: #6366f1;
@@ -113,6 +113,19 @@ body {
 ::selection {
   background: var(--accent-soft);
   color: var(--text);
+}
+
+/* One focus ring for everything reached by keyboard. Text fields draw their own. */
+:where(a, button, [role="switch"], input[type="range"], input[type="checkbox"], summary):focus-visible {
+  outline: 2px solid var(--focus, #8b8ef8);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.voxa {
+  --focus: #0d0c0b;
+}
+[role="dialog"]:focus {
+  outline: none;
 }
 
 /* Native controls need explicit dark styling in most browsers. */

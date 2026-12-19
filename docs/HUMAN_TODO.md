@@ -81,6 +81,9 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 
 - [ ] DLT/TRAI registration before any promotional calling to third parties.
 - [ ] Privacy policy and consent wording review.
+- [ ] **Text for `/legal`.** Anyone can open it; it now says nothing is published yet.
+      Send Claude the terms of use, the privacy policy (what is stored, for how long,
+      which outside services process calls) and a contact address for requests.
 
 ## Optional
 

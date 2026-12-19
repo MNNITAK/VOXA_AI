@@ -1,14 +1,17 @@
 "use client";
 
 import { Megaphone, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
+import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
   Card,
   EmptyState,
+  ErrorState,
   Field,
   Input,
   Modal,
@@ -31,6 +34,8 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "neutral" | "accent"> = {
 };
 
 export default function CampaignsPage() {
+  const t = useTranslations("pages.campaigns");
+  const beta = useTranslations("beta");
   const toast = useToast();
   const campaigns = useAsync(() => api.campaigns.list(), [], { pollMs: 10_000 });
 
@@ -125,8 +130,8 @@ export default function CampaignsPage() {
   return (
     <>
       <PageHeader
-        title="Campaigns"
-        description="Contact lists dialled at a controlled pace, with automatic retries for unanswered and busy numbers."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Button variant="primary" onClick={() => setCreating(true)}>
             <Plus className="h-3.5 w-3.5" /> New campaign
@@ -140,6 +145,10 @@ export default function CampaignsPage() {
             <Skeleton key={i} className="h-40" />
           ))}
         </div>
+      ) : campaigns.error && !campaigns.data ? (
+        <Card>
+          <ErrorState message={campaigns.error} onRetry={campaigns.reload} />
+        </Card>
       ) : !campaigns.data?.length ? (
         <Card>
           <EmptyState
@@ -227,6 +236,7 @@ export default function CampaignsPage() {
                   <Button
                     size="sm"
                     variant="ghost"
+                    title="Delete"
                     onClick={() => remove(campaign.id, campaign.name)}
                   >
                     <Trash2 className="h-3 w-3" />
@@ -258,8 +268,9 @@ export default function CampaignsPage() {
         }
       >
         <div className="space-y-4">
+          <BetaNumberNotice />
           <Field label="Campaign name" required>
-            <Input value={name} onChange={setName} placeholder="Q3 outbound — Shanghai" />
+            <Input value={name} onChange={setName} placeholder="Admissions follow-up, January" />
           </Field>
           <Field label="Agent" required>
             <Select
@@ -273,12 +284,13 @@ export default function CampaignsPage() {
             label="Phone numbers"
             required
             hint="One per line. Invalid and duplicate numbers are reported rather than dialled."
+            error={isForeign(numbers) ? beta("numberWarning") : undefined}
           >
             <Textarea
               rows={6}
               value={numbers}
               onChange={setNumbers}
-              placeholder={"+14155551234\n+8613800138000"}
+              placeholder={"+919876543210\n+918012345678"}
             />
           </Field>
           <div className="grid gap-3 sm:grid-cols-3">

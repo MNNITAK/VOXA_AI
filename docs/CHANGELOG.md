@@ -4,6 +4,41 @@ Newest first.
 
 ## Unreleased
 
+### Added (F6 dashboard shell)
+- dashboard: new shell driven by `lib/nav.ts`, with Voxa Personal, Voxa
+  Business, Account and Admin sections, and a drawer menu on small screens.
+  Pages not built yet say so.
+- dashboard: English and Hindi interface (next-intl). Menu, home, usage,
+  sign-in and page headings are translated; the inside of older pages is not.
+- dashboard: home page with first steps ticked from real data, and
+  `/account/usage`, which shows limits once `GET /usage` exists.
+- dashboard: "+91 numbers only in this beta" on the landing page and wherever a
+  number is typed. Times name the browser's time zone.
+
+### Changed (F6 dashboard shell)
+- dashboard: a failed request shows an error with a retry, not an empty list.
+- dashboard: dialogs hold keyboard focus, and form labels name their fields.
+- dashboard: sign-up leads to the home page. The plan and payment steps and the
+  made-up trial balance are removed; samples on the landing page are labelled.
+- dashboard: Manrope is in the repository, so builds do not need Google.
+- ci: dashboard lint failures now fail the build.
+- **Security:** next 16.1.6 to 16.5.3, which closes the published proxy bypass
+  and denial of service advisories. `npm audit` reports nothing.
+- dashboard: admin pages, provider setup and "Test chain" are for platform
+  admins. Others see a notice, and those pages send no request.
+- dashboard: the browser's time zone is sent as `X-Timezone`.
+- dashboard: charts are drawn at the size they are shown, so phones can read them.
+- dashboard: `/legal` says no terms are published yet, instead of a 404. The
+  planned price is off the landing page.
+- dashboard: people the API refuses at sign-up (`signup_closed`, `signup_limit`)
+  are told why. Only admins can add webhook tools.
+- dashboard: the first steps on the home page ignore the personal assistant and
+  count browser calls only. Voices opens on the voice service new agents use.
+- dashboard: the landing page no longer claims customers, call recordings,
+  working hours or daily limits.
+- **Security:** pages with a file extension in the path (`/agents/x.png`) need a
+  session too.
+
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines
   each request to it and fails closed: no scope, no query. Raw SQL on tenant

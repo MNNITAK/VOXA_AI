@@ -76,7 +76,7 @@ export function Transcript({
             <div className={cx("min-w-0 max-w-[80%]", isAgent ? "text-left" : "text-right")}>
               <div
                 className={cx(
-                  "inline-block rounded-xl px-3 py-2 text-sm leading-relaxed",
+                  "inline-block max-w-full wrap-anywhere rounded-xl px-3 py-2 text-sm leading-relaxed",
                   isAgent
                     ? "rounded-tl-sm bg-[var(--surface-2)]"
                     : "rounded-tr-sm bg-[var(--accent-soft)]",
