@@ -537,18 +537,8 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(cl
     assert plan["agent_config"]["variables"] == variables
 
 
-async def test_launch_variable_precedence_is_agent_contact_call_override(client, monkeypatch):
+async def test_launch_variable_precedence_is_agent_contact_call_override(client):
     """``overrides.variables`` used to be overwritten by the merged variables."""
-    from control_plane.services.telephony import DispatchResult, telephony
-
-    dispatched: dict = {}
-
-    async def capture(**kwargs):
-        dispatched.update(kwargs)
-        return DispatchResult(room_name="prec-room", call_id=kwargs["call_id"])
-
-    monkeypatch.setattr(telephony, "place_call", capture)
-
     agent_id = await _dental_agent(client)
     agent = (await client.get(f"{API}/agents/{agent_id}")).json()
     config = {**agent["config"], "variables": {"a": "agent", "b": "agent", "c": "agent", "d": "agent"}}
@@ -556,7 +546,7 @@ async def test_launch_variable_precedence_is_agent_contact_call_override(client,
     assert updated.status_code == 200, updated.text
     await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
 
-    from control_plane.db.models import Agent
+    from control_plane.db.models import Agent, Call
     from control_plane.services import contacts
     from tests.db import system_session
 
@@ -576,12 +566,8 @@ async def test_launch_variable_precedence_is_agent_contact_call_override(client,
     )
     assert response.status_code == 201, response.text
     expected = {"a": "agent", "b": "2", "c": "3", "d": "4"}
-    plan = (
-        await client.get(
-            f"/internal/v1/calls/{dispatched['call_id']}/plan",
-            headers={**SERVICE, "X-Call-Token": dispatched["call_token"]},
-        )
-    ).json()
+    async with system_session() as session:
+        plan = (await session.get(Call, response.json()["id"])).call_metadata["plan"]
     sent = plan["agent_config"]
     assert {k: sent["variables"][k] for k in expected} == expected
     assert plan["variables"] == sent["variables"]
