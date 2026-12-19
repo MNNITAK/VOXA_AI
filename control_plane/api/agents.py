@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,21 @@ from core.config.schemas import AgentConfig
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+def _check_tools(scope: Scope, config: dict[str, Any]) -> None:
+    """Refuse webhook tools from anyone but an admin, on every way to save an agent.
+
+    A webhook makes our servers send requests to an address its author picks.
+    ``services.plans.runnable_config`` keeps any saved before this from running.
+    """
+    if scope.is_platform_admin:
+        return
+    if any(tool.get("kind") == "webhook" for tool in config.get("tools") or []):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Webhook tools are not available. Remove them from this agent to save it.",
+        )
 
 
 async def _with_readiness(session: AsyncSession, agent: Agent) -> AgentOut:
@@ -55,11 +71,14 @@ async def create_agent(
     # two sources of truth here confuses operators immediately.
     config.name = payload.name
 
+    data = config.model_dump(mode="json")
+    _check_tools(scope, data)
+
     agent = Agent(
         workspace_id=scope.workspace_id,
         name=payload.name,
         description=payload.description,
-        config=config.model_dump(mode="json"),
+        config=data,
     )
     session.add(agent)
     await session.flush()
@@ -78,7 +97,7 @@ async def get_agent(agent_id: str, session: AsyncSession = Depends(get_session))
 
 @router.patch("/{agent_id}", response_model=AgentOut)
 async def update_agent(
-    agent_id: str, payload: AgentUpdate, session: AsyncSession = Depends(get_session)
+    agent_id: str, payload: AgentUpdate, scope: Scope, session: AsyncSession = Depends(get_session)
 ) -> AgentOut:
     agent = await require_scoped(session, Agent, agent_id)
 
@@ -91,7 +110,9 @@ async def update_agent(
     if payload.config is not None:
         config = payload.config
         config.name = payload.name or agent.name
-        agent.config = config.model_dump(mode="json")
+        data = config.model_dump(mode="json")
+        _check_tools(scope, data)
+        agent.config = data
         # Version bumps only on a config change - a rename should not make
         # in-flight calls think their configuration went stale.
         agent.version += 1
@@ -119,12 +140,13 @@ async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_sessio
 
 @router.post("/{agent_id}/duplicate", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
 async def duplicate_agent(
-    agent_id: str, session: AsyncSession = Depends(get_session)
+    agent_id: str, scope: Scope, session: AsyncSession = Depends(get_session)
 ) -> AgentOut:
     """Clone an agent - the usual way to build a variant for A/B testing."""
     source = await require_scoped(session, Agent, agent_id)
 
     config = dict(source.config)
+    _check_tools(scope, config)
     config["name"] = f"{source.name} (copy)"
 
     clone = Agent(

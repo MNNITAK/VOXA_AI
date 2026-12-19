@@ -675,6 +675,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/api/deps.py": "sign-in, /admin and the worker's credentials",
     "control_plane/api/internal.py": "finding the call a monitor message is about",
     "control_plane/metering/llm.py": "reads the type to decide who pays; enters no scope",
+    "control_plane/services/plans.py": "whether the workspace's owner is an admin",
     "scripts/check_call.py": "operator tool",
     "scripts/claim_default_workspace.py": "operator tool",
     "scripts/make_admin.py": "operator tool",

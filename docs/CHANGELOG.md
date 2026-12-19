@@ -24,6 +24,10 @@ Newest first.
   relationships without a backref. A flushed attribute cannot be a subquery.
 - Guard: a tenant scope cannot change its own admin flag or trust level, read
   `platform_dnc`, or use a job key another workspace could guess.
+- Webhook tools on agents are for platform admins: a user's could make the
+  worker request any address, the cloud metadata server included. Saved ones are
+  left out of the call. All of them go through `core.utils.outbound`: HTTPS,
+  public addresses, no redirects, 1 MB.
 - An unexpected duplicate answers 409 without the database's message.
 
 ### Changed (W0-T tenancy)

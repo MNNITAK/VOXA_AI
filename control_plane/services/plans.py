@@ -8,19 +8,54 @@ legacy ``launch()``, browser calls and inbound calls have no brief, so their
 
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import Call, Workspace
+from control_plane.db.models import Call, User, Workspace
 from control_plane.security.calltoken import mint_call_token
+from control_plane.tenancy import system_scope
 from core.briefs.plan import CallPlan
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 def without_plan(metadata: dict | None) -> dict:
     """``call_metadata`` as the operator supplied it, without the stored plan."""
     return {k: v for k, v in (metadata or {}).items() if k != "plan"}
+
+
+async def runnable_config(
+    session: AsyncSession, workspace: Workspace | None, config: AgentConfig
+) -> AgentConfig:
+    """``config`` without the tools its workspace may not run.
+
+    Webhook tools make our worker send requests wherever their author says, so
+    only a platform admin's workspace has them. Saving one is refused in
+    ``api/agents.py``; this also stops those saved earlier, and those of
+    somebody who stopped being an admin. Every way of compiling a plan must go
+    through here.
+    """
+    if not any(tool.kind == "webhook" for tool in config.tools):
+        return config
+    owner = workspace.owner_user_id if workspace else None
+    if owner is None and get_settings().open_access:
+        return config  # local development with no sign-in
+    # An inbound or scheduled call has no user in scope, hence the system scope.
+    # It reads this one flag.
+    with session.no_autoflush, system_scope("plans.webhook_owner"):
+        is_admin = owner is not None and (
+            await session.execute(select(User.is_platform_admin).where(User.id == owner))
+        ).scalar_one_or_none()
+    if is_admin:
+        return config
+    logger.warning("workspace %s may not run webhook tools; left out", workspace and workspace.id)
+    return config.model_copy(
+        update={"tools": [tool for tool in config.tools if tool.kind != "webhook"]}
+    )
 
 
 async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) -> str:
@@ -32,6 +67,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     workspace = (
         await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
     ).scalar_one_or_none()
+    config = await runnable_config(session, workspace, config)
     metadata = without_plan(call.call_metadata)
 
     plan = CallPlan(
