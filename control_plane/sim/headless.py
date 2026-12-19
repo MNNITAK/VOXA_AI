@@ -13,7 +13,7 @@ from control_plane.compliance.gate import Decision, DialRequest, can_dial
 from control_plane.compliance.permit import AttemptJournal
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
-from control_plane.services.calls import finalise
+from control_plane.briefs.lifecycle import finalise
 from control_plane.services.telephony import DispatchResult, get_dial_backend, place_call
 from control_plane.sim.journal import MemoryJournal
 from control_plane.sim.telephony import FakeRoom, FakeTelephony, FakeTelephonyForbidden, Worker
