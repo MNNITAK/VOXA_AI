@@ -300,7 +300,8 @@ async def create_dnc_entry(client: AsyncClient) -> str:
     )
     consent = ConsentRecord(phone=number, kind="marketing", status="withdrawn", evidence={"reply": CANARY})
     usage = UsageLedger(
-        day=now.date(), pool="self", category="usd", amount=9, source_kind="call", source_id=CANARY,
+        day=now.date(), pool="self", category="usd", amount=9, source_kind="call",
+        source_id=f"{CANARY}{number}",
     )
     for row in (audit, consent, usage):
         row.workspace_id = (await client.get(f"{API}/me")).json()["workspace"]["id"]
