@@ -51,6 +51,8 @@ class EventType(StrEnum):
     TOOL_CALL_STARTED = "tool.started"
     TOOL_CALL_COMPLETED = "tool.completed"
     TOOL_CALL_FAILED = "tool.failed"
+    #: The caller has heard the whole sentence that asks them to confirm an action.
+    READBACK_DELIVERED = "tool.readback_delivered"
 
     # -- providers ---------------------------------------------------------
     PROVIDER_FAILOVER = "provider.failover"

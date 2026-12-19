@@ -34,8 +34,11 @@ from control_plane.api import (
     briefs,
     calls,
     campaigns,
+    connector_tools,
+    connectors,
     contacts,
     credentials,
+    hooks,
     internal,
     me,
     meta,
@@ -97,7 +100,10 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "webhooks": Mounted(webhooks.router),
     "events": Mounted(webhooks.events_router),
     "public": Mounted(public.router, auth="public"),
+    "connectors": Mounted(connectors.router),
+    "hooks": Mounted(hooks.router, auth="H"),
     "internal": Mounted(internal.router, auth="S", prefix=INTERNAL_PREFIX),
+    "internal_tools": Mounted(connector_tools.router, auth="S", prefix=INTERNAL_PREFIX),
     "internal_ingest": Mounted(internal.ingest_router, auth="ws", prefix=INTERNAL_PREFIX),
 }
 
@@ -118,15 +124,13 @@ PLANNED_ROUTERS: dict[str, Planned] = {
     # GET /me exists; approval requests, export and deletion do not yet.
     "account": Planned(("/me", "/account"), owner="unassigned"),
     "compliance": Planned(("/compliance", "/usage"), owner="F3"),
-    "connectors": Planned(("/connectors", "/tool-policies", "/tool-audit"), owner="F4a"),
     "personal": Planned(("/personal",), owner="P1"),
     "leads": Planned(("/leads",), owner="C2"),
     "knowledge": Planned(("/knowledge", "/builder"), owner="C2"),
     "admin": Planned(("/admin",), owner="F1", auth="A"),
-    "hooks": Planned(("/hooks",), owner="F4a", auth="H"),
     # The rest of /internal/v1; what exists is mounted first and wins.
     "internal_rest": Planned(
-        ("/credentials", "/calls", "/numbers", "/tools", "/optout", "/worker", "/monitor"),
+        ("/credentials", "/calls", "/numbers", "/optout", "/worker", "/monitor"),
         owner="W0-3",
         mount=INTERNAL_PREFIX,
         auth="S",

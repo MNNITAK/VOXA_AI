@@ -36,6 +36,7 @@ NO_TENANT_DATA = {
     ("GET", f"{API}/providers/voices"): "the provider's voice list",
     ("POST", f"{API}/agents/preview-prompt"): "renders its own body",
     ("POST", f"{API}/calls/upload-csv"): "parses its own body",
+    ("GET", f"{API}/connectors/{{id}}/oauth/start"): "the id names a catalogue entry; starts the caller's own sign-in",
 }
 #: Signed-in writes without an id in the path. Each takes ids in its body, or
 #: acts on many rows, and has its own test.
@@ -49,6 +50,11 @@ TESTED_IN_REFERENCES = {
     ("POST", f"{API}/briefs"),
     ("POST", f"{API}/briefs/bulk"),
     ("POST", f"{API}/webhooks"),
+    # The id names a catalogue entry.
+    ("POST", f"{API}/connectors/{{id}}/connect"),
+    ("POST", f"{API}/connectors/{{id}}/test"),
+    ("POST", f"{API}/connectors/oauth/complete"),
+    ("PUT", f"{API}/tool-policies"),
 }
 TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 
@@ -56,6 +62,9 @@ TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 #: nothing above applies to them. Say what keeps tenants apart.
 NO_SCOPE = {
     ("GET", f"{API}/public/meta/languages"): "constants",
+    ("POST", f"{API}/hooks/razorpay/{{id}}"): "the account whose secret signed it names the workspace; "
+    "test_connector_adapters.py",
+    ("POST", f"{API}/hooks/telegram"): "a one-time code names the account; test_connector_adapters.py",
     ("WS", f"{API}/monitor/stream"): "the ticket names the workspace; test_streams.py",
     ("WS", "/internal/v1/monitor/ingest"): "the call's row names the workspace; test_streams.py",
 }
@@ -81,7 +90,7 @@ def _routes(auth: str) -> set[tuple[str, str, tuple[str, ...]]]:
 def test_every_route_is_accounted_for():
     """A route nobody registered is a route nobody checked."""
     registered = {
-        (method, path.split("?")[0])
+        (method, re.sub(r"{[^}]+}", "{id}", path.split("?")[0]))
         for r in RESOURCE_FACTORIES.values()
         for method, path in r.routes
     }
@@ -134,9 +143,9 @@ async def test_another_users_id_is_a_404(a, b, name, method, path):
     body = resource.bodies.get((method, path))
     before = await _rows(a.workspace_id), await _rows(b.workspace_id)
 
-    foreign = await b.request(method, path.format(id=theirs), json=body)
+    foreign = await b.request(method, resource.url(path, theirs), json=body)
     unknown_id = str(uuid.uuid4())
-    unknown = await b.request(method, path.format(id=unknown_id), json=body)
+    unknown = await b.request(method, resource.url(path, unknown_id), json=body)
 
     assert foreign.status_code == 404, foreign.text
     # Not even a hint that the id exists somewhere.
@@ -144,7 +153,7 @@ async def test_another_users_id_is_a_404(a, b, name, method, path):
     assert (await _rows(a.workspace_id), await _rows(b.workspace_id)) == before
 
     # The owner does get through, so the 404 above was about who asked.
-    assert (await a.request(method, path.format(id=theirs), json=body)).status_code != 404
+    assert (await a.request(method, resource.url(path, theirs), json=body)).status_code != 404
 
 
 @pytest.mark.parametrize("name", RESOURCE_FACTORIES)

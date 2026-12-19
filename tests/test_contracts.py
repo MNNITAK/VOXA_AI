@@ -226,11 +226,9 @@ async def test_legacy_launch_is_audited(client):
     [
         ("GET", f"{API}/account/export"),
         ("GET", f"{API}/compliance/dnc"),
-        ("GET", f"{API}/connectors"),
         ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
-        ("POST", f"{API}/hooks/telegram"),
-        ("POST", "/internal/v1/tools/execute"),
+        ("POST", "/internal/v1/optout"),
     ],
 )
 async def test_planned_routers_answer_501(client, method, path):

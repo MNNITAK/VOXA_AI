@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 TIMEOUT_S = 5.0
 #: Waits before the second and third attempts.
 RETRY_DELAYS_S = (0.25, 0.75)
+#: For running a connector tool. Above the control plane's own limit for one (12 s).
+TOOL_TIMEOUT_S = 14.0
+#: For requests that only read or write our own database.
+QUICK_TIMEOUT_S = 5.0
 #: How long fetched provider keys are reused. Short, so a rotated key is picked
 #: up; only helps when one worker process runs several jobs.
 CREDENTIALS_TTL_S = 60.0
@@ -30,8 +34,10 @@ CREDENTIALS_TTL_S = 60.0
 class ControlPlaneError(Exception):
     """The control plane refused a request or could not be reached."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(self, message: str, *, status: int | None = None, sent: bool = True) -> None:
         super().__init__(message)
+        #: False when the request certainly never left.
+        self.sent = sent
         #: HTTP status of the refusal; ``None`` when there was no answer.
         self.status = status
 
@@ -87,6 +93,31 @@ class ControlPlaneClient:
         await self._request(
             "POST", f"/calls/{call_id}/ended", call_token=call_token, json=result, retry=False
         )
+
+    async def post_private(
+        self, path: str, call_token: str, body: dict[str, Any], *, timeout_s: float = QUICK_TIMEOUT_S
+    ) -> dict[str, Any]:
+        """A request whose content must not reach a log line: tool arguments, PIN digits.
+
+        Errors carry only the status. Not retried: it may have been done.
+        """
+        try:
+            # httpx limits each phase; this limits the whole request.
+            async with (
+                asyncio.timeout(timeout_s),
+                httpx.AsyncClient(timeout=timeout_s, transport=self._transport) as client,
+            ):
+                response = await client.post(
+                    f"{self.base_url}/internal/v1{path}",
+                    headers={**self._headers, "X-Call-Token": call_token},
+                    json=body,
+                )
+        except (httpx.HTTPError, TimeoutError) as exc:
+            never_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+            raise ControlPlaneError(f"unreachable: {type(exc).__name__}", sent=not never_sent) from None
+        if response.status_code >= 400:
+            raise ControlPlaneError(f"HTTP {response.status_code}", status=response.status_code)
+        return response.json()
 
     async def _request(
         self,
