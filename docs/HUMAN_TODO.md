@@ -132,6 +132,16 @@ connector shows as "not set up" and nothing else is affected.
          `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
       3. After deploying, on the server, with those values loaded in the shell:
          `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" -d "url=https://<api>/api/v1/hooks/telegram" -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" -d 'allowed_updates=["message"]'`
+- [ ] **Email notifications** (optional; without them only Telegram and the dashboard
+      tell users about locked PINs, failed wake-ups and broken connections).
+      1. Create an SMTP account with a mail service and verify your sending domain there
+         (it gives you the SPF and DKIM DNS records to add).
+      2. Set `SMTP_HOST`, `SMTP_PORT` (587 with STARTTLS, or 465), `SMTP_USERNAME`,
+         `SMTP_PASSWORD` and `SMTP_FROM`. A server without encryption is refused.
+- [ ] **Alarms for you on Telegram.** After the bot above works, send it any message, open
+      `https://api.telegram.org/bot<token>/getUpdates` **before** setting the webhook (or
+      ask @userinfobot) to find your chat id, and set `ADMIN_TELEGRAM_CHAT_ID`. You then
+      hear about background jobs that were given up.
 - [ ] **Razorpay (test mode).**
       1. dashboard.razorpay.com → switch to **Test mode** → Account & Settings → API
          keys → generate. Set `PLATFORM_RAZORPAY_KEY_ID` (must start with `rzp_test_`;

@@ -22,6 +22,7 @@ from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
 from control_plane.scheduler.dialer import finish_dials
 from control_plane.scheduler.loop import run_background
+from control_plane.services import live_events
 from control_plane.services.telephony import telephony
 from control_plane.services.users import SignupRefused
 from control_plane.tenancy.guard import CrossTenantReference
@@ -82,10 +83,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # so it carries no tenant scope.
         background = asyncio.create_task(run_background(stop), name="background")
 
+    # In the process that holds the dashboards' sockets, wherever events are written.
+    live = asyncio.create_task(live_events.listen(stop), name="live-events")
+
     logger.info("control plane ready on %s:%s", settings.api_host, settings.api_port)
     yield
 
     stop.set()
+    await asyncio.gather(live, return_exceptions=True)
     if background is not None:
         await asyncio.gather(background, return_exceptions=True)
     await finish_dials()  # what fire_now() started for a request

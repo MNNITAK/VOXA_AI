@@ -19,6 +19,9 @@ Cancelled, but the room      The room is deleted again: the first try may
 is not known to be gone      have failed, and the worker still talks.
 A live brief whose call      Settled: the report it waited for (the SIP
 ended a while ago            code, the analysis) is not coming.
+Queued and never claimed     Failed, ``expired``.
+Ended, its analysis pending  The job died: the analysis failed, and the brief
+without a job to do it       is completed without one.
 ===========================  ==============================================
 
 What happens to the brief - another attempt, or the end - is decided where the
@@ -36,15 +39,15 @@ from typing import Protocol
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
-from control_plane.briefs import lifecycle
-from control_plane.db.models import BriefAttempt, Call, CallBrief
+from control_plane.briefs import analysis, lifecycle
+from control_plane.db.models import BriefAttempt, Call, CallBrief, Job
 from control_plane.db.session import session_scope
 from control_plane.scheduler.dialer import GRACE_LAUNCHED_S
 from control_plane.scheduler.journal import abandon
 from control_plane.services.telephony import build_room_name, telephony
 from control_plane.tenancy.scope import system_scope, with_scope
 from core.briefs.contract import AttemptState, BriefStatus
-from core.config.enums import CallDirection, CallStatus, FinalSource
+from core.config.enums import AnalysisStatus, CallDirection, CallStatus, FinalSource, JobStatus
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 
@@ -85,7 +88,7 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
     await _hang_up_cancelled(rooms)
-    return settled + await _settle_briefs(now)
+    return settled + await _finish_analyses() + await _settle_briefs(now)
 
 
 async def _hang_up_cancelled(rooms: Rooms) -> None:
@@ -101,6 +104,37 @@ async def _hang_up_cancelled(rooms: Rooms) -> None:
             ).all()
     for call_id, room in calls:
         await rooms.hangup(room or build_room_name(call_id))
+
+
+async def _finish_analyses() -> int:
+    """Calls waiting for an analysis nobody will do any more.
+
+    The job is enqueued in the transaction that makes the analysis pending, so
+    one without a live job has lost it.
+    """
+    alive = select(Job.id).where(
+        Job.idempotency_key
+        == func.concat(Call.workspace_id, ":analyze:", Call.id, ":", Call.analysis_rev),
+        Job.status.in_((JobStatus.QUEUED, JobStatus.RUNNING)),
+    )
+    with system_scope("scheduler.reconcile"):
+        async with session_scope() as session:
+            found = (
+                await session.execute(
+                    select(Call.id, Call.workspace_id, Call.analysis_rev)
+                    .where(Call.analysis_status == AnalysisStatus.PENDING, ~alive.exists())
+                    .order_by(Call.finalised_at)
+                    .limit(BATCH)
+                )
+            ).all()
+    done = 0
+    for call_id, workspace_id, rev in found:
+        try:
+            with with_scope(workspace_id):
+                done += await analysis.give_up(call_id, rev)
+        except Exception:  # noqa: BLE001 - one bad row must not stop the others
+            logger.exception("could not finish the analysis of call %s", call_id)
+    return done
 
 
 async def _settle_briefs(now: datetime) -> int:

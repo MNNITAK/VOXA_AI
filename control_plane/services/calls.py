@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
 from control_plane.metering.lines import free_lines, take_line
@@ -403,6 +404,9 @@ def _contact_variables(contact: Contact) -> dict[str, Any]:
     return known
 
 
+OPERATOR_HANGUP = "operator_hangup"
+
+
 async def hang_up(session: AsyncSession, call_id: str) -> Call:
     """Stop a call on request, whatever it is doing. Commits.
 
@@ -414,23 +418,24 @@ async def hang_up(session: AsyncSession, call_id: str) -> Call:
     call = await require_scoped(session, Call, call_id, for_update=True)
     if call.ended_at is not None or call.final_source != FinalSource.NONE:
         raise ValueError("this call has already ended")
+    if call.brief_id:
+        now = datetime.now(timezone.utc)
+        await cancel_and_hang_up(session, call.brief_id, now=now, reason=OPERATOR_HANGUP)
+        call = await require_scoped(session, Call, call_id, for_update=True)
+        await session.refresh(call)
+        if call.status == CallStatus.CANCELED:
+            return call
+    # No brief, or one that was over before its call.
     never_dialled = call.status in (CallStatus.QUEUED, CallStatus.SCHEDULED)
-    call.status = CallStatus.CANCELED
+    call.status, call.ended_reason = CallStatus.CANCELED, OPERATOR_HANGUP
     if never_dialled:
         await finalise(
             session,
             call.id,
             source=FinalSource.RECONCILED,
             status=CallStatus.CANCELED,
-            ended_reason="operator_hangup",
+            ended_reason=OPERATOR_HANGUP,
         )
-    else:
-        call.ended_reason = "operator_hangup"
-        if call.brief_id:
-            brief = await get_scoped(session, CallBrief, call.brief_id, for_update=True)
-            if brief is not None:
-                brief.cancelled_at = datetime.now(timezone.utc)
-                brief.status = BriefStatus.CANCELLED
     await session.commit()
     if call.direction == CallDirection.WEB or not never_dialled:
         await telephony.hangup(call.room_name or build_room_name(call.id))

@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
 from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for, unreadable
+from control_plane.briefs.service import BRIEF_DUE
 from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.db.listen import listen
@@ -73,8 +74,6 @@ logger = logging.getLogger(__name__)
 #: How long a dialer may hold an attempt before SIP is requested (§5.2).
 LEASE_S = 90.0
 POLL_S = 1.0
-#: ``NOTIFY`` channel of the briefs API for "this one is due now".
-BRIEF_DUE = "brief_due"
 #: How late a brief may still be dialled, e.g. after an outage (§5.3).
 GRACE_PERSONAL_S = settle.PERSONAL_GRACE_S
 GRACE_S = 6 * 3600.0
@@ -203,7 +202,7 @@ async def _claim(
         brief.status = next_brief_status(brief.status, BriefEvent.CANCEL)
         brief.cancelled_at = brief.completed_at = now
         brief.next_attempt_at, brief.failure_reason = None, stopped
-        await settle.announce(session, EventType.BRIEF_CANCELLED, brief, now=now, reason=stopped)
+        await settle.announce(session, EventType.BRIEF_CANCELLED, brief, now=now)
         return skipped
     if brief.created_by == LAUNCHED and (call is None or not lifecycle.is_wanted(call, brief)):
         return await _fail(session, brief, None, "CALL_GONE", "its call was deleted", now=now)

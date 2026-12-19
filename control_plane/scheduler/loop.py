@@ -1,4 +1,4 @@
-"""The background loops: dialling, jobs, series and recovery (ARCHITECTURE §5.1).
+"""The background loops: dialling, series, jobs, events and webhooks, recovery (ARCHITECTURE §5.1).
 
 The ``scheduler`` process runs them (``python -m control_plane.scheduler``).
 Without one, as in local development, the control plane does
@@ -18,7 +18,11 @@ import httpx
 
 from control_plane.briefs.analysis import run_analysis_job
 from control_plane.briefs.lifecycle import ANALYSIS_JOB
+from control_plane.briefs.on_complete import ON_COMPLETE_JOB, run_on_complete_job
+from control_plane.events import dispatcher, retention
+from control_plane.events.webhooks import WebhookSender
 from control_plane.jobs import Handler, JobRunner
+from control_plane.notify import NOTIFY_JOB, jobs_for, run_notify_job
 from control_plane.scheduler.dialer import SHUTDOWN_S, Dialer
 from control_plane.scheduler.reconciler import reconcile_once
 from control_plane.scheduler.recurrence import materialise_once
@@ -28,6 +32,7 @@ from core.utils.clock import Clock, system_clock
 logger = logging.getLogger(__name__)
 
 JOB_SLOTS = 4
+NOTIFY_SLOTS = 4
 RECONCILE_EVERY_S = 30.0
 MATERIALISE_EVERY_S = 30.0
 PING_EVERY_S = 60.0
@@ -35,11 +40,19 @@ PING_EVERY_S = 60.0
 STALE_S = 180.0
 
 #: Job kind -> handler. A workstream adds its kinds here.
-JOB_HANDLERS: dict[str, Handler] = {ANALYSIS_JOB: run_analysis_job}
+JOB_HANDLERS: dict[str, Handler] = {
+    ANALYSIS_JOB: run_analysis_job,
+    ON_COMPLETE_JOB: run_on_complete_job,
+}
 
 
 def job_runner() -> JobRunner:
     return JobRunner(JOB_HANDLERS, slots=JOB_SLOTS)
+
+
+def notify_runner() -> JobRunner:
+    """Separate, so that a slow mail server never holds up the analysis of calls."""
+    return JobRunner({NOTIFY_JOB: run_notify_job}, slots=NOTIFY_SLOTS)
 
 
 class Pulse:
@@ -100,6 +113,10 @@ async def run_background(
     await asyncio.gather(
         Dialer().run(stop, alive=lambda: pulse.beat("dialer"), shutdown_s=shutdown_s),
         job_runner().run(stop),
+        notify_runner().run(stop),
+        dispatcher.run(stop, [jobs_for]),
+        WebhookSender().run(stop),
+        retention.run(stop),
         _every(RECONCILE_EVERY_S, reconcile_once, stop, lambda: pulse.beat("reconciler")),
         _every(MATERIALISE_EVERY_S, materialise_once, stop, lambda: pulse.beat("series")),
         _every(PING_EVERY_S, pulse.report, stop),

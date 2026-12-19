@@ -17,8 +17,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs import completion
 from control_plane.db.models import BriefAttempt, Call, CallBrief
-from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from core.briefs.contract import (
     LAUNCHED,
@@ -34,7 +34,7 @@ from core.briefs.contract import (
     should_retry,
 )
 from core.briefs.outcome import CONGESTION_CODES
-from core.briefs.schedule import into_window, next_occurrence, parse_window, retry_delay
+from core.briefs.schedule import into_window, parse_window, retry_delay
 from core.config.enums import AnalysisStatus, CallOutcome, CallStatus
 from core.config.settings import get_settings
 
@@ -66,18 +66,11 @@ async def announce(
     session: AsyncSession, type: EventType, brief: CallBrief, *, now: datetime, **payload: Any
 ) -> None:
     """Tell the owner, in this transaction. Everything the scheduler, the cancel and
-    the retry rules have to say about a brief goes through here, once.
-
-    TEMPORARY(F5): with feat/f5-briefs-events the body becomes
-    ``completion.closed(session, brief, now=now)`` for a brief that has failed or
-    was cancelled, and ``completion.emit_for(...)`` for the other events.
-    """
-    facts = {"brief_id": brief.id, "kind": brief.kind, "status": str(brief.status), **payload}
-    try:
-        await emit(session, type, subject_type="brief", subject_id=brief.id, payload=facts)
-    except NotImplementedError:
-        # TEMPORARY(F5): the outbox does not exist yet.
-        logger.info("event %s at %s: %s", type, now.isoformat(), facts)
+    the retry rules have to say about a brief goes through here, once."""
+    if type in (EventType.BRIEF_FAILED, EventType.BRIEF_CANCELLED):
+        await completion.closed(session, brief, now=now)
+    else:
+        await completion.emit_for(session, type, brief, now=now, **payload)
 
 
 def _move(brief: CallBrief, event: BriefEvent, target: BriefStatus | None = None) -> None:
@@ -131,28 +124,6 @@ def has_lapsed(brief: CallBrief, at: datetime) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-async def schedule(session: AsyncSession, brief: CallBrief, *, now: datetime) -> None:
-    """``draft`` to ``scheduled``: due at ``run_at``, or now. Also arms a series.
-
-    Raises ValueError for a recurrence that cannot be read.
-    """
-    if brief.is_series:
-        brief.run_at = brief.run_at or now
-        first = next_occurrence(
-            brief.recurrence or "",
-            start=brief.run_at,
-            tz=schedule_of(brief).timezone,
-            after=now - timedelta(minutes=2),
-        )
-        if first is None:
-            raise ValueError("the recurrence has no occurrence")
-        brief.next_attempt_at = first
-    else:
-        brief.next_attempt_at = brief.run_at or now
-    _move(brief, BriefEvent.SCHEDULE)
-    brief.deferred_since = brief.failing_since = None
-
-
 async def fail(
     session: AsyncSession,
     brief: CallBrief,
@@ -166,14 +137,7 @@ async def fail(
     brief.completed_at = now
     brief.next_attempt_at = None
     logger.warning("brief %s (%s) failed: %s", brief.id, brief.kind, brief.failure_reason)
-    await announce(
-        session,
-        EventType.BRIEF_FAILED,
-        brief,
-        now=now,
-        reason=brief.failure_reason,
-        run_at=brief.run_at.isoformat() if brief.run_at else None,
-    )
+    await announce(session, EventType.BRIEF_FAILED, brief, now=now)
 
 
 async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: datetime) -> None:
@@ -191,7 +155,7 @@ async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: 
 
 
 def _done(brief: CallBrief, at: datetime | None) -> None:
-    """``brief.completed`` is the analysis's to send: it knows whether the goal was met."""
+    """``brief.completed`` follows from :func:`settle`, with the result."""
     _move(brief, BriefEvent.ENDED, BriefStatus.DONE)
     brief.completed_at = at
     brief.next_attempt_at = None
@@ -231,9 +195,24 @@ async def settle(
     answered: bool,
     now: datetime,
 ) -> None:
-    """Decide what happens to the brief of a call that has ended. Safe to repeat."""
+    """Decide what happens to the brief of a call that has ended, and finish it with
+    the call's result once there is one. Safe to repeat."""
     if brief is None or call.ended_at is None:
         return
+    await _decide(session, call, attempt, brief, answered=answered, now=now)
+    if call.analysis_status != AnalysisStatus.PENDING:
+        await completion.record_result(session, call, brief, now=now)
+
+
+async def _decide(
+    session: AsyncSession,
+    call: Call,
+    attempt: BriefAttempt | None,
+    brief: CallBrief,
+    *,
+    answered: bool,
+    now: datetime,
+) -> None:
     status = BriefStatus(brief.status)
     if status.is_terminal:
         if status == BriefStatus.CANCELLED:
@@ -246,7 +225,7 @@ async def settle(
         brief.cancelled_at = brief.cancelled_at or call.ended_at
         brief.completed_at = call.ended_at
         brief.next_attempt_at = None
-        await announce(session, EventType.BRIEF_CANCELLED, brief, now=now, reason=call.ended_reason)
+        await announce(session, EventType.BRIEF_CANCELLED, brief, now=now)
     elif answered and not (call.answered_at is None and not _heard(call)):
         await _after_answer(session, call, attempt, brief, now)
     else:
@@ -380,7 +359,6 @@ __all__ = [
     "is_latest",
     "is_personal",
     "retry_policy",
-    "schedule",
     "schedule_of",
     "settle",
 ]

@@ -289,14 +289,10 @@ async def record_health(account_id: str, *, error: str | None, clock: Clock) -> 
 
 
 async def _emit_error(session: AsyncSession, account: ConnectorAccount) -> None:
-    try:
-        await outbox.emit(
-            session,
-            EventType.CONNECTOR_ERROR,
-            subject_type="connector_account",
-            subject_id=account.id,
-            payload={"connector_id": account.connector_id, "account_label": account.account_label},
-        )
-    except NotImplementedError:
-        # TEMPORARY(F5): the outbox is a stub. The dashboard still shows the error.
-        logger.warning("connector account %s needs reconnecting; no event outbox yet", account.id)
+    await outbox.emit(
+        session,
+        EventType.CONNECTOR_ERROR,
+        subject_type="connector_account",
+        subject_id=account.id,
+        payload={"connector_id": account.connector_id, "account_label": account.account_label},
+    )

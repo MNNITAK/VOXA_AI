@@ -22,7 +22,7 @@ from sqlalchemy import func, select, update  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
 
 from control_plane.briefs import cancel as cancelling  # noqa: E402
-from control_plane.briefs import lifecycle, settle  # noqa: E402
+from control_plane.briefs import analysis, completion, lifecycle, settle  # noqa: E402
 from control_plane.briefs.cancel import cancel_and_hang_up  # noqa: E402
 from control_plane.compliance.gate import Decision, ReasonCode  # noqa: E402
 from control_plane.compliance.gate import can_dial as real_gate  # noqa: E402
@@ -34,6 +34,8 @@ from control_plane.db.models import (  # noqa: E402
     Call,
     CallBrief,
     Campaign,
+    Event,
+    Job,
     PhoneNumber,
     Workspace,
 )
@@ -59,6 +61,7 @@ from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.guard import install_guard  # noqa: E402
 from control_plane.tenancy.queries import NotFound  # noqa: E402
 from control_plane.tenancy.scope import system_scope  # noqa: E402
+from core.briefs.schedule import next_occurrence  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
@@ -464,9 +467,9 @@ async def test_a_wake_up_that_cannot_ring_soon_fails_at_once(monkeypatch, clock)
     told = []
 
     async def emit(session, type, **event):
-        told.append((str(type), event["payload"]["brief_id"], event["payload"].get("reason")))
+        told.append((str(type), event["payload"]["brief_id"], event["payload"].get("failure_reason")))
 
-    monkeypatch.setattr(settle, "emit", emit)
+    monkeypatch.setattr(completion, "emit", emit)
     own, work = await make_brief(place), await make_brief(place, kind="followup")
     with fake_telephony(clock=clock):
         await Dialer(clock=clock).drain()
@@ -889,12 +892,77 @@ async def test_silence_and_voicemail_count_as_unanswered_when_asked_to(clock):
         ((_, call),) = await attempts_of(brief_id)
         with with_scope(place[0]):
             async with session_scope() as session:
-                row = await session.get(Call, call.id)
+                row, attempt, brief = await lifecycle.lock_call(session, call.id)
                 row.outcome, row.analysis_status = outcome, "done"
-                await session.flush()
-                await lifecycle.settle_analysed(session, call.id, now=clock.now())
+                await lifecycle.settle_analysed(session, row, attempt, brief, now=clock.now())
     assert (await status_of(machine))[0] == "scheduled"
     assert (await status_of(person))[0] == "done"
+
+
+async def events_of(brief_id: str) -> list[tuple[str, dict]]:
+    async with system_session() as session:
+        found = await session.execute(
+            select(Event.type, Event.payload).where(Event.subject_id == brief_id).order_by(Event.id)
+        )
+        return [tuple(row) for row in found.all()]
+
+
+@pytest.mark.parametrize("last_analysis", ["done", "failed", "lost", "none"])
+async def test_every_brief_says_once_that_it_is_completed(clock, last_analysis):
+    """With the last call's result, whatever arrives twice, late or not at all."""
+    place = await make_workspace()
+    silent = {"retries": {"only_if": ["no_response", "voicemail"], "backoff_s": [60]}}
+    brief_id = await make_brief(place, schedule=silent, spec={"on_complete": [{"type": "notify_owner"}]})
+
+    async def analysed(call: Call, summary: str) -> None:
+        result = {"summary": summary, "outcome": "completed", "sentiment": "neutral", "follow_up": "", "extracted": {}}
+        with with_scope(place[0]):
+            async with session_scope() as session:
+                rev = (await session.get(Call, call.id)).analysis_rev
+            await analysis._store(call.id, rev, result)
+
+    with fake_telephony(clock=clock):
+        await Dialer(clock=clock).drain()
+        _, first = (await attempts_of(brief_id))[0]
+        await report(brief_id, clock, transcript=[{"speaker": "agent", "text": "Good morning"}])
+        clock.advance(60)
+        await Dialer(clock=clock).drain()
+        _, second = (await attempts_of(brief_id))[1]
+        await analysed(first, "the first call")
+        heard = [] if last_analysis == "none" else HEARD
+        for _ in range(2):
+            await report(brief_id, clock, transcript=heard, source="reconciled")
+            await report(brief_id, clock, transcript=heard)
+        await analysed(first, "the first call")
+        if last_analysis == "done":
+            await analysed(second, "the second call")
+            await analysed(second, "the second call")
+        elif last_analysis == "failed":
+            with with_scope(place[0]):
+                await analysis._set_status(second.id, 2, "failed")
+        elif last_analysis == "lost":
+            async with system_session() as session:
+                await session.execute(update(Job).where(Job.workspace_id == place[0]).values(status="dead"))
+        clock.advance(700)
+        for _ in range(2):
+            await reconcile_once(clock=clock)
+        while (await status_of(brief_id))[0] == "scheduled":  # nobody said anything, until the tries are used up
+            clock.advance(await due_in(brief_id, clock))
+            await Dialer(clock=clock).drain()
+            await report(brief_id, clock, transcript=[])
+    said = await events_of(brief_id)
+    assert [kind for kind, _ in said].count("brief.completed") == 1
+    assert [kind for kind, _ in said].count("brief.dialing") == len(await attempts_of(brief_id))
+    assert not {"brief.failed", "brief.cancelled"} & {kind for kind, _ in said}
+    payload = next(p for kind, p in said if kind == "brief.completed")
+    assert payload["call_id"] == (await attempts_of(brief_id))[-1][1].id
+    if last_analysis == "done":
+        assert payload["result"]["summary"] == "the second call"
+    async with system_session() as session:
+        jobs = select(func.count(Job.id)).where(
+            Job.workspace_id == place[0], Job.kind == completion.ON_COMPLETE_JOB
+        )
+        assert (await session.execute(jobs)).scalar_one() == 1
 
 
 async def test_an_analysis_that_never_comes_does_not_hold_a_brief(clock):
@@ -1097,8 +1165,8 @@ async def make_series(place, rule: str, start: datetime, *, tz: str = IST, **val
     with with_scope(place[0]):
         async with session_scope() as session:
             row = await session.get(CallBrief, brief_id)
-            row.status, row.tz = "draft", tz
-            await settle.schedule(session, row, now=start)
+            row.tz = tz
+            row.next_attempt_at = next_occurrence(rule, start=start, tz=tz)
             row.updated_at = start - timedelta(seconds=1)  # else the real time, on the next write
     return brief_id
 

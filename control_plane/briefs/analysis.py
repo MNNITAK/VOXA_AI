@@ -3,18 +3,20 @@
 One metered LLM call per revision of a call's record. A call upgraded by a late
 report gets a new revision, and a result for an older one is dropped.
 
-F5 adds success evaluation and ``on_complete`` to it.
+If the call belongs to a brief, the same reading also looks for what the brief
+asked for, and the brief gets its result (``briefs.evaluate``).
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from control_plane.briefs import lifecycle
-from control_plane.db.models import Agent, BriefAttempt, Call
+from control_plane.briefs.evaluate import analysis_config, load_spec
+from control_plane.db.models import Agent, BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
+from control_plane.events.types import EventType
 from control_plane.jobs import ClaimedJob
 from control_plane.metering import llm
 from control_plane.tenancy.queries import get_scoped
@@ -22,6 +24,7 @@ from control_plane.tenancy.scope import require_tenant_scope
 from core.config.enums import AnalysisStatus
 from core.config.schemas import AgentConfig
 from core.engine.analysis import analysis_request, parse_analysis, transcript_text
+from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +76,14 @@ async def _config(session, call: Call) -> AgentConfig:
     if not stored and call.agent_id:
         agent = await get_scoped(session, Agent, call.agent_id)
         stored = agent.config if agent else None
-    return AgentConfig.model_validate(stored or {"name": "deleted agent"})
+    config = AgentConfig.model_validate(stored or {"name": "deleted agent"})
+    brief = await get_scoped(session, CallBrief, call.brief_id) if call.brief_id else None
+    return analysis_config(config, load_spec(brief) if brief else None)
 
 
 async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
     async with session_scope() as session:
-        call, _, __ = await lifecycle.lock_call(session, call_id)
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is None or call.analysis_rev != rev:
             return
         call.summary = result["summary"]
@@ -88,12 +93,35 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
         call.extracted = {**result["extracted"], **follow_up}
         call.analysis_status = AnalysisStatus.DONE
         await lifecycle.update_contact(session, call, count=False)
-        await lifecycle.settle_analysed(session, call_id, now=datetime.now(timezone.utc))
+        now = system_clock.now()
+        await lifecycle.emit_call_event(
+            session,
+            EventType.CALL_ANALYZED,
+            call,
+            at=now,
+            summary=call.summary,
+            outcome=call.outcome,
+            sentiment=call.sentiment,
+            captured=result["extracted"],
+            next_action=result["follow_up"] or None,
+        )
+        await lifecycle.settle_analysed(session, call, attempt, brief, now=now)
+
+
+async def give_up(call_id: str, rev: int) -> bool:
+    """The job died without a word. The call is over, so its brief must be too."""
+    async with session_scope() as session:
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
+        if call is None or call.analysis_rev != rev or call.analysis_status != AnalysisStatus.PENDING:
+            return False
+        call.analysis_status = AnalysisStatus.FAILED
+        await lifecycle.settle_analysed(session, call, attempt, brief, now=system_clock.now())
+        return True
 
 
 async def _set_status(call_id: str, rev: int, status: AnalysisStatus) -> None:
     async with session_scope() as session:
-        call, _, __ = await lifecycle.lock_call(session, call_id)
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is not None and call.analysis_rev == rev:
             call.analysis_status = status
-            await lifecycle.settle_analysed(session, call_id, now=datetime.now(timezone.utc))
+            await lifecycle.settle_analysed(session, call, attempt, brief, now=system_clock.now())

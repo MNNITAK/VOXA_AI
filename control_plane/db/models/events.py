@@ -52,9 +52,29 @@ class Event(Base, OptionalWorkspaceMixin):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Failed tries to dispatch it, and when the next one is due (NULL: now).
+    dispatch_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatch_error: Mapped[str | None] = mapped_column(String(80))
+    #: Given up: never dispatched. Admins are told (``system.event_dead``).
+    dead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The transaction that wrote it, and the oldest one running at that moment.
+    #: Ids are not in commit order; with these a reader can tell what it may
+    #: have missed (``GET /events?after=``).
+    tx: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("((pg_current_xact_id())::text)::bigint")
+    )
+    tx_floor: Mapped[int] = mapped_column(
+        BigInteger, server_default=text("((pg_snapshot_xmin(pg_current_snapshot()))::text)::bigint")
+    )
 
     __table_args__ = (
-        Index("ix_events_undispatched", "id", postgresql_where=text("dispatched_at IS NULL")),
+        Index(
+            "ix_events_undispatched",
+            "id",
+            postgresql_where=text("dispatched_at IS NULL AND dead_at IS NULL"),
+        ),
+        Index("ix_events_occurred", "occurred_at"),
         Index("ix_events_workspace_occurred", "workspace_id", "occurred_at"),
     )
 
@@ -74,6 +94,8 @@ class WebhookSubscription(Base, TimestampMixin, WorkspaceMixin):
     secret_hint: Mapped[str] = mapped_column(String(16), default="", server_default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    #: Answers in a row that took too long (``events.webhooks.SLOW_S``).
+    consecutive_slow: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disabled_reason: Mapped[str | None] = mapped_column(Text)
 
@@ -96,6 +118,7 @@ class WebhookDelivery(Base, TimestampMixin, WorkspaceMixin):
 
     __table_args__ = (
         UniqueConstraint("subscription_id", "event_id", name="uq_delivery_subscription_event"),
+        Index("ix_deliveries_event", "event_id"),
         Index(
             "ix_deliveries_due",
             "next_attempt_at",
