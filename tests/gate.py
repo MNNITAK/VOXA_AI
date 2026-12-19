@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from sqlalchemy.dialects.postgresql import insert
 
 from control_plane.crypto import encrypt
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Credential, DndRegistry, PhoneNumber, SystemFlag
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Credential, DndRegistry, PhoneNumber, SystemFlag, Workspace
+from core.config.enums import TrustLevel
 from core.config.settings import get_settings
 from tests.db import system_session
 
@@ -68,6 +69,9 @@ async def open_the_gate(monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID) -
     async with system_session() as session:
         stmt = insert(SystemFlag).values(key=f"caps:{workspace_id}", value=caps)
         await session.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": caps}))
+        # test_bootstrap.py hands the default workspace to a user, as a sandbox.
+        workspace = await session.get(Workspace, workspace_id)
+        workspace.trust_level, workspace.is_active = TrustLevel.APPROVED, True
 
 
 __all__ = [
