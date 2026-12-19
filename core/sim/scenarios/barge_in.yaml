@@ -1,0 +1,17 @@
+name: barge_in
+description: The caller talks over a long answer; history keeps only what was heard.
+agent:
+  replies:
+    - Our premium plan includes unlimited calls, a dedicated manager, priority support, custom voices and detailed analytics every single week.
+    - It costs five hundred rupees a month.
+# Slow synthesis: the engine only honours barge-in while a reply is still rendering.
+latency: {tts_speed: 1.2}
+caller:
+  - say: Tell me about the premium plan.
+  - interrupt: {text: "Stop, just tell me the price.", after_s: 1.5}
+  - hangup
+expect:
+  ended_by: caller
+  interruptions: 1
+  agent_says: [five hundred rupees]
+  agent_never_says: [every single week]

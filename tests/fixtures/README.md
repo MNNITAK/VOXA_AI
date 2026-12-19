@@ -10,6 +10,9 @@ honestly tested on tones and white noise - Silero returns ~0.001 on a
 synthetic harmonic stack that sounds vaguely voice-like, and would have
 passed a test built from one while failing on every real call.
 
+The file lives in `core/sim/assets/` (the call simulator ships it); the copy
+here is a symlink.
+
 Raw PCM rather than WAV: it is exactly what `VoiceSession.push_audio`
 receives, so a test can feed it frame by frame with no decoding step in
 between to get wrong.
