@@ -650,6 +650,7 @@ Adding a connector takes one file and one registry line.
 - The decision, and a spent confirmation, are committed before the provider is contacted: a crash can lose an action, never repeat one.
 - **Uncertain outcomes.** A timeout, a read error after sending, a 5xx or an unreadable success on a `write` or above answers `unknown`: the caller is told it may have gone through, and nothing retries it. Only a 4xx or a connection that was never made counts as "not done".
 - The worker's bridge remembers what it did. The same action asked for again within 5 minutes of the same call returns the earlier result, unless the caller said "again" since. An action interrupted by the caller runs to its end and is reported.
+  - This memory is the worker's. A restarted worker has lost it, and with it the conversation, so the model has no earlier request to repeat; the caller would have to ask again. `auto` actions deliberately have no stored key of call, tool and arguments: the control plane could not tell that request from a wanted second one and would refuse it.
 - Connector tools are added after `runnable_config`, so a plan's webhook tools are settled first.
 
 ### 7.3 Policy, confirmation, PIN (finding 8)
@@ -659,7 +660,7 @@ Adding a connector takes one file and one registry line.
    - `sheets.append_row` is refused in calls with third parties unless the agent's `third_party_tools` names it.
    - The control plane writes the sentence; the engine speaks it word for word. The model sees neither the sentence nor the token.
    - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. The lexicon is an allow-list: one word it does not know, a digit or a name makes the reply unclear, and unclear means ask again (3 read-backs at most).
-   - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and the agent said nothing since. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
+   - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and before the agent said anything else. Later words cannot become a yes, only take one back. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
    - The question holds no "yes" or "no": on a phone line the engine drops words it has just spoken as its own echo.
    - A token is for one call, tool and set of arguments, once, within 3 minutes.
    - Once a tool that returns other people's text has answered in a call, or if the agent has webhook tools of its own (the worker runs those, so their answers are not seen here), `auto` becomes `confirm` for `write` and above, so injected text cannot act.
