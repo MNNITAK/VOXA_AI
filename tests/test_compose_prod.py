@@ -193,5 +193,7 @@ def test_postgres_is_healthy_only_once_it_listens_on_tcp(services) -> None:
     assert "-h 127.0.0.1" in services["postgres"]["healthcheck"]["test"][-1]
 
 
-def test_embedder_is_only_a_definition_until_b1(services) -> None:
+def test_the_embedder_is_optional_and_keeps_its_model(services) -> None:
     assert services["embedder"]["profiles"] == ["embedder"]
+    (volume,) = services["embedder"]["volumes"]
+    assert (volume["source"], volume["target"]) == ("embedder-model", "/models")
