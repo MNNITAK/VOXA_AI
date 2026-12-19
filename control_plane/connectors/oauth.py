@@ -43,8 +43,7 @@ logger = logging.getLogger(__name__)
 COOKIE = "voxa_oauth_nonce"
 STATE_TTL = timedelta(minutes=10)
 CALLBACK_PATH = "/connectors/callback"
-#: TEMPORARY: ``/connectors`` once that page exists.
-DEFAULT_REDIRECT = "/"
+DEFAULT_REDIRECT = "/connectors"
 
 
 # --------------------------------------------------------------------------- #

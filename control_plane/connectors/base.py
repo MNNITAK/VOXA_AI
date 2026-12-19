@@ -76,7 +76,9 @@ class ConnectorContext:
     #: The same for every attempt at one confirmed action, so a provider that
     #: takes a reference can refuse the second. None when nothing was confirmed.
     action_id: str | None = None
-    #: Set by the executor once the tool itself has begun.
+    #: Set by the executor once the tool itself has begun. While it is False a
+    #: failure is never "may have gone through", so a tool that only looks
+    #: something up before it acts clears it for that long.
     acting: bool = False
 
 

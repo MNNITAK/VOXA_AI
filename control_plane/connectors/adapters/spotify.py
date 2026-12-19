@@ -48,6 +48,7 @@ def _refusal(response: httpx.Response) -> ToolResult | None:
 
 
 async def _find(ctx: ConnectorContext, query: str) -> tuple[str, str] | ToolResult:
+    ctx.acting = False  # only looking: a failure here has played nothing
     response = await ctx.http.get(
         f"{API}/search", params={"q": query, "type": "track", "limit": 1}, headers=_auth(ctx)
     )
@@ -58,6 +59,7 @@ async def _find(ctx: ConnectorContext, query: str) -> tuple[str, str] | ToolResu
         return ToolResult(ok=False, error="not_found", content="Spotify has no song like that.")
     track = items[0]
     artists = ", ".join(a.get("name", "") for a in track.get("artists") or [])
+    ctx.acting = True
     return track["uri"], f"{track.get('name', 'the song')} by {artists}"
 
 

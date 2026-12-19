@@ -4,6 +4,21 @@ Newest first.
 
 ## Unreleased
 
+### Added (P2 Connectors page)
+- dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
+  disconnect services, choose per tool whether the assistant asks first, and see what it
+  did. Signing in to a service now returns there.
+- api: tools in `GET /connectors` carry `agent_opt_in`.
+
+### Fixed (connectors)
+- `contact.resolve` says when only an address matched the name, instead of giving that
+  person as the answer.
+- A confirmation lasts 3 minutes from the end of the read-back, not from its start.
+  `/internal/v1/tools/confirm` takes an optional `waited_s`; deploy the control plane
+  before the worker.
+- A failed look at the calendar, or a failed song search, no longer "may have gone
+  through".
+
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
   ready the caller is to buy; fixed weights turn that into a score of 0 to 100
