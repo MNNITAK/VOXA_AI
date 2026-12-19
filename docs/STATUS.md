@@ -19,5 +19,5 @@ merged (to `integration`), blocked.
 | W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
 | F1 public access | `feat/f1-public-access` | changes required | edge held; 5 blockers in the deploy and rollback scripts; deploy needs domain + Clerk keys |
 | F4 connectors | `feat/f4-connector-framework` | in progress | started early; in-call wiring waits for W0-4, guard for W0-T |
-| F6 dashboard shell | `feat/f6-dashboard-shell` | in progress | built; upgrading Next.js (security), then integrates W0-T |
+| F6 dashboard shell | `feat/f6-dashboard-shell` | in review | Next.js upgraded, npm audit clean; Personal pages marked coming soon |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
