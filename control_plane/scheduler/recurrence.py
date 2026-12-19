@@ -1,6 +1,7 @@
 """Turns series briefs into the calls they stand for (ARCHITECTURE §4.1, §5.5).
 
-A series never dials. ``next_attempt_at`` is its next occurrence; shortly before
+A series never dials. ``next_attempt_at`` is its next occurrence, which is worked
+out here when it is empty (a new series, or one whose rule was edited). Shortly before
 that time an ordinary brief is made for it (key ``occ:{series}:{iso}``, so never
 twice), which the dialer then treats like any other. Creating them late means
 that an edit, a pause or a cancel of the series reaches the next call.
@@ -33,6 +34,8 @@ from core.utils.clock import Clock, system_clock
 logger = logging.getLogger(__name__)
 
 AHEAD = timedelta(minutes=10)
+#: A series made for "now" still gets the occurrence that has just passed.
+JUST_NOW = timedelta(minutes=2)
 BATCH = 200
 
 #: What an occurrence takes over from its series.
@@ -80,12 +83,14 @@ async def _advance(session: AsyncSession, series_id: str, now: datetime) -> bool
     series = await get_scoped(session, CallBrief, series_id, for_update=True)
     if series is None or series.status != BriefStatus.SCHEDULED or series.paused_at is not None:
         return False
-    due = series.next_attempt_at
-    if due is None or due > now + AHEAD:
-        return await _close(session, series, now)
-
     tz, start = settle.schedule_of(series).timezone, series.run_at or series.created_at
     try:
+        if series.next_attempt_at is None:
+            after = await _resume_after(session, series, now)
+            series.next_attempt_at = _next(series, start, tz, after)
+        due = series.next_attempt_at
+        if due is None or due > now + AHEAD:
+            return await _close(session, series, now)
         latest = due
         if due <= now:
             # The last one that has passed; any before it were missed as well.
@@ -105,6 +110,20 @@ async def _advance(session: AsyncSession, series_id: str, now: datetime) -> bool
         made = await _occur(session, series, latest)
     series.next_attempt_at = following
     return made
+
+
+async def _resume_after(session: AsyncSession, series: CallBrief, now: datetime) -> datetime:
+    """The last occurrence that was made. A new series starts from when it was
+    scheduled: what its rule says about the days before was never promised."""
+    last = (
+        await session.execute(
+            select(func.max(CallBrief.run_at)).where(
+                CallBrief.parent_brief_id == series.id,
+                CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
+            )
+        )
+    ).scalar_one()
+    return last or min(series.updated_at, now) - JUST_NOW
 
 
 def _next(series: CallBrief, start: datetime, tz: str, after: datetime) -> datetime | None:

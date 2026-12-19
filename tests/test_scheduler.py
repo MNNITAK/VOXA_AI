@@ -911,6 +911,34 @@ async def test_a_daily_wake_up_rings_at_seven_across_a_clock_change(clock):
     assert [b.status for b in await occurrences(series)] == ["done"] * 3
 
 
+async def test_a_series_without_a_next_time_is_armed_and_not_closed(clock):
+    """As ``POST /briefs`` leaves it, with a first day that is long past."""
+    place = await make_workspace()
+    series = await make_series(place, "FREQ=DAILY;COUNT=12", NOON.replace(hour=7) - timedelta(days=9))
+    async with system_session() as session:
+        (await session.get(CallBrief, series)).next_attempt_at = None
+    assert await materialise_once(clock=clock) == 0
+    row = await brief_of(series)
+    assert (row.status, row.next_attempt_at) == ("scheduled", NOON.replace(hour=7) + timedelta(days=1))
+    for _ in range(2):  # emptied again each time, as an edit does
+        clock.set((await brief_of(series)).next_attempt_at)
+        assert await materialise_once(clock=clock) == 1
+        async with system_session() as session:
+            (await session.get(CallBrief, series)).next_attempt_at = None
+        await materialise_once(clock=clock)
+    assert (await brief_of(series)).next_attempt_at is None, "12 days are over"
+    assert [b.run_at.day for b in await occurrences(series)] == [6, 7]
+
+
+async def test_a_wake_up_asked_for_again_is_not_missed(clock):
+    """"Run now" on a brief the gate had put off."""
+    place = await make_workspace()
+    brief_id = await make_brief(place, deferred_since=NOON - timedelta(hours=1))
+    with fake_telephony(clock=clock):
+        await Dialer(clock=clock).drain()
+    assert (await status_of(brief_id))[0] == "in_progress"
+
+
 async def test_after_days_of_outage_a_series_rings_once_at_most(clock):
     place = await make_workspace()
     series = await make_series(place, "FREQ=DAILY", NOON.replace(hour=7) - timedelta(days=4))

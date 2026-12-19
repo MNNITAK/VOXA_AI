@@ -129,7 +129,7 @@ services:
 """
     )
     services = _services(project, "migrate")
-    assert set(services) == {"control-plane", "migrate"}
+    assert set(services) == {"control-plane", "scheduler", "migrate"}
     assert [port["host_ip"] for port in services["control-plane"]["ports"]] == ["127.0.0.1"]
     assert "postgres" in _services(project, "postgres")
 

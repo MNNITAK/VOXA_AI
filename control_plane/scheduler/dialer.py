@@ -323,7 +323,8 @@ def _due_since(brief: CallBrief) -> datetime:
     A wake-up is for one moment, so its grace counts from there."""
     assert brief.next_attempt_at is not None
     if brief.kind in PERSONAL_KINDS and brief.deferred_since is not None:
-        return brief.deferred_since
+        # Unless somebody asked for it again meanwhile (run now, a new time).
+        return max(brief.deferred_since, brief.run_at or brief.deferred_since)
     return brief.next_attempt_at
 
 

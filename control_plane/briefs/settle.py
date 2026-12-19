@@ -120,7 +120,10 @@ async def schedule(session: AsyncSession, brief: CallBrief, *, now: datetime) ->
     if brief.is_series:
         brief.run_at = brief.run_at or now
         first = next_occurrence(
-            brief.recurrence or "", start=brief.run_at, tz=schedule_of(brief).timezone
+            brief.recurrence or "",
+            start=brief.run_at,
+            tz=schedule_of(brief).timezone,
+            after=now - timedelta(minutes=2),
         )
         if first is None:
             raise ValueError("the recurrence has no occurrence")

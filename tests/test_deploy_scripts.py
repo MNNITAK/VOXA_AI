@@ -455,7 +455,7 @@ def test_a_failed_backup_brings_the_running_release_back(server) -> None:
     assert result.returncode != 0
     assert "CALLS ARE DOWN" in result.stderr and "was started again" in result.stderr
     started = [call for call in server.calls() if "--wait-timeout" in call]
-    assert len(started) == 4 and all(call.startswith(f"[{server.release}]") for call in started)
+    assert len(started) == len(STARTS) and all(call.startswith(f"[{server.release}]") for call in started)
     assert server.running == server.release
     assert not [call for call in server.calls() if " migrate" in call]
 
@@ -759,7 +759,7 @@ def test_rollback_saves_the_data_after_the_last_write(upgraded) -> None:
     calls = upgraded.calls()
     dumped = next(i for i, call in enumerate(calls) if "pg_dump" in call)
     stopped = [i for i, call in enumerate(calls) if "] stop " in call]
-    assert len(stopped) == 5 and stopped[3] < dumped < stopped[4] and "PG" in calls[stopped[4]]
+    assert len(stopped) == 6 and stopped[4] < dumped < stopped[5] and "PG" in calls[stopped[5]]
 
 
 @pytest.mark.parametrize("signal", SIGNALS)
