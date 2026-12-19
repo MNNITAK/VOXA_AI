@@ -42,11 +42,12 @@ export default function SettingsPage() {
         : "Set SIP_TRUNK_ID to dial real phone numbers. Browser test calls work without it.",
     },
     {
-      label: "API authentication",
-      ok: data?.api_key_set ?? false,
-      detail: data?.api_key_set
-        ? "The control-plane API requires an X-API-Key header."
-        : "API_KEY is unset — fine for local development, required before exposing the API.",
+      label: "Sign-in",
+      ok: data?.auth_mode === "clerk",
+      detail:
+        data?.auth_mode === "clerk"
+          ? "Every API request needs a signed-in user."
+          : "AUTH_PROVIDER is not clerk, so the API is open. Local development only.",
       optional: true,
     },
     {
@@ -170,7 +171,8 @@ export default function SettingsPage() {
               <p>DATABASE_URL — Postgres (with pgvector)</p>
               <p>LIVEKIT_URL / _API_KEY / _API_SECRET</p>
               <p>SIP_TRUNK_ID / SIP_DOMAIN</p>
-              <p>API_KEY — control-plane auth</p>
+              <p>AUTH_PROVIDER / AUTH_ISSUER / AUTH_AUTHORIZED_PARTIES</p>
+              <p>SERVICE_TOKEN / PROXY_SECRET</p>
               <p>LOG_LEVEL / LOG_JSON</p>
             </div>
             <p className="mt-3 text-xs text-[var(--text-muted)] leading-relaxed">

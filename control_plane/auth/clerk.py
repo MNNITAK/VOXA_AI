@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import aiohttp
@@ -30,6 +31,11 @@ _JWKS_TTL_S = 3600.0
 #: of tokens carrying a bogus `kid` becomes a request amplifier against the
 #: provider - and the provider rate-limiting us would break real sign-ins.
 _JWKS_REFETCH_COOLDOWN_S = 30.0
+#: Clock skew tolerated between us and the provider. Session tokens are used
+#: within a second of being issued, so with none a slightly slow host rejects
+#: them as not valid yet.
+_LEEWAY_S = 5.0
+_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "ES256", "ES384"})
 
 
 class ClerkAuthProvider(AuthProvider):
@@ -41,6 +47,7 @@ class ClerkAuthProvider(AuthProvider):
         jwks_url: str,
         issuer: str | None = None,
         audience: str | None = None,
+        authorized_parties: Sequence[str] = (),
         session: aiohttp.ClientSession | None = None,
     ) -> None:
         if not jwks_url:
@@ -48,6 +55,9 @@ class ClerkAuthProvider(AuthProvider):
         self._jwks_url = jwks_url
         self._issuer = issuer
         self._audience = audience
+        #: Origins whose tokens we accept. Empty skips the check, which
+        #: ``get_auth_provider`` allows only in local development.
+        self._authorized_parties = frozenset(p.rstrip("/") for p in authorized_parties)
         self._session = session
         self._owns_session = session is None
 
@@ -122,7 +132,8 @@ class ClerkAuthProvider(AuthProvider):
         # Pin to asymmetric algorithms. Honouring the token's own `alg` is the
         # classic JWT confusion attack: `none` accepts anything, and `HS256`
         # would let an attacker sign with the *public* key as an HMAC secret.
-        if algorithm not in {"RS256", "RS384", "RS512", "ES256", "ES384"}:
+        # The header is unverified JSON, so `alg` may not even be a string.
+        if not isinstance(algorithm, str) or algorithm not in _ALGORITHMS:
             raise AuthError(f"unsupported token algorithm {algorithm!r}")
 
         key = await self._key_for(kid)
@@ -141,9 +152,19 @@ class ClerkAuthProvider(AuthProvider):
                 issuer=self._issuer,
                 audience=self._audience,
                 options=options,
+                leeway=_LEEWAY_S,
             )
-        except PyJWTError as exc:
+        except (PyJWTError, TypeError, ValueError) as exc:
+            # PyJWT raises TypeError when `alg` does not fit the key type, e.g.
+            # ES256 with the id of an RSA key.
             raise AuthError(f"token rejected: {exc}") from exc
+
+        # `azp` is the origin the token was issued to. Every site on the same
+        # Clerk instance gets tokens with the same issuer and signature, so this
+        # is the only claim that tells ours apart. A token without one is
+        # refused as well: it does not say where it came from.
+        if self._authorized_parties and claims.get("azp") not in self._authorized_parties:
+            raise AuthError(f"token issued to unauthorised party {claims.get('azp')!r}")
 
         return _identity_from(claims)
 

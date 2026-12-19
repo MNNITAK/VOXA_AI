@@ -1,4 +1,4 @@
-"""VAD trace ingest and analysis.
+"""VAD trace analysis. Ingest is the worker's: ``api/internal.py``.
 
 Mounted under ``/calls`` so the debugger's URLs read as properties of a call
 rather than a parallel system: ``/calls/{id}/vad``, ``/calls/{id}/vad/series``.
@@ -31,37 +31,6 @@ async def _require_call(session: AsyncSession, call_id: str) -> Call:
     if call is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} not found")
     return call
-
-
-@router.post("/{call_id}/vad/chunks", status_code=status.HTTP_202_ACCEPTED)
-async def ingest(
-    call_id: str,
-    payload: dict[str, Any],
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, Any]:
-    """Worker → control plane. Accepts a batch of compressed trace chunks.
-
-    202 rather than 201: the worker is not waiting on the rollup, and must
-    never be. Duplicate sequence numbers are ignored, so a retry after a
-    timeout is safe.
-    """
-    call = await session.get(Call, call_id)
-    if call is None:
-        # Chunks can outrun the call row on a fast failure. Dropping them is
-        # correct - a trace with no call is unreachable in the UI anyway - and
-        # must not look like a worker error.
-        logger.debug("vad chunks for unknown call %s, dropped", call_id)
-        return {"call_id": call_id, "stored": 0, "status": "unknown_call"}
-
-    chunks = payload.get("chunks") or []
-    row = await service.ingest_chunks(
-        session,
-        call_id,
-        header=payload.get("header") or {},
-        chunks=chunks,
-        workspace_id=call.workspace_id,
-    )
-    return {"call_id": call_id, "stored": len(chunks), "frames": row.frame_count}
 
 
 @router.get("/{call_id}/vad")

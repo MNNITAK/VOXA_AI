@@ -53,7 +53,7 @@ async def session():
 
 
 def _settings(**kwargs) -> Settings:
-    base = {"api_key": None, "auth_provider": "none", "environment": "development"}
+    base = {"admin_api_key": None, "auth_provider": "none", "environment": "development"}
     return Settings(**{**base, **kwargs})
 
 
@@ -90,17 +90,13 @@ async def _workspace(session, wid: str, *, raw_key=None, org=None, active=True) 
 
 
 # --------------------------------------------------------------------------- #
-#  Backwards compatibility — existing deployments must keep working
+#  No identity — the operator key and local development
 # --------------------------------------------------------------------------- #
 
 
-async def test_no_api_key_configured_stays_open(session, monkeypatch):
-    """With API_KEY unset the API is open, exactly as it is today.
-
-    This is the documented local-development behaviour. Changing it here would
-    break every existing install the moment scoping landed.
-    """
-    _use(monkeypatch, settings=_settings(api_key=None))
+async def test_local_development_without_a_provider_is_open(session, monkeypatch):
+    """No Clerk account is needed to run the stack on a laptop."""
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
     scope = await deps.resolve_scope(session=session, x_api_key=None, authorization=None)
 
@@ -109,22 +105,49 @@ async def test_no_api_key_configured_stays_open(session, monkeypatch):
     assert scope.is_platform_admin is True
 
 
-async def test_global_api_key_is_the_operator(session, monkeypatch):
-    """The single-tenant operator key keeps full reach, as it already grants."""
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"environment": "production"},
+        {"environment": "prodution"},  # a typo must not read as development
+        {"environment": "staging"},
+        {"auth_provider": "clerk"},  # chosen but not usable: provider is None
+        {"auth_provider": "clrek"},
+        {"admin_api_key": "operator-key"},
+    ],
+)
+async def test_nothing_else_is_open(session, monkeypatch, settings):
+    _use(monkeypatch, settings=_settings(**settings))
+
+    with pytest.raises(HTTPException) as exc:
+        await deps.resolve_scope(session=session, x_api_key=None, authorization=None)
+    assert exc.value.status_code == 401
+
+
+async def test_retired_api_key_is_worth_nothing(session, monkeypatch):
+    """The old dashboard handed API_KEY to browsers, so it is public by now."""
+    _use(monkeypatch, settings=_settings(api_key="old-key", environment="production"))
+
+    with pytest.raises(HTTPException) as exc:
+        await deps.resolve_scope(session=session, x_api_key="old-key", authorization=None)
+    assert exc.value.status_code == 401
+
+
+async def test_admin_api_key_is_the_operator(session, monkeypatch):
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
 
     scope = await deps.resolve_scope(
         session=session, x_api_key="operator-key", authorization=None
     )
 
     assert scope.workspace_id == DEFAULT_WORKSPACE_ID
-    assert scope.source == deps.SOURCE_GLOBAL_KEY
+    assert scope.source == deps.SOURCE_ADMIN_KEY
     assert scope.is_platform_admin is True
 
 
 @pytest.mark.parametrize("presented", [None, "", "wrong-key"])
-async def test_wrong_global_api_key_is_rejected(session, monkeypatch, presented):
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+async def test_wrong_admin_api_key_is_rejected(session, monkeypatch, presented):
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
 
     with pytest.raises(HTTPException) as exc:
         await deps.resolve_scope(session=session, x_api_key=presented, authorization=None)
@@ -138,7 +161,7 @@ async def test_wrong_global_api_key_is_rejected(session, monkeypatch, presented)
 
 async def test_workspace_key_scopes_to_its_own_workspace(session, monkeypatch):
     await _workspace(session, "ws_key_a", raw_key="tenant-a-secret")
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
 
     scope = await deps.resolve_scope(
         session=session, x_api_key="tenant-a-secret", authorization=None
@@ -155,7 +178,7 @@ async def test_workspace_key_is_not_platform_admin(session, monkeypatch):
     customer - the exact failure the scoping work exists to prevent.
     """
     await _workspace(session, "ws_key_b", raw_key="tenant-b-secret")
-    _use(monkeypatch, settings=_settings(api_key=None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
     scope = await deps.resolve_scope(
         session=session, x_api_key="tenant-b-secret", authorization=None
@@ -169,7 +192,7 @@ async def test_workspace_key_is_not_platform_admin(session, monkeypatch):
 
 async def test_suspended_workspace_is_refused(session, monkeypatch):
     await _workspace(session, "ws_key_dead", raw_key="dead-secret", active=False)
-    _use(monkeypatch, settings=_settings(api_key=None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
     with pytest.raises(HTTPException) as exc:
         await deps.resolve_scope(session=session, x_api_key="dead-secret", authorization=None)
@@ -422,7 +445,7 @@ async def test_identity_outranks_a_stray_global_key(session, monkeypatch):
     identity = AuthIdentity(external_id="u_p", org_id="org_precedence")
     _use(
         monkeypatch,
-        settings=_settings(api_key="operator-key", auth_provider="stub"),
+        settings=_settings(admin_api_key="operator-key", auth_provider="stub"),
         provider=FakeProvider(identity),
     )
 
@@ -439,7 +462,7 @@ async def test_bearer_token_ignored_when_identity_is_disabled(session, monkeypat
 
     It must fall through to key authentication rather than being trusted.
     """
-    _use(monkeypatch, settings=_settings(api_key="operator-key"), provider=None)
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"), provider=None)
 
     with pytest.raises(HTTPException) as exc:
         await deps.resolve_scope(
@@ -450,7 +473,7 @@ async def test_bearer_token_ignored_when_identity_is_disabled(session, monkeypat
 
 @pytest.mark.parametrize("header", ["Basic abc", "Bearer", "Bearer   ", "token abc", ""])
 async def test_malformed_authorization_headers_fall_through(session, monkeypatch, header):
-    _use(monkeypatch, settings=_settings(api_key=None), provider=FakeProvider(None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None), provider=FakeProvider(None))
 
     scope = await deps.resolve_scope(session=session, x_api_key=None, authorization=header)
 
@@ -500,29 +523,27 @@ async def test_token_cannot_grant_itself_platform_admin(session):
     assert again.is_platform_admin is False
 
 
-async def test_service_token_falls_back_to_api_key(monkeypatch):
-    """The worker sends X-API-Key today; A3 must not break it."""
-    monkeypatch.setattr(deps, "get_settings", lambda: _settings(api_key="operator-key"))
-
-    await deps.require_service_token(x_service_token=None, x_api_key="operator-key")
-
-    with pytest.raises(HTTPException):
-        await deps.require_service_token(x_service_token=None, x_api_key="nope")
-
-
-async def test_dedicated_service_token_takes_precedence(monkeypatch):
+async def test_service_routes_accept_only_the_service_token(monkeypatch):
     monkeypatch.setattr(
         deps,
         "get_settings",
-        lambda: _settings(api_key="operator-key", service_token="svc-secret"),
+        lambda: _settings(admin_api_key="operator-key", service_token="svc-secret"),
     )
+    await deps.require_service_token(x_service_token="svc-secret")
 
-    await deps.require_service_token(x_service_token="svc-secret", x_api_key=None)
+    for wrong in (None, "", "operator-key", "svc-secret\u00e9"):
+        with pytest.raises(HTTPException) as exc:
+            await deps.require_service_token(x_service_token=wrong)
+        assert exc.value.status_code == 401
 
-    # Once a dedicated token exists, the tenant-facing key is no longer accepted
-    # for internal routes.
-    with pytest.raises(HTTPException):
-        await deps.require_service_token(x_service_token=None, x_api_key="operator-key")
+
+async def test_service_routes_stay_closed_without_a_configured_token(monkeypatch):
+    """They return provider keys, so local development is no exception."""
+    monkeypatch.setattr(deps, "get_settings", lambda: _settings(service_token=None))
+    for presented in (None, "", "anything"):
+        with pytest.raises(HTTPException) as exc:
+            await deps.require_service_token(x_service_token=presented)
+        assert exc.value.status_code == 401
 
 
 async def test_user_model_is_shared_across_workspaces(session):

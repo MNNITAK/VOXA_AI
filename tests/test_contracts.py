@@ -236,11 +236,12 @@ async def test_legacy_launch_is_audited(client, monkeypatch):
         ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
         ("POST", f"{API}/hooks/telegram"),
-        ("GET", "/internal/v1/calls/abc/plan"),
+        ("POST", "/internal/v1/tools/execute"),
     ],
 )
 async def test_planned_routers_answer_501(client, method, path):
-    response = await client.request(method, path)
+    headers = {"X-Service-Token": os.environ["SERVICE_TOKEN"]}
+    response = await client.request(method, path, headers=headers)
     assert response.status_code == 501, (path, response.status_code)
 
 

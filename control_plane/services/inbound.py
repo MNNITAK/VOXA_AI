@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.db.models import Agent, Call, PhoneNumber
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
+from control_plane.services.plans import attach_plan
 from control_plane.services.telephony import TelephonyError, normalise_number
 from core.config.enums import CallDirection, CallStatus
 from core.config.schemas import AgentConfig, merge_variables
@@ -44,8 +45,8 @@ async def resolve_inbound(
 ) -> dict[str, Any]:
     """Work out who answers, create the call record, return the worker payload.
 
-    Mirrors the shape ``telephony.place_call`` puts in job metadata, so the
-    worker's configuration path is identical for both directions.
+    The plan is the same one ``GET /internal/v1/calls/{id}/plan`` would serve,
+    returned inline because the caller is listening to ringback.
     """
     number = _safe_e164(dialled)
     row = await _match_number(session, number)
@@ -118,7 +119,7 @@ async def resolve_inbound(
     session.add(call)
     await session.flush()
 
-    resolver = await credential_service.load_resolver(session)
+    token = await attach_plan(session, call, config)
 
     logger.info(
         "inbound %s -> agent %s (call %s, contact %s)",
@@ -130,26 +131,8 @@ async def resolve_inbound(
 
     return {
         "call_id": call.id,
-        "phone_number": call.phone_number,
-        "agent_config": config.model_dump(mode="json"),
-        "variables": variables,
-        "credentials": resolver.as_dict(),
-        "metadata": call.call_metadata,
-        "direction": str(CallDirection.INBOUND),
-        "contact": _contact_summary(contact),
-    }
-
-
-def _contact_summary(contact: Any) -> dict[str, Any] | None:
-    """What the worker may want to show or log. Never the whole record."""
-    if contact is None:
-        return None
-    return {
-        "id": contact.id,
-        "name": contact.name,
-        "call_count": contact.call_count,
-        "stage": contact.stage,
-        "is_returning": contact.call_count > 0,
+        "call_token": token,
+        "plan": call.call_metadata["plan"],
     }
 
 

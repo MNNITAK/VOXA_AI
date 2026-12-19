@@ -66,10 +66,23 @@ def normalise_number(raw: str) -> str:
     return cleaned
 
 
-def build_room_name(phone_number: str, call_id: str) -> str:
-    """Room names must be stable, unique and safe for a URL path."""
-    digits = re.sub(r"\D", "", phone_number)[-10:] or "web"
-    return f"call-{digits}-{call_id[:8]}"
+def build_room_name(call_id: str) -> str:
+    """Unguessable, and free of the callee's number (A8).
+
+    Room names appear in LiveKit's dashboard, logs and webhooks. The call id is
+    a random UUID, so its prefix carries no information about the call.
+    """
+    return f"call-{call_id[:12]}"
+
+
+def job_metadata(call_id: str, call_token: str) -> str:
+    """All that LiveKit is told about a call (A8).
+
+    The worker exchanges this for the plan and the provider keys at
+    ``/internal/v1``. Do not add fields: job metadata is readable by anyone with
+    access to the LiveKit project.
+    """
+    return json.dumps({"call_id": call_id, "call_token": call_token})
 
 
 class TelephonyClient:
@@ -108,10 +121,7 @@ class TelephonyClient:
         *,
         phone_number: str,
         call_id: str,
-        agent_config: dict[str, Any],
-        variables: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-        credentials: dict[str, str] | None = None,
+        call_token: str,
     ) -> DispatchResult:
         """Dispatch a worker and bridge the callee into its room.
 
@@ -128,22 +138,7 @@ class TelephonyClient:
             raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
 
         number = normalise_number(phone_number)
-        room_name = build_room_name(number, call_id)
-
-        # Everything the worker needs to run the call without a database round
-        # trip on the critical path.
-        job_metadata = json.dumps(
-            {
-                "call_id": call_id,
-                "phone_number": number,
-                "direction": "outbound",
-                "agent_config": agent_config,
-                "variables": variables or {},
-                "metadata": metadata or {},
-                "credentials": credentials or {},
-            }
-        )
-
+        room_name = build_room_name(call_id)
         client = self._client()
         dispatch_id: str | None = None
 
@@ -151,7 +146,9 @@ class TelephonyClient:
             # 1. Worker first, so it is in the room before the callee answers.
             dispatch = await client.agent_dispatch.create_dispatch(
                 api.CreateAgentDispatchRequest(
-                    agent_name=AGENT_NAME, room=room_name, metadata=job_metadata
+                    agent_name=AGENT_NAME,
+                    room=room_name,
+                    metadata=job_metadata(call_id, call_token),
                 )
             )
             dispatch_id = getattr(dispatch, "id", None)
@@ -187,8 +184,8 @@ class TelephonyClient:
     # -- inbound -----------------------------------------------------------
     #
     # Outbound and inbound are near-mirror images with one crucial difference:
-    # outbound, *we* know the call is coming and hand the worker everything it
-    # needs up front. Inbound, the carrier tells LiveKit and LiveKit tells us,
+    # outbound, *we* know the call is coming and hand the worker a token for its
+    # plan up front. Inbound, the carrier tells LiveKit and LiveKit tells us,
     # so the worker starts knowing only which number was dialled and has to ask
     # the control plane who should answer. That lookup lives in
     # ``control_plane.services.inbound``.
@@ -295,7 +292,7 @@ class TelephonyClient:
         """Provision a room for a browser test call (no PSTN leg)."""
         from livekit import api
 
-        room_name = f"web-{call_id[:8]}"
+        room_name = build_room_name(call_id)
         client = self._client()
         await client.room.create_room(api.CreateRoomRequest(name=room_name, empty_timeout=300))
         return DispatchResult(room_name=room_name, call_id=call_id)
@@ -305,10 +302,7 @@ class TelephonyClient:
         *,
         room_name: str,
         call_id: str,
-        agent_config: dict[str, Any],
-        variables: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-        credentials: dict[str, str] | None = None,
+        call_token: str,
     ) -> DispatchResult:
         """Put a worker into an existing room, with no telephony leg.
 
@@ -322,29 +316,15 @@ class TelephonyClient:
         called afterwards: the agent greets the moment it connects, and a
         greeting delivered to an empty room is simply lost - the prospect clicks
         "talk" and hears silence.
-
-        No ``phone_number`` goes into the payload. The worker keys off
-        ``agent_config`` being present to know the job was pushed to it, so a
-        web dispatch takes the same path as an outbound call and never waits for
-        a SIP participant that is not coming.
         """
         from livekit import api
-
-        job_metadata = json.dumps(
-            {
-                "call_id": call_id,
-                "direction": "web",
-                "agent_config": agent_config,
-                "variables": variables or {},
-                "metadata": {**(metadata or {}), "channel": "web"},
-                "credentials": credentials or {},
-            }
-        )
 
         try:
             dispatch = await self._client().agent_dispatch.create_dispatch(
                 api.CreateAgentDispatchRequest(
-                    agent_name=AGENT_NAME, room=room_name, metadata=job_metadata
+                    agent_name=AGENT_NAME,
+                    room=room_name,
+                    metadata=job_metadata(call_id, call_token),
                 )
             )
         except Exception as exc:  # noqa: BLE001

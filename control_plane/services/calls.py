@@ -19,6 +19,7 @@ from control_plane.compliance.permit import PermitInvalid, verify_permit
 from control_plane.db.models import Agent, Call, Campaign, CampaignContact, Contact
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
+from control_plane.services.plans import attach_plan, without_plan
 from control_plane.services.telephony import (
     TelephonyError,
     new_call_id,
@@ -261,7 +262,8 @@ async def start_web_call(
 
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
-    call = await session.get(Call, call_id)
+    # Locked so that two clicks cannot both see a queued call.
+    call = await session.get(Call, call_id, with_for_update=True)
     if call is None:
         raise ValueError(f"call {call_id} not found")
     if call.direction != CallDirection.WEB:
@@ -277,44 +279,37 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
 
     config = AgentConfig.model_validate(agent.config)
     config.variables = merge_variables(config.variables, call.variables)
-    resolver = await credential_service.load_resolver(session)
+
+    token = await attach_plan(session, call, config)
+    call.status = CallStatus.IN_PROGRESS
+    call.started_at = datetime.now(timezone.utc)
+    call.answered_at = call.started_at
+    # Before dispatch: the worker asks for the plan the moment it is assigned.
+    await session.commit()
 
     try:
         await telephony.dispatch_agent(
-            room_name=call.room_name or "",
-            call_id=call.id,
-            agent_config=config.model_dump(mode="json"),
-            variables=call.variables,
-            metadata=call.call_metadata,
-            credentials=resolver.as_dict(),
+            room_name=call.room_name or "", call_id=call.id, call_token=token
         )
     except TelephonyError as exc:
         call.status = CallStatus.FAILED
         call.error = str(exc)
         call.ended_at = datetime.now(timezone.utc)
         logger.error("web call %s: dispatch failed: %s", call.id, exc)
-        return call
-
-    call.status = CallStatus.IN_PROGRESS
-    call.started_at = datetime.now(timezone.utc)
-    call.answered_at = call.started_at
     return call
 
 
 async def _dispatch(session: AsyncSession, call: Call, config: AgentConfig) -> None:
     """Hand the call to the telephony layer."""
-    resolver = await credential_service.load_resolver(session)
+    token = await attach_plan(session, call, config)
+    # Before dialling: the worker asks for the plan while the phone rings, from
+    # another connection. It also means a call that was placed is never lost to
+    # a later rollback.
+    await session.commit()
 
     try:
         result = await telephony.place_call(
-            phone_number=call.phone_number or "",
-            call_id=call.id,
-            agent_config=config.model_dump(mode="json"),
-            variables=call.variables,
-            metadata=call.call_metadata,
-            # Passed to the worker so it does not need database access on the
-            # call's critical path.
-            credentials=resolver.as_dict(),
+            phone_number=call.phone_number or "", call_id=call.id, call_token=token
         )
     except TelephonyError as exc:
         call.status = CallStatus.FAILED
@@ -552,7 +547,7 @@ async def retry_failed(session: AsyncSession, call_id: str) -> Call:
         agent_id=original.agent_id,
         phone_number=original.phone_number or "",
         variables=original.variables,
-        metadata=original.call_metadata,
+        metadata=without_plan(original.call_metadata),
         campaign_id=original.campaign_id,
         attempt=original.attempt + 1,
     )

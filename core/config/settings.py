@@ -24,6 +24,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: The docker compose ``postgres`` service, as reached from the host.
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://voiceos:voiceos@127.0.0.1:5432/voiceos"
 
+#: Shortest shared secret accepted outside development.
+MIN_SECRET_LENGTH = 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -61,13 +64,13 @@ class Settings(BaseSettings):
     #: (``NoDecode`` would be the tidier fix but is not in pydantic-settings
     #: 2.6, which is what most environments still resolve to.)
     cors_origins: str = "http://localhost:3000"
-    #: Shared secret for dashboard → API calls. Generated on first run if unset.
+    #: Retired. The old dashboard handed this key to browsers, so nothing
+    #: accepts it any more. Read only to refuse starting an install that still
+    #: relies on it, and to refuse reusing it as another secret.
     api_key: str | None = None
-    #: Shared secret for worker → control-plane calls. Separate from
-    #: :attr:`api_key` so the worker's credential is not also a tenant's: the
-    #: worker reports call progress for every workspace and must never be
-    #: presentable as a customer. Falls back to ``api_key`` while unset, which is
-    #: what the worker sends today.
+    #: Shared secret for worker → control-plane calls (``/internal/v1``, sent as
+    #: ``X-Service-Token``). Those routes return decrypted provider keys, so
+    #: they stay closed while this is unset, in development too.
     service_token: str | None = None
 
     # -- crypto ------------------------------------------------------------
@@ -78,12 +81,12 @@ class Settings(BaseSettings):
     # -- identity ----------------------------------------------------------
     #: Which identity backend verifies dashboard sign-ins.
     #:
-    #: ``none``  - no user identity; the workspace API key is the only principal.
-    #:             This is the self-hosted default and what every existing
-    #:             install keeps doing.
+    #: ``none``  - no user identity. Local development only: the API is open to
+    #:             whoever can reach it (see :attr:`open_access`). Any other
+    #:             environment refuses to start.
     #: ``stub``  - development only. Accepts unsigned tokens so the tenancy work
     #:             is testable before an identity provider exists. Refuses to
-    #:             load when ENVIRONMENT is production.
+    #:             load outside development.
     #: ``clerk`` - verifies Clerk-issued JWTs against the published JWKS.
     auth_provider: str = "none"
     #: Token issuer, e.g. ``https://your-app.clerk.accounts.dev``. JWKS is
@@ -333,7 +336,34 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        """Everything that is not explicitly local, ``staging`` and typos included."""
+        return not self.is_local
+
+    @property
+    def is_local(self) -> bool:
+        """Development or test. Anything unrecognised counts as deployed.
+
+        Listed this way round so a typo in ``ENVIRONMENT`` closes the API
+        instead of opening it.
+        """
+        return self.environment.strip().lower() in {"development", "dev", "local", "test"}
+
+    @property
+    def open_access(self) -> bool:
+        """True when the API serves requests that carry no credentials.
+
+        Only for local development with no identity provider chosen. Compared
+        with the raw setting, because :attr:`auth_mode` also answers ``none``
+        for a provider name it does not recognise. A leftover ``API_KEY`` means
+        somebody meant this install to be closed, so it is never open.
+        """
+        chosen = (self.auth_provider or "none").strip().lower()
+        return (
+            self.is_local
+            and chosen == "none"
+            and not self.admin_api_key
+            and not self.api_key
+        )
 
     @property
     def livekit_configured(self) -> bool:
@@ -352,13 +382,64 @@ class Settings(BaseSettings):
         if mode not in {"none", "stub", "clerk"}:
             logger.error("unknown AUTH_PROVIDER %r - falling back to 'none'", mode)
             return "none"
-        if mode == "stub" and self.is_production:
+        if mode == "stub" and not self.is_local:
             logger.error(
-                "AUTH_PROVIDER=stub is refused in production (it accepts unsigned "
-                "tokens). Falling back to 'none'."
+                "AUTH_PROVIDER=stub is refused outside development (it accepts "
+                "unsigned tokens). Falling back to 'none'."
             )
             return "none"
         return mode
+
+    def access_problems(self) -> list[str]:
+        """Reasons a deployed control plane must not start (§2.1 S1, S3, S5).
+
+        Outside local development the API is reachable from the internet, so a
+        missing setting here means an open door. Locally the only problem is a
+        leftover ``API_KEY``: it used to close the API and no longer does.
+        """
+        if self.is_local:
+            if self.api_key and self.auth_mode != "clerk":
+                return [
+                    "API_KEY is set, but it no longer protects the API. If anyone else can "
+                    "reach this server, set ENVIRONMENT=production and the sign-in settings "
+                    "it asks for. On your own machine, delete API_KEY; scripts that sent it "
+                    "can use a new ADMIN_API_KEY."
+                ]
+            return []
+
+        problems: list[str] = []
+        if self.auth_mode != "clerk":
+            problems.append("AUTH_PROVIDER must be 'clerk': dashboard users cannot be verified.")
+        if not self.auth_issuer:
+            problems.append("AUTH_ISSUER is not set: tokens from any issuer would be accepted.")
+        if not self.authorized_party_list:
+            problems.append(
+                "AUTH_AUTHORIZED_PARTIES is not set: tokens issued for another site "
+                "would be accepted."
+            )
+
+        for name, value in (
+            ("SERVICE_TOKEN", self.service_token),
+            ("PROXY_SECRET", self.proxy_secret),
+        ):
+            if not value:
+                problems.append(f"{name} is not set.")
+
+        secrets = {
+            "SERVICE_TOKEN": self.service_token,
+            "PROXY_SECRET": self.proxy_secret,
+            "ADMIN_API_KEY": self.admin_api_key,
+        }
+        for name, value in secrets.items():
+            if value and len(value) < MIN_SECRET_LENGTH:
+                problems.append(f"{name} must be at least {MIN_SECRET_LENGTH} characters.")
+        used = [v for v in (*secrets.values(), self.api_key) if v]
+        if len(used) != len(set(used)):
+            problems.append(
+                "SERVICE_TOKEN, PROXY_SECRET, ADMIN_API_KEY and the retired API_KEY "
+                "must all be different values."
+            )
+        return problems
 
     def validate_for_runtime(self) -> list[str]:
         """Return human-readable problems that would break a live call.
@@ -380,8 +461,14 @@ class Settings(BaseSettings):
             )
         if not self.sip_trunk_id:
             problems.append("SIP_TRUNK_ID is not set - outbound PSTN calls will fail.")
-        if self.is_production and not self.api_key:
-            problems.append("API_KEY is not set - the control plane API is unauthenticated.")
+        if not self.service_token:
+            problems.append(
+                "SERVICE_TOKEN is not set - the worker cannot fetch call plans, so no "
+                "call will connect. Set the same value for the API and the worker."
+            )
+        if self.api_key:
+            problems.append("API_KEY is retired and ignored. Remove it from the environment.")
+        problems.extend(self.access_problems())
         return problems
 
 

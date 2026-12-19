@@ -117,11 +117,11 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | E4 **Done** | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
 | E5 **Done** | **`launch()` drops override variables (bug).** `config.variables = merged_variables` runs *after* `RuntimeOverrides.apply()` and overwrites `overrides.variables`. New precedence: agent → contact → per-call → override. Regression test included. |
 | E6 | **Postgres CI job.** A service container (`pgvector/pgvector:pg16`) runs `alembic upgrade head`, `alembic check` and `pytest -m pg`. SQLite-hardcoded test modules (`test_api.py`, `test_vad_api.py`) read `TEST_DATABASE_URL`. The SQLite job stays until W0-6 finishes porting, then is removed. |
-| S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2). All routers except the public allowlist use `Scope`. The old global key becomes `ADMIN_API_KEY` (CLI only). Production refuses to start with `AUTH_PROVIDER=none`. |
-| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket. |
-| S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN`. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4). Caddy returns 404 for `/internal/*`. |
-| S4 | **LiveKit payload hygiene.** Job metadata is `{call_id, call_token}` only. The worker fetches `GET /internal/v1/calls/{id}/plan`. Credentials come from `GET /internal/v1/credentials` (60 s cache). Room name is `call-<call_id[:12]>` (no digits). |
-| S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise. |
+| S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2), and an allowlist of other headers. All routers except the public allowlist require `Scope`, attached per row in `api/registry.py`. The old global `API_KEY` is accepted nowhere; `ADMIN_API_KEY` (CLI only, `X-API-Key`) replaces it, and an install that still sets it without Clerk refuses to start. Any `ENVIRONMENT` other than development, dev, local or test is production (the image's default) and refuses to start without `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and `PROXY_SECRET`. **Done (W0-2).** |
+| S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; filtering the stream by the ticket's workspace is W0-T. |
+| S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2)**, except the Caddy rule (F1). |
+| S4 | **LiveKit payload hygiene.** Job metadata is `{call_id, call_token}` only. The worker fetches `GET /internal/v1/calls/{id}/plan`. Credentials come from `GET /internal/v1/credentials` (60 s cache). Room name is `call-<call_id[:12]>` for phone and web calls (no phone digits). Inbound rooms are named by LiveKit's dispatch rule, which puts the caller's number in the name; avoiding that needs `hide_phone_number`, which also hides the caller ID we route on. **Done (W0-2).** |
+| S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise, including a token with no `azp`. **Done (W0-2).** |
 | D1 | **Alembic in production.** The production boot gate requires `alembic_version == head`. The stamp-and-verify procedure for the live database is in §16.3. CI runs `alembic check`. |
 | L1–L3 | Dial only through the brief dialer (interim: commit `queued` before dialing). Double-dial paths are closed (§5). `contacts.resolve` uses a SAVEPOINT or `ON CONFLICT`. |
 | L6 | **SIP outcomes.** The journalled dial (§5.2) maps `sip_status_code` from `wait_until_answered=True`: 486/600 → `busy`; 408/480/487/timeout → `no_answer`; anything else → `failed`. The worker also reports `call_started` / `not_answered`, so outcomes survive a scheduler restart. |
@@ -347,9 +347,12 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
    - Builds the `extra_context` block.
    - Builds `metadata = {workspace_id, user_id, brief_id, attempt_id, kind, preset, purpose, principal, timezone, guards, transfer_policy}`.
 3. **Dispatch.** The control plane stores the plan in `calls.call_metadata.plan` and mints a `call_token` (32 random bytes; hash in `calls.call_token_hash`).
-   - LiveKit job metadata is `{v:3, call_id, call_token}` only.
+   - The row is committed before dispatch, because the worker reads it from another connection.
+   - LiveKit job metadata is `{call_id, call_token}` only. The version is in the plan (`v`).
    - The worker fetches `GET /internal/v1/calls/{id}/plan` (service token + call token) while the phone rings.
    - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
+   - Calls without a brief (legacy `launch()`, web, inbound) get a plan from `services/plans.py`, with `direction` set. `POST /internal/v1/numbers/inbound/resolve` returns `{call_id, call_token, plan}` to save a round trip.
+   - A worker that cannot get a plan, or gets one setting a field it does not support, reports the call failed and deletes the room so nobody is left in silence.
 4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
@@ -692,11 +695,13 @@ Caddy sets HSTS, nosniff and `X-Frame-Options: DENY`, and **overwrites** `X-Forw
 
 ### 9.2 Auth and client IP
 - Clerk: Google is the only provider; sign-up is open; bot protection is on; `azp` is checked.
-- `proxy.ts` public routes: `/`, `/sign-in(.*)`, `/legal(.*)`, `/api/public(.*)`. Everything else uses `auth.protect()`.
+- `proxy.ts` public routes: `/` (redirects visitors to `/start`), `/start` (landing), `/start/signup`, `/sign-in`, `/sign-up`, `/legal`, `/api/public`. Other pages use `auth.protect()`; other `/api` routes answer 401.
+- Local development needs no Clerk account: `AUTH_PROVIDER=none` with `ENVIRONMENT=development` serves every request as the operator, and `next dev` without Clerk keys sends no JWT.
 - The OAuth callback is a protected page (§7.1).
 - **Client IP for rate limits:**
-  - Direct `/api/v1` requests: the control plane trusts `X-Forwarded-For` only from the Caddy container address (`TRUSTED_PROXIES`).
-  - Requests via the Next proxy: the proxy forwards `X-Client-IP` (taken from Caddy's header) plus `X-Proxy-Auth: PROXY_SECRET`. The control plane trusts `X-Client-IP` only with a valid `X-Proxy-Auth` from the dashboard container.
+  - Direct `/api/v1` requests: the control plane trusts `X-Forwarded-For` only from the Caddy container address (`TRUSTED_PROXIES`, addresses or CIDR ranges), and takes the last entry.
+  - Requests via the Next proxy: the proxy forwards `X-Client-IP` (taken from Caddy's header) plus `X-Proxy-Auth: PROXY_SECRET`. The control plane trusts `X-Client-IP` only with a valid `X-Proxy-Auth`. The secret is the proof; the sender's address is not checked as well.
+  - Handlers take it as `ClientIP` (`api/deps.py`).
 - Public backend allowlist:
   - `/health`
   - `/api/v1/hooks/{razorpay/{hook_id}, telegram}`
@@ -1004,8 +1009,8 @@ New or changed variables are in bold.
 | Group | Variables |
 |---|---|
 | Core | ENVIRONMENT, LOG_*, DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
-| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL, **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN** |
-| Dashboard | Clerk keys |
+| Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN** |
+| Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
 | Domain | **DOMAIN, ACME_EMAIL, PUBLIC_BASE_URL** |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |
 | Compliance defaults | **DEFAULT_TIMEZONE, ALLOWED_DIAL_PREFIXES=+91, CALLING_WINDOW** |

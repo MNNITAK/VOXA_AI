@@ -1,8 +1,8 @@
 """Identity provider selection.
 
 ``AUTH_PROVIDER`` decides which backend verifies dashboard sign-ins. The default
-is ``none``: a self-hosted install has no user identity and authenticates with a
-workspace API key, which is what every existing deployment keeps doing.
+is ``none``: local development runs with no user identity. Every other
+environment must configure ``clerk`` or the API refuses to start.
 """
 
 from __future__ import annotations
@@ -63,6 +63,14 @@ def get_auth_provider() -> AuthProvider | None:
             )
             return None
 
+        parties = settings.authorized_party_list
+        if not parties and not settings.is_local:
+            logger.error(
+                "AUTH_PROVIDER=clerk needs AUTH_AUTHORIZED_PARTIES. "
+                "Identity is disabled until it is set."
+            )
+            return None
+
         # Imported lazily so the JWT dependency is only required by deployments
         # that actually verify tokens.
         from control_plane.auth.clerk import ClerkAuthProvider
@@ -71,6 +79,7 @@ def get_auth_provider() -> AuthProvider | None:
             jwks_url=jwks_url,
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
+            authorized_parties=parties,
         )
 
     return None

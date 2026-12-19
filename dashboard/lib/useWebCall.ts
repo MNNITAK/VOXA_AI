@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 
 import { api } from "./api";
+import { openMonitorSocket } from "./monitor";
 
 export type CallPhase =
   | "idle"
@@ -227,8 +228,7 @@ export function useWebCall(agentId: string | null) {
   /** Subscribe to engine events for this call only. */
   const listen = useCallback(
     async (callId: string) => {
-      const { url } = await fetch("/api/ws-url").then((r) => r.json());
-      const socket = new WebSocket(url);
+      const socket = await openMonitorSocket();
       socketRef.current = socket;
 
       socket.onmessage = (message) => {
