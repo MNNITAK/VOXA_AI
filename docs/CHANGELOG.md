@@ -14,6 +14,7 @@ Newest first.
   and tools only pretend. It stops at `SIM_RUN_USD`, can be cancelled, and goes on
   after a restart from the last stored call.
 - An agent saved in the wizard is switched off until it is published.
+- api: `POST /agents` takes `is_active`, and a `request_key` that makes a retry safe.
 - api: `/builder/*`. `industry`, `purpose` and `business_name` of a draft are optional.
 - events: `quality_check.completed`. Migration 0026: `sim_runs.owner_language`.
 

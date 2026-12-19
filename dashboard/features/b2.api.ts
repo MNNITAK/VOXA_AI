@@ -1,7 +1,9 @@
 /** B2: requests of the agent builder. */
 
-import { get, post, query } from "@/lib/api";
-import type { AgentConfig } from "@/lib/types";
+import { useRef, useState } from "react";
+
+import { api, get, post, query } from "@/lib/api";
+import type { Agent, AgentConfig } from "@/lib/types";
 
 export type Industry = "education" | "clinic" | "real_estate" | "retail" | "services" | "other";
 export type Purpose =
@@ -91,3 +93,23 @@ export const builder = {
     }),
   cancelCheck: (id: string) => post<QualityCheck>(`/builder/quality-checks/${id}/cancel`),
 };
+
+/**
+ * Saves a draft as one agent, however often it is tried: a save whose answer got
+ * lost is found again by its key, and then gets what was edited since.
+ */
+export function useSaveDraft(active: boolean): (config: AgentConfig) => Promise<Agent> {
+  const [key] = useState(() => `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const tried = useRef(false);
+  return async (config) => {
+    const again = tried.current;
+    tried.current = true;
+    const agent = await post<Agent>("/agents", {
+      name: config.name,
+      config,
+      is_active: active,
+      request_key: key,
+    });
+    return again ? api.agents.update(agent.id, { name: config.name, config }) : agent;
+  };
+}

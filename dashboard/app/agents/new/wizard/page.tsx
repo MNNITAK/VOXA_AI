@@ -15,7 +15,7 @@ import { Suspense, useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, Button, ButtonLink, Card, CardHeader, ErrorState, Skeleton, useToast } from "@/components/ui";
-import { builder, type Draft } from "@/features/b2.api";
+import { builder, useSaveDraft, type Draft } from "@/features/b2.api";
 import { QualityCheckPanel } from "@/features/b2.check";
 import { BuilderForm } from "@/features/b2.form";
 import { AgentReview, DraftNotes } from "@/features/b2.review";
@@ -44,13 +44,13 @@ function NewAgent() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const saveDraft = useSaveDraft(false);
 
   const save = async () => {
     if (!draft) return;
     setSaving(true);
     try {
-      const agent = await api.agents.create(draft.config.name, "", draft.config);
-      await api.agents.update(agent.id, { is_active: false });
+      const agent = await saveDraft(draft.config);
       router.replace(`/agents/new/wizard?agent=${agent.id}`);
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : t("page.saveFailed"), "danger");

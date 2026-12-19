@@ -22,10 +22,9 @@ import { ArrowRight, TriangleAlert } from "lucide-react";
 import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { FunnelPage } from "@/components/funnel/Steps";
 import { Button, ButtonLink, Spinner } from "@/components/ui";
-import { builder, type Draft } from "@/features/b2.api";
+import { builder, useSaveDraft, type Draft } from "@/features/b2.api";
 import { BuilderForm } from "@/features/b2.form";
 import { AgentReview, DraftNotes } from "@/features/b2.review";
-import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import { SessionProvider, useSession } from "@/lib/session";
 import type { Agent } from "@/lib/types";
@@ -38,6 +37,7 @@ export default function BuildPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [building, setBuilding] = useState(false);
+  const saveDraft = useSaveDraft(true);
   const [error, setError] = useState<string | null>(null);
   const [notReady, setNotReady] = useState<Agent | null>(null);
 
@@ -46,7 +46,7 @@ export default function BuildPage() {
     setBuilding(true);
     setError(null);
     try {
-      const agent = await api.agents.create(draft.config.name, "", draft.config);
+      const agent = await saveDraft(draft.config);
       // Refuse to walk someone into a demo that cannot speak.
       if (!agent.ready) {
         setNotReady(agent);

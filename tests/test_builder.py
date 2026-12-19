@@ -27,7 +27,7 @@ from control_plane.scheduler import loop
 from control_plane.tenancy import with_scope
 from core.config.prompt import build_system_prompt, missing_variables
 from core.config.settings import get_settings
-from core.providers.base import Usage
+from core.providers.base import ProviderError, Usage
 from tests.db import system_session
 from tests.isolation.conftest import _database, _no_network, a, b, sign_in  # noqa: F401
 
@@ -165,6 +165,47 @@ async def test_the_sixth_draft_of_a_day_is_refused(a, b, model):  # noqa: F811
     assert (await b.post(f"{API}/builder/draft", json={"about": ABOUT})).status_code == 200
 
 
+async def test_an_unreadable_answer_uses_up_a_draft(a, model):  # noqa: F811
+    model.draft = "Reply in plain text, as asked."
+    ask = {"about": ABOUT + " Reply in plain text."}
+    codes = [(await a.post(f"{API}/builder/draft", json=ask)).status_code for _ in range(7)]
+    assert codes == [200] * 5 + [429] * 2 and model.asked.count("draft") == 5
+
+
+async def test_a_draft_is_given_back_when_no_answer_came(a, model):  # noqa: F811
+    async def down(_):
+        raise ProviderError("503")
+
+    model.before = down
+    for _ in range(6):
+        answer = await a.post(f"{API}/builder/draft", json={"about": ABOUT})
+        assert (answer.status_code, answer.json()["drafts_left_today"]) == (200, 5)
+
+
+async def _ledger(workspace_id: str) -> float:
+    async with system_session() as session:
+        total = select(func.coalesce(func.sum(UsageLedger.amount), 0)).where(UsageLedger.workspace_id == workspace_id)
+        return float((await session.execute(total)).scalar_one())
+
+
+async def test_a_draft_cut_off_is_counted_and_charged(a, model, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(draft, "ANSWER_S", 0.2)
+    model.before = lambda _: asyncio.sleep(5)
+    answer = await a.post(f"{API}/builder/draft", json={"about": ABOUT})
+    assert (answer.status_code, answer.json()["drafts_left_today"]) == (200, 4)
+    assert await _ledger(a.workspace_id) > 0
+
+
+async def test_an_agent_is_made_once_per_key_and_switched_off(a, b):  # noqa: F811
+    config, _ = draft.compose(WizardAnswers(about=ABOUT, business_name="Asha"), {})
+    body = {
+        "name": config.name, "config": config.model_dump(mode="json"), "is_active": False, "request_key": "try-00001",
+    }
+    first, again, other = [(await c.post(f"{API}/agents", json=body)).json() for c in (a, a, b)]
+    assert first["is_active"] is False and first["id"] == again["id"] != other["id"]
+    assert [x["name"] for x in (await a.get(f"{API}/agents")).json()].count(config.name) == 1
+
+
 async def test_a_draft_needs_something_to_go_on(a):  # noqa: F811
     assert (await a.post(f"{API}/builder/draft", json={"industry": "clinic"})).status_code == 422
 
@@ -277,6 +318,16 @@ async def test_a_dead_provider_ends_the_check(a, model):  # noqa: F811
     got = await work(a, await start(a, calls=5))
     assert (got["status"], got["passed"], got["failed"]) == ("failed", 0, 0)
     assert "did not answer" in got["error"]
+
+
+async def test_answers_cut_off_count_towards_the_spend(a, model, monkeypatch):  # noqa: F811
+    from control_plane.builder import budget
+
+    monkeypatch.setattr(budget, "ANSWER_S", 0.2)
+    model.before = lambda _: asyncio.sleep(5)
+    got = await work(a, await start(a, calls=5))
+    assert got["status"] == "failed" and got["cost_usd"] > 0
+    assert await _ledger(a.workspace_id) == pytest.approx(got["cost_usd"], abs=1e-5)
 
 
 async def test_one_at_a_time_and_three_a_day(a, b, model):  # noqa: F811
