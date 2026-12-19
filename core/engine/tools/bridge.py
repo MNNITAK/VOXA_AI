@@ -50,6 +50,10 @@ NO_ANSWER = (
     "Do not try it again unless they ask you to."
 )
 WAITING = "The caller is still being asked to confirm this. Say nothing more about it and wait for their answer."
+IN_PROGRESS = (
+    "The caller said yes and it is already being carried out, so it cannot be stopped. Tell them that, and "
+    "do not say it was cancelled. You will be told the result."
+)
 REFUSED = "The caller said no, so it was not done. Ask what they would like instead."
 
 
@@ -128,6 +132,9 @@ class ConnectorBridge:
         self._refused = False
         self._running: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._done: dict[str, _Done] = {}
+        #: The last action the caller confirmed, and when its result came.
+        self._confirmed: asyncio.Task[dict[str, Any]] | None = None
+        self._confirmed_at = 0.0
         self._asked_again_at: float | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
@@ -207,7 +214,7 @@ class ConnectorBridge:
         pending = self._pending
         if pending is None:
             refused, self._refused = self._refused, False
-            return REFUSED if refused else "Nothing is waiting for confirmation."
+            return REFUSED if refused else self._confirmed_outcome()
         if not pending.replies:
             if pending.overlapped or pending.stale:
                 return self._repeat_question()
@@ -246,6 +253,8 @@ class ConnectorBridge:
             task = self._spawn(self._request(key, tool, arguments, token))
             self._running[key] = task
             task.add_done_callback(lambda _: self._running.pop(key, None))
+            if token:
+                self._confirmed = task
         try:
             # The caller may interrupt while it runs. It still happens, so its
             # result must still be remembered.
@@ -276,13 +285,28 @@ class ConnectorBridge:
             logger.warning("connector tool %s: no answer: %s", tool, type(exc).__name__)
             status = getattr(exc, "status", None)
             if not getattr(exc, "sent", True) or (status is not None and status < 500):
-                return {"status": "failed", "content": UNAVAILABLE}
-            result = {"status": "unknown", "content": NO_ANSWER}
-            window = REPEAT_WINDOW_S if token else LOST_WINDOW_S
+                result = {"status": "failed", "content": UNAVAILABLE}
+            else:
+                result = {"status": "unknown", "content": NO_ANSWER}
+                window = REPEAT_WINDOW_S if token else LOST_WINDOW_S
         # ``acted``: it changed something even though no confirmation was needed.
         if result.get("status") == "unknown" or (result.get("status") == "ok" and (token or result.get("acted"))):
             self._done[key] = _Done(str(result.get("content") or ""), self._clock(), window)
+        if token:
+            self._confirmed_at = self._clock()
         return result
+
+    def _confirmed_outcome(self) -> str:
+        """Nothing is waiting, perhaps because the caller said yes a moment ago and then "no wait"."""
+        task = self._confirmed
+        if task is not None and not task.done():
+            return IN_PROGRESS
+        if task is None or task.cancelled() or task.exception() or self._clock() - self._confirmed_at > LOST_WINDOW_S:
+            return "Nothing is waiting for confirmation."
+        return (
+            "The caller had already said yes and it was carried out at once, so nothing was cancelled. "
+            f"The result was: {task.result().get('content') or UNAVAILABLE}"
+        )
 
     def _report_late(self, tool: str, task: asyncio.Task[dict[str, Any]]) -> None:
         if not task.cancelled() and task.exception() is None:

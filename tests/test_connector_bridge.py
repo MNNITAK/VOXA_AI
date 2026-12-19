@@ -117,7 +117,7 @@ async def test_yes_to_the_readback_runs_it_once():
     talk.caller("Haan, bhej do")
     assert await talk.confirm() == "Done."
     assert talk.sends == ["hello"]
-    assert "Nothing is waiting" in await talk.confirm()
+    assert "Done." in await talk.confirm()  # the same result, not a second message
     assert talk.sends == ["hello"]
 
 
@@ -202,6 +202,39 @@ async def test_interrupting_a_running_action_neither_repeats_nor_hides_it():
     assert talk.sends == ["hello"]
     assert talk.notes == ["The action the caller confirmed (t.send) was done."]
     assert "already done" in await talk.send()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"status": "ok", "content": "Sent."},
+        {"status": "unknown", "content": "It may have gone through."},
+        {"status": "failed", "content": "It was refused."},
+    ],
+)
+async def test_a_no_after_the_yes_hears_what_really_happens(outcome):
+    """"Yes." - "No wait!" - the send has begun, so nobody may call it cancelled."""
+    talk = Conversation()
+    talk.backend.gate, talk.backend.result = asyncio.Event(), outcome
+    await talk.send()
+    talk.ask()
+    talk.caller("yes")
+    running = asyncio.create_task(talk.confirm())
+    await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    talk.caller("no wait")
+    during = await talk.confirm()
+    assert "already being carried out" in during and "cannot be stopped" in during
+    talk.backend.gate.set()
+    await asyncio.sleep(0.01)
+    for _ in range(2):
+        after = await talk.confirm()
+        assert outcome["content"] in after and "Nothing is waiting" not in after
+    assert talk.sends == ["hello"] and len(talk.notes) == 1
+    talk.now += LOST_WINDOW_S + 1
+    assert "Nothing is waiting" in await talk.confirm()
 
 
 async def test_a_lost_answer_is_reported_as_uncertain_and_not_retried():
