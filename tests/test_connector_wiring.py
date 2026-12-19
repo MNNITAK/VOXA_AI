@@ -273,6 +273,7 @@ async def test_a_readback_waits_for_the_reply_and_a_yes_runs_the_tool():
     await asyncio.sleep(0.2)
     session.caller_heard("haan")
     assert await _confirm(session) == "Sent."
+    assert 0 <= plane.bodies[1].pop("waited_s") < 60
     assert plane.bodies[1] == {"call_id": "c1", "confirmation_token": "t", "reply": "haan"}
 
 

@@ -110,7 +110,7 @@ class ConsentDesk:
         except ControlPlaneError as exc:
             logger.error("call %s: consent not recorded: %s", self._call_id, exc)
             return "It could not be recorded, so this number still gets no calls. Say so and apologise."
-        return "It is recorded. Tell the caller that Voxa may call this number again."
+        return "It is recorded. Tell the caller that we noted they agree to calls from Voxa again."
 
 
 async def _report_disclosure(client: ControlPlaneClient, call_id: str, call_token: str) -> None:

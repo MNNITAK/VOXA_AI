@@ -2,7 +2,7 @@
 
 A confirmation belongs to one call, one tool and one exact set of arguments.
 Its token goes to the worker, never to the model. It works once, only after
-the caller said yes, and only for a few minutes.
+the caller said yes, and only for a few minutes after they had heard it all.
 """
 
 from __future__ import annotations
@@ -19,7 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.db.models import PendingConfirmation
 from control_plane.tenancy import require_tenant_scope
 
+#: How long after the read-back has ended a yes still counts.
 TTL = timedelta(minutes=3)
+#: How long a read-back may take to be heard: a long one, spoken three times.
+MAX_OPEN = timedelta(minutes=15)
 
 
 def args_hash(args: dict[str, Any]) -> str:
@@ -66,7 +69,7 @@ async def request(
             readback=readback,
             token_hash=_hash(token),
             created_at=now,
-            expires_at=now + TTL,
+            expires_at=now + MAX_OPEN,
         )
     )
     return token
@@ -87,6 +90,11 @@ async def find(
 ) -> PendingConfirmation | None:
     stmt = select(PendingConfirmation).where(*_open(call_id, token, now)).with_for_update()
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+def too_late(pending: PendingConfirmation, waited_s: float | None, now: datetime) -> bool:
+    """``waited_s``: since the read-back ended. Without it, since it was written."""
+    return (timedelta(seconds=waited_s) if waited_s is not None else now - pending.created_at) > TTL
 
 
 async def consume(

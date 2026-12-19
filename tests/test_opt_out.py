@@ -296,7 +296,7 @@ async def test_an_opt_out_and_a_dial_at_the_same_moment(worlds):
 
 
 async def test_calls_are_allowed_again_only_by_the_number_itself(worlds):
-    here, phone = worlds[0], number()
+    (here, there), phone = worlds, number()
     await here.ask(phone, state=AttemptState.ENDED)
     await say(here, here.asked[0], confirmed=True)
     async with system_session() as session:
@@ -313,11 +313,40 @@ async def test_calls_are_allowed_again_only_by_the_number_itself(worlds):
         assert await suppression.consent_again(inbound.id, reply="Yes.", **ask)
     (listed,) = await rows(PlatformDnc, phone)
     assert listed.cleared_at is not None
-    assert ReasonCode.ON_DNC not in (await here.ask(phone)).reasons
+    assert ReasonCode.ON_DNC not in (await there.ask(phone)).reasons
+    assert ReasonCode.ON_DNC in (await here.ask(phone)).reasons, "caller ID can be forged"
+    (kept,) = await rows(DncEntry, phone)
+    assert (kept.workspace_id, kept.source, kept.call_id) == (here.workspace_id, "opt_out_confirmed", here.asked[0])
     # Asking for a stop once more blocks it again.
     async with system_session() as session:
         await suppression.block_platform(session, phone, source="admin", now=NOW)
     assert (await rows(PlatformDnc, phone))[0].cleared_at is None
+
+
+async def test_a_caller_does_not_lift_the_block_of_an_admin(worlds):
+    (here, there), phone = worlds, number()
+    await here.ask(phone, state=AttemptState.ENDED)
+    async with system_session() as session:
+        inbound = Call(
+            workspace_id=there.workspace_id, direction="inbound", phone_number=phone, status="in_progress"
+        )
+        session.add(inbound)
+        await suppression.block_platform(session, phone, source="admin", now=NOW)
+    # Not even by opting out first, to make the entry their own.
+    await say(here, here.asked[0], confirmed=True)
+    with with_scope(there.workspace_id):
+        assert await suppression.consent_again(inbound.id, question="May Voxa call again?", reply="Yes.", now=NOW)
+    (listed,) = await rows(PlatformDnc, phone)
+    assert (listed.source, listed.cleared_at) == ("admin", None)
+    async with system_session() as session:
+        assert await suppression.clear_platform(session, phone, reason="checked", now=NOW)
+    # Once it is lifted, an opt-out counts again; one without a workspace leaves no entry.
+    async with system_session() as session:
+        await suppression.block_platform(session, phone, source="opt_out_confirmed", now=NOW)
+    with with_scope(there.workspace_id):
+        assert await suppression.consent_again(inbound.id, question="May Voxa call again?", reply="Yes.", now=NOW)
+    assert (await rows(PlatformDnc, phone))[0].cleared_at is not None
+    assert await rows(DncEntry, phone) == []
 
 
 # -- DND register ------------------------------------------------------------ #
