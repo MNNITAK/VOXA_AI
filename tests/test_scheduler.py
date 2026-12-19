@@ -12,6 +12,7 @@ import itertools
 import os
 import signal
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -25,7 +26,6 @@ from control_plane.briefs import cancel as cancelling  # noqa: E402
 from control_plane.briefs import analysis, completion, lifecycle, service, settle  # noqa: E402
 from control_plane.briefs.cancel import cancel_and_hang_up  # noqa: E402
 from control_plane.compliance.gate import Decision, ReasonCode  # noqa: E402
-from control_plane.compliance.gate import can_dial as real_gate  # noqa: E402
 from control_plane.compliance.permit import DialPermit  # noqa: E402
 from control_plane.db import session as db_session  # noqa: E402
 from control_plane.db.models import (  # noqa: E402
@@ -70,7 +70,10 @@ from core.sim import HangUp, LoopClock, ScriptedAgent, ScriptedCaller, in_virtua
 from core.sim.vtime import DEFAULT_START, real_io  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
+from tests.compliance_world import roomy  # noqa: E402
 from tests.db import system_session  # noqa: E402
+from tests.gate import SHARED_DID  # noqa: E402
+from tests.gate import allow as open_gate  # noqa: E402
 
 IST = "Asia/Kolkata"
 NOON = datetime(2026, 1, 5, 12, 0, tzinfo=ZoneInfo(IST))
@@ -88,6 +91,9 @@ async def _ready(monkeypatch):
         return None
 
     monkeypatch.setattr(call_service, "_require_ready", ready)
+    # Who may be called when is tested in test_compliance_gate.py, through this dialer.
+    monkeypatch.setattr(dialer, "can_dial", open_gate)
+    roomy(monkeypatch)
 
 
 @pytest.fixture
@@ -296,6 +302,15 @@ async def test_browser_and_inbound_calls_never_take_the_personal_reserve(monkeyp
             for n in range(6)
         ]
         session.add_all(waiting)
+        await session.flush()
+        (await session.get(Workspace, place[0])).trust_level = "approved"
+        session.add_all(  # let in by start_web_call()
+            UsageLedger(
+                workspace_id=place[0], day=NOON.date(), source_kind="web_call", source_id=call.id,
+                category="seconds", pool="approved", amount=300,
+            )
+            for call in waiting
+        )
 
     async def connect(call_id):
         with with_scope(place[0]):
@@ -357,8 +372,8 @@ async def test_workspaces_take_turns_for_the_last_line(monkeypatch, clock, perso
 async def test_a_call_that_is_not_personal_after_all_cannot_use_the_reserve(monkeypatch, clock):
     """The phone was un-verified after the brief was made."""
     async def not_own(session, request):
-        decision = await real_gate(session, request)
-        return Decision("allow", effective_purpose="service", permit=decision.permit)
+        decision = await open_gate(session, request)
+        return replace(decision, effective_purpose="service")
 
     gate(monkeypatch, not_own)
     place = await make_workspace()
@@ -412,7 +427,7 @@ async def test_fire_now_ignores_the_schedule_but_not_the_gate(monkeypatch, clock
         place, kind="followup", at=tomorrow, schedule={"window": {"start": "07:00", "end": "08:00"}}
     )
     later = Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=NOON + timedelta(hours=20))
-    gate(monkeypatch, later, real_gate)
+    gate(monkeypatch, later, open_gate)
     with fake_telephony(clock=clock) as fake, with_scope(place[0]):
         refused = await fire_now(brief_id, clock=clock)
         assert (refused.status, refused.reasons) == ("deferred", ("OUTSIDE_HOURS",))
@@ -448,7 +463,7 @@ async def test_a_deferred_brief_leaves_no_trace_and_waits(monkeypatch, clock):
     place = await make_workspace()
     brief_id = await make_brief(place, kind="followup")
     opens = NOON + timedelta(hours=21)
-    gate(monkeypatch, Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=opens), real_gate)
+    gate(monkeypatch, Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=opens), open_gate)
     with fake_telephony(clock=clock) as fake:
         await Dialer(clock=clock).drain()
         brief = await brief_of(brief_id)
@@ -505,7 +520,7 @@ async def test_one_error_does_not_end_a_brief_the_gate_put_off(monkeypatch, cloc
         raise RuntimeError("the database is away")
 
     tomorrow = NOON + timedelta(hours=12)
-    gate(monkeypatch, Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=tomorrow), broken, broken, real_gate)
+    gate(monkeypatch, Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=tomorrow), broken, broken, open_gate)
     with fake_telephony(clock=clock) as fake:
         await Dialer(clock=clock).drain()
         clock.set(tomorrow)
@@ -585,7 +600,7 @@ async def test_bad_briefs_do_not_hold_up_the_others(monkeypatch, clock):
     async def broken(session, request):
         if request.brief_id == unlucky:
             raise RuntimeError("boom")
-        return await real_gate(session, request)
+        return await open_gate(session, request)
 
     gate(monkeypatch, broken)
     with fake_telephony(clock=clock, default=Dial(ring_s=0)) as fake:
@@ -1233,7 +1248,7 @@ async def test_the_plan_carries_the_brief_and_discloses_the_ai(clock):
     assert (plan.purpose, plan.principal, plan.outbound_trunk_id) == ("service", "third_party", "ST_own")
     assert plan.max_duration_s <= 600 and plan.call_token
     # Your own wake-up comes from the shared number and may skip the notice.
-    assert (plans[own].first_message, plans[own].caller_id_e164, plans[own].principal) == (None, None, "user")
+    assert (plans[own].first_message, plans[own].caller_id_e164, plans[own].principal) == (None, SHARED_DID, "user")
 
 
 @pytest.mark.parametrize("kind", ["wakeup", "followup"])
@@ -1562,7 +1577,7 @@ async def test_an_edit_waits_for_a_claim_that_has_not_committed(monkeypatch, clo
             editing.append(asyncio.create_task(edit(place, series, clock, phone=new)))
             await asyncio.sleep(0.5)  # the edit waits for the claim's lock now
             assert not editing[0].done()
-        return await real_gate(session, request)
+        return await open_gate(session, request)
 
     gate(monkeypatch, slow)
     with fake_telephony(clock=clock) as fake:
@@ -1658,7 +1673,8 @@ async def test_every_loop_is_watched(monkeypatch, stuck):
     }[stuck]
     monkeypatch.setattr(owner, name, hang)
     monkeypatch.setattr(loop, "Pulse", Watched)
-    silent = {"jobs", "notify"} if stuck in ("jobs", "notify") else {stuck}
+    runners = {"jobs", "slow_jobs", "notify"}  # one class
+    silent = runners if stuck in runners else {stuck}
     with fake_telephony():
         running = asyncio.create_task(loop.run_background(stop))
         async with asyncio.timeout(20):

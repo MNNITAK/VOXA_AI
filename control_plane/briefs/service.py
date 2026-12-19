@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import completion, occurrences
 from control_plane.briefs.cancel import cancel_and_hang_up
+from control_plane.compliance.gate import own_phones
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -33,6 +34,7 @@ from control_plane.db.models import (
     UserPhone,
     UserProfile,
     WebhookSubscription,
+    Workspace,
 )
 from control_plane.events.types import EventType
 from control_plane.services import calls
@@ -53,6 +55,7 @@ from core.briefs.contract import (
     next_brief_status,
 )
 from core.briefs.schedule import next_occurrence
+from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 from core.utils.jsonsafe import json_safe
 
@@ -63,7 +66,7 @@ BRIEF_DUE = "brief_due"
 
 #: Keys the platform makes itself (§4.3). A client that could use one could keep
 #: a recall or an occurrence from being created.
-SYSTEM_KEYS = ("recall:", "snooze:", "occ:", "retry:", "next:", "rerun:")
+SYSTEM_KEYS = ("recall:", "snooze:", "occ:", "retry:", "next:", "rerun:", "callme:")
 
 #: How far in the past ``run_at`` may be: clocks differ and forms take a while.
 LATE_OK = timedelta(minutes=2)
@@ -544,6 +547,55 @@ async def rerun(
     return await create(session, again, user_id=user_id, schedule=True, clock=clock, system_key=True)
 
 
+#: A call-me that could not be placed by then is of no use any more.
+CALL_ME_FOR = timedelta(minutes=10)
+CALL_ME_S = 600
+
+
+async def call_me(
+    session: AsyncSession, *, user_id: str | None, phone_id: str | None = None, clock: Clock = system_clock
+) -> tuple[CallBrief, bool]:
+    """The user's own assistant rings them now, on a phone they have verified (§10).
+
+    While one is under way, that one is returned: a second click must not ring twice.
+    """
+    now = clock.now()
+    workspace = (await session.execute(select(Workspace))).scalar_one_or_none()
+    phones = await own_phones(session, workspace, now) if workspace and user_id == workspace.owner_user_id else []
+    if phone_id:
+        phones = [phone for phone in phones if phone.id == phone_id]
+        if not phones:
+            raise NotFound(f"you have no verified phone {phone_id}")
+    if not phones:
+        raise Conflict("verify your phone number first; then your assistant can call you")
+
+    profile = (await session.execute(select(UserProfile))).scalar_one_or_none()
+    if profile is None or not profile.personal_agent_id:
+        raise Conflict("you have no personal assistant; choose one in your settings")
+
+    await _lock_key(session, "callme")
+    earlier = (
+        await session.execute(
+            select(CallBrief).where(CallBrief.idempotency_key.like("callme:%")).order_by(CallBrief.created_at.desc())
+        )
+    ).scalars().all()
+    if earlier and not BriefStatus(earlier[0].status).is_terminal:
+        return earlier[0], False
+    spec = BriefCreate.model_validate({
+        "kind": "scheduled_intent",
+        "target": {"phone": phones[0].e164},
+        "agent_id": profile.personal_agent_id,
+        "objective": "The owner of this account has just asked you to call them. Greet them and help with what they ask.",
+        "constraints": {"max_duration_s": CALL_ME_S, "disclose_ai": False},
+        "schedule": {
+            "timezone": workspace.timezone or get_settings().default_timezone,
+            "expires_at": now + CALL_ME_FOR, "retries": {"max": 0},
+        },
+        "idempotency_key": f"callme:{len(earlier) + 1}",
+    })
+    return await create(session, spec, user_id=user_id, created_by="user", schedule=True, clock=clock, system_key=True)
+
+
 # --------------------------------------------------------------------------- #
 #  Read
 # --------------------------------------------------------------------------- #
@@ -563,6 +615,7 @@ __all__ = [
     "Invalid",
     "NotFound",
     "attempts",
+    "call_me",
     "cancel",
     "create",
     "follow_up_spec",

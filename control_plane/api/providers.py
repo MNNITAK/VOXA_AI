@@ -6,9 +6,7 @@ suits a language; anything that shows or exercises the keys is under ``/admin``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -19,12 +17,12 @@ from control_plane.api.deps import Scope
 from control_plane.api.schemas import ChainTestRequest, ProviderProfileIn
 from control_plane.db.models import ProviderProfile
 from control_plane.db.session import get_session
+from control_plane.metering import probes
 from control_plane.services import credentials as credential_service
 from control_plane.tenancy.queries import locate
 from core.config import languages
 from core.config.enums import Modality
 from core.providers import registry
-from core.providers.base import Message, VoiceSettings
 from core.providers.chain import BREAKERS
 
 logger = logging.getLogger(__name__)
@@ -116,17 +114,12 @@ async def list_voices(
             else f"voices from '{provider}' are not available",
         )
 
-    instance = registry.get_class(Modality.TTS, provider)(
-        credential=secret, **resolver.options_for(provider)
-    )
     try:
-        voices = await instance.list_voices(language)
+        voices = await probes.voices(provider, secret, resolver.options_for(provider), language)
     except Exception as exc:  # noqa: BLE001
         logger.warning("listing %s voices failed: %s", provider, exc)
         detail = f"provider error: {exc}" if scope.is_platform_admin else "the provider did not answer"
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail) from exc
-    finally:
-        await instance.aclose()
 
     return [
         {
@@ -181,45 +174,15 @@ async def test_chain(
             results.append({**entry, "ok": False, "error": "no credential stored"})
             continue
 
-        instance = registry.get_class(modality, link.provider)(
-            credential=secret,
-            model=link.model,
-            **{**resolver.options_for(link.provider), **registry.link_options(link)},
+        results.append(
+            {
+                **entry,
+                **await probes.try_link(
+                    modality, link, secret, resolver.options_for(link.provider),
+                    sample=payload.sample, language=payload.language,
+                ),
+            }
         )
-        started = time.perf_counter()
-
-        try:
-            detail = await asyncio.wait_for(
-                _probe(modality, instance, payload), timeout=link.timeout_ms / 1000
-            )
-            results.append(
-                {
-                    **entry,
-                    "ok": True,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                    **detail,
-                }
-            )
-        except asyncio.TimeoutError:
-            results.append(
-                {
-                    **entry,
-                    "ok": False,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "error": f"timed out after {link.timeout_ms}ms",
-                }
-            )
-        except Exception as exc:  # noqa: BLE001
-            results.append(
-                {
-                    **entry,
-                    "ok": False,
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "error": str(exc),
-                }
-            )
-        finally:
-            await instance.aclose()
 
     healthy = [r for r in results if r.get("ok")]
     return {
@@ -231,40 +194,6 @@ async def test_chain(
         "resilient": len(healthy) >= 2,
         "effective_primary": healthy[0]["provider"] if healthy else None,
     }
-
-
-async def _probe(modality: Modality, instance: Any, payload: ChainTestRequest) -> dict[str, Any]:
-    """Make one real request against a provider and summarise the result."""
-    if modality is Modality.LLM:
-        response = await instance.generate(
-            [
-                Message(role="system", content="Reply with exactly: OK"),
-                Message(role="user", content="Say OK"),
-            ],
-            max_tokens=16,
-            temperature=0.0,
-        )
-        return {"sample": response.text.strip()[:120], "model": response.model}
-
-    if modality is Modality.TTS:
-        chunk = await instance.synthesize(
-            payload.sample,
-            voice=VoiceSettings(sample_rate=24_000),
-            language=payload.language,
-        )
-        return {
-            "audio_bytes": len(chunk.data),
-            "audio_ms": round(chunk.duration_ms, 1),
-            "sample_rate": chunk.fmt.sample_rate,
-        }
-
-    # STT: opening a stream proves credentials and connectivity without
-    # needing us to fabricate speech audio.
-    stream = await instance.start_stream(
-        language=payload.language, sample_rate=16_000, detect_language=False
-    )
-    await stream.stop_stream()
-    return {"stream": "opened"}
 
 
 # --------------------------------------------------------------------------- #

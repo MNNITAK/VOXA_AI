@@ -13,6 +13,8 @@ sip_requested, silent for    It may have rung: ``unknown``. Counts as an
 10 minutes, no room          attempt and is never dialled again.
 A live call without a        The worker died: failed, ``worker_lost``.
 heartbeat, and no room
+A live call 30 s past its    The same, and the room is deleted whatever else
+longest duration             is known: nothing is booked for more.
 Queued or scheduled, with    Failed, ``expired``. Nothing would dial it.
 no brief that is waiting
 Cancelled, but the room      The room is deleted again: the first try may
@@ -66,8 +68,10 @@ _left_over: dict[str, float] = {}
 HEARTBEAT_STALE_S = 90.0
 #: For calls that never sent one: a worker that died early, or an old one.
 SILENT_S = 600.0
-#: Past the longest possible call by this much, a room proves nothing.
-OVERDUE_GRACE_S = 600.0
+#: Past its longest duration by this much, a call is over and its room goes: the
+#: worker would have ended it in time. Nothing else ends a browser or an inbound
+#: call whose worker died. With the loop's 30 s it runs on for a minute at most.
+OVERDUE_GRACE_S = 30.0
 #: How long a brief waits for the SIP code or the analysis after its call.
 DECISION_S = 600.0
 BATCH = 100
@@ -187,6 +191,13 @@ async def _finish_analyses() -> int:
     return done
 
 
+def _longest():
+    """SQL: how long the call was allowed to last, in seconds."""
+    return func.coalesce(
+        Call.call_metadata["plan"]["max_duration_s"].as_float(), float(get_settings().max_call_seconds)
+    )
+
+
 async def _settle_briefs(now: datetime) -> int:
     with system_scope("scheduler.reconcile"):
         async with session_scope() as session:
@@ -255,6 +266,12 @@ def _stale(now: datetime):
                     silent,
                 ),
                 and_(
+                    Call.status == CallStatus.IN_PROGRESS,
+                    func.coalesce(Call.answered_at, Call.started_at)
+                    + func.make_interval(0, 0, 0, 0, 0, 0, _longest())
+                    < before(OVERDUE_GRACE_S),
+                ),
+                and_(
                     Call.attempt_id.is_(None),
                     Call.status.in_((CallStatus.QUEUED, CallStatus.SCHEDULED)),
                     func.coalesce(Call.scheduled_at, Call.created_at) < before(GRACE_LAUNCHED_S + SILENT_S),
@@ -278,23 +295,31 @@ async def _settle(call_id: str, rooms: Rooms, clock: Clock) -> bool:
         room = call.room_name or build_room_name(call.id)
         undialled = attempt is not None and attempt.state in _UNDIALLED
         queued = attempt is None and call.status in (CallStatus.QUEUED, CallStatus.SCHEDULED)
-        since = call.started_at or call.created_at
+        in_progress = call.status == CallStatus.IN_PROGRESS
+        since = (call.answered_at if in_progress else None) or call.started_at or call.created_at
+        plan = (call.call_metadata or {}).get("plan") or {}
+        longest = float(plan.get("max_duration_s") or get_settings().max_call_seconds)
+        beat_at = call.last_heartbeat_at
         beating = call.last_heartbeat_at is not None and (
             clock.now() - call.last_heartbeat_at <= timedelta(seconds=HEARTBEAT_STALE_S)
         )
+    overdue = clock.now() - since > timedelta(seconds=longest + OVERDUE_GRACE_S)
+    exists: bool | None = False
     if not undialled and not queued:
-        if beating:
+        if beating and not (overdue and in_progress):
             return False
         exists = await rooms.room_exists(room)
-        overdue = clock.now() - since > timedelta(
-            seconds=get_settings().max_call_seconds + OVERDUE_GRACE_S
-        )
         waiting_for_sip = attempt is not None and attempt.state == AttemptState.SIP_REQUESTED
         if not overdue and (exists or (exists is None and not waiting_for_sip)):
             # Somebody may still be talking, or LiveKit could not say.
             return False
 
     now = clock.now()
+    # A room that is still there was paid for until now. Without one, it ended at the
+    # last heartbeat; if that is not known either, when its time was up.
+    ended_at = now if exists else min(now, since + timedelta(seconds=longest + OVERDUE_GRACE_S))
+    if exists is False:
+        ended_at = beat_at or ended_at
     async with session_scope() as session:
         call, attempt, _ = await lifecycle.lock_call(session, call_id)
         if call is None or _fingerprint(call, attempt) != seen:
@@ -304,7 +329,7 @@ async def _settle(call_id: str, rooms: Rooms, clock: Clock) -> bool:
         elif queued:
             await _end(session, call, CallStatus.FAILED, "expired", now)
         elif call.status == CallStatus.IN_PROGRESS:
-            await _end(session, call, CallStatus.FAILED, lifecycle.WORKER_LOST, now)
+            await _end(session, call, CallStatus.FAILED, lifecycle.WORKER_LOST, now, ended_at=ended_at)
         else:
             await _end(session, call, CallStatus.FAILED, lifecycle.UNKNOWN_OUTCOME, now)
         logger.warning("call %s reconciled: %s (%s)", call.id, call.status, call.ended_reason)
@@ -324,7 +349,9 @@ def _fingerprint(call: Call, attempt: BriefAttempt | None) -> tuple:
     )
 
 
-async def _end(session, call: Call, status: CallStatus, reason: str, now: datetime) -> None:
+async def _end(
+    session, call: Call, status: CallStatus, reason: str, now: datetime, *, ended_at: datetime | None = None
+) -> None:
     if call.direction == CallDirection.WEB and call.status == CallStatus.QUEUED:
         # The browser never connected, so there was no call.
         status, reason = CallStatus.CANCELED, "never_connected"
@@ -339,6 +366,6 @@ async def _end(session, call: Call, status: CallStatus, reason: str, now: dateti
             lifecycle.WORKER_LOST: "the voice worker stopped reporting",
             lifecycle.UNKNOWN_OUTCOME: "nobody reported how this call went",
         }.get(reason),
-        ended_at=call.last_heartbeat_at,
+        ended_at=ended_at or call.last_heartbeat_at,
         now=now,
     )

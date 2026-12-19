@@ -29,7 +29,7 @@ from control_plane.db.models import (
     UserProfile,
     Workspace,
 )
-from control_plane.services.plans import runnable_config, without_plan
+from control_plane.services.plans import runnable_config, with_call_rules, without_plan
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
 from core.briefs.plan import CallGuards, CallPlan
@@ -164,6 +164,7 @@ def compile_call_plan(
     workspace: Workspace,
     effective_purpose: Purpose,
     max_call_seconds: int,
+    transfers_enabled: bool = True,
 ) -> CallPlan:
     """Everything the worker needs for this attempt. Raises ValueError on a bad spec."""
     spec = BriefCreate.model_validate(brief.spec)
@@ -179,7 +180,7 @@ def compile_call_plan(
         config.variables, {k: v for k, v in contact_facts.items() if v}, spec.context.facts
     )
     spec.target.name = contact_facts["name"] or None
-    labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self)
+    labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self) if transfers_enabled else []
     config = _with_tools(config, can_transfer=bool(labels))
     can_transfer = any(tool.name == _TRANSFER for tool in config.tools)
 
@@ -293,12 +294,14 @@ async def plan_for(
                 workspace=workspace,
                 effective_purpose=purpose,
                 max_call_seconds=get_settings().max_call_seconds,
+                transfers_enabled=get_settings().transfers_enabled,
             )
         config = AgentConfig.model_validate(plan.agent_config)
     except ValueError as exc:  # pydantic's ValidationError is one, and quotes its input
         raise CannotCompile("INVALID_BRIEF", f"the brief cannot be read: {unreadable(exc)}") from None
     # Checked when it dials: the owner may have stopped being an admin since.
     config = await runnable_config(session, workspace, config)
+    config = with_call_rules(config)
     if not stored:  # launch() has added them
         config = await with_connector_tools(session, call, config)
     plan.agent_config = config.model_dump(mode="json")

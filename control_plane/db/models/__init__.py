@@ -49,6 +49,8 @@ from control_plane.db.models.events import (
     WebhookSubscription,
 )
 from control_plane.db.models.jobs import Job, RateLimit, SystemFlag
+from control_plane.db.models.knowledge import AgentFactSheet, KnowledgeChunk, KnowledgeSource
+from control_plane.db.models.leads import FollowUpRun, Lead, LeadPolicy, LeadScoreHistory
 from control_plane.db.models.personal import (
     DeferredBatch,
     DeferredTaskRun,
@@ -58,6 +60,7 @@ from control_plane.db.models.personal import (
     UserPhone,
     UserProfile,
 )
+from control_plane.db.models.sim import SimResult, SimRun
 from control_plane.db.models.usage import UsageLedger
 from control_plane.db.models.vad import VadChunk, VadSession
 
@@ -66,6 +69,7 @@ __all__ = [
     "PLATFORM_WORKSPACE_ID",
     "Agent",
     "Base",
+    "AgentFactSheet",
     "BriefAttempt",
     "Call",
     "CallBrief",
@@ -81,7 +85,13 @@ __all__ = [
     "DncEntry",
     "DndRegistry",
     "Event",
+    "FollowUpRun",
     "Job",
+    "KnowledgeChunk",
+    "KnowledgeSource",
+    "Lead",
+    "LeadPolicy",
+    "LeadScoreHistory",
     "Note",
     "OAuthState",
     "PendingConfirmation",
@@ -91,6 +101,8 @@ __all__ = [
     "PlatformMixin",
     "ProviderProfile",
     "RateLimit",
+    "SimResult",
+    "SimRun",
     "SystemFlag",
     "Task",
     "TimestampMixin",

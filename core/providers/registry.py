@@ -180,6 +180,11 @@ def build_chain(
     if not valid:
         raise LookupError(f"no registered {modality} providers in chain: {[l.provider for l in chain.links]}")
 
+    # A link without a key can only fail, and a failed link is not harmless: after
+    # the primary drops, a chain pinned to its keyless backup never returns.
+    if usable := [l for l in valid if resolver.get(l.provider, str(modality))]:
+        valid = usable
+
     effective = chain.model_copy(update={"links": valid})
     factory: Callable[[ProviderLink], Any] = lambda link: build(modality, link, resolver)
     return ProviderChainRuntime(effective, modality, factory, observer=observer)

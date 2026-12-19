@@ -35,6 +35,7 @@ ENGINE_READY = {"json_schema", "connector_tool"} <= set(ToolConfig.model_fields)
 async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -> list[dict[str, Any]]:
     """``ToolConfig`` fields of every connector tool to offer, plus the builtins they need."""
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
+        await accounts.ensure_internal(session, user_id=call.principal_user_id)
         found = accounts.tools_of(await accounts.list_accounts(session))
         if not found:
             return []

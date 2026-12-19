@@ -23,4 +23,5 @@ merged (to `integration`), blocked.
 | F2 scheduler | `feat/f2-scheduler` | merged | 2475 tests; edits of series, retries and reserved lines reviewed |
 | F3 compliance gate | `feat/f3-compliance-gate` | changes required | transfers, opt-out wording, inbound admission, safe default pools; merges after F2 |
 | F5 briefs and events | `feat/f5-briefs-events`, `fix/f5-followups` | merged | 1914 tests; fair job queue, dead-event replay and action caps done; no dashboard pages for briefs, webhooks or notices yet |
-| Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
+| F8 inbound routing | `feat/f8-inbound-routing` | in review | caller-ID routing behind a PIN, info agent, call-me, self-test; migration 0020; merges after F3 |
+| Vobiz inbound | — | works | calls reach the worker since 2026-12-19; outage guide in scripts/diagnose_inbound.md |

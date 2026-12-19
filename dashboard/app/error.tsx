@@ -20,7 +20,7 @@ export default function PageError({ error, reset }: { error: Error; reset: () =>
         <Button variant="primary" onClick={reset}>
           {t("common.retry")}
         </Button>
-        <ButtonLink href="/">{t("soon.backHome")}</ButtonLink>
+        <ButtonLink href="/">{t("common.backHome")}</ButtonLink>
       </div>
     </div>
   );

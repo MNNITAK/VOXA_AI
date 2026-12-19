@@ -717,7 +717,6 @@ async def test_a_spawned_task_keeps_the_scope_it_was_started_in(mine, theirs):
 #: systems, names, and append-only logs that only record an id.
 NOT_REFERENCES = {
     "brief_attempts": {"dispatch_id", "sip_call_id", "audit_id"},
-    "call_briefs": {"lead_id"},  # leads do not exist yet; C2 adds the table and the entry
     "compliance_audit": {"brief_id", "attempt_id", "call_id"},
     "connector_accounts": {"connector_id", "external_account_id"},
     "events": {"subject_id"},
@@ -745,7 +744,8 @@ def test_every_id_column_is_checked_or_explained():
 
 def test_child_tables_carry_their_workspace():
     for table in ("campaign_contacts", "vad_chunks", "vad_sessions", "brief_attempts",
-                  "webhook_deliveries", "deferred_task_runs"):
+                  "webhook_deliveries", "deferred_task_runs", "lead_score_history",
+                  "followup_runs", "knowledge_chunks", "sim_results"):
         assert not Base.metadata.tables[table].c.workspace_id.nullable
 
 
@@ -755,6 +755,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/api/hooks.py": "finding the account a signed provider message is about",
     "control_plane/api/internal.py": "finding the call a monitor message is about",
     "control_plane/api/monitor.py": "whether a stream's account is still active",
+    "control_plane/compliance/suppression.py": "an opt-out stops every workspace's calls to a number",
     "control_plane/connectors/executor.py": "finding the call a tool request is about",
     "control_plane/events/dispatcher.py": "events of every workspace; each is fanned out in its own scope",
     "control_plane/events/receipts.py": "receipts of incoming webhooks belong to the platform",
@@ -767,13 +768,19 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/scheduler/recurrence.py": "finding series with an occurrence near",
     "control_plane/metering/lines.py": "counting live calls",
     "control_plane/metering/llm.py": "reads the type to decide who pays; enters no scope",
+    "control_plane/metering/brakes.py": "the kill switch and the last hour's spending are the platform's",
+    "control_plane/metering/probes.py": "admin tests are the platform's own spending",
+    "control_plane/metering/pools.py": "a global pool is the total of every workspace",
     "control_plane/services/live_events.py": "whose event a notification names",
     "control_plane/security/pin.py": "wrong PINs of one user, whichever call they were on",
     "control_plane/security/ratelimit.py": "counters belong to no workspace",
     "control_plane/services/plans.py": "whether the workspace's owner is an admin",
+    "control_plane/services/routing.py": "whose phone is calling is not known before it is found",
+    "control_plane/services/selftest.py": "heartbeats and the route of a call belong to the platform",
     "scripts/check_call.py": "operator tool",
     "scripts/claim_default_workspace.py": "operator tool",
     "scripts/make_admin.py": "operator tool",
+    "scripts/inbound_number.py": "operator tool",
 }
 
 

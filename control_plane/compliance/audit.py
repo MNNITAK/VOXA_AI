@@ -14,6 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import ComplianceAudit
 
+#: Bumped whenever the set or order of checks changes; stored on every audit row.
+GATE_VERSION = "f3-2"
+
 
 async def record_decision(
     session: AsyncSession,
@@ -27,7 +30,7 @@ async def record_decision(
     exempt: bool,
     checks: list[dict[str, Any]],
     actor: str,
-    gate_version: str,
+    gate_version: str = GATE_VERSION,
     brief_id: str | None = None,
     attempt_id: str | None = None,
     call_id: str | None = None,

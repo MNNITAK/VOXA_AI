@@ -13,8 +13,9 @@ stores, so a leak is recognisable wherever it surfaces.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any
@@ -64,6 +65,43 @@ def register(name: str, resource: Resource) -> None:
     if name in RESOURCE_FACTORIES:
         raise ValueError(f"isolation resource {name!r} registered twice")
     RESOURCE_FACTORIES[name] = resource
+
+
+# --------------------------------------------------------------------------- #
+#  Features in progress (§15.3): tests/isolation/resources
+# --------------------------------------------------------------------------- #
+
+#: Everything the features will register, built or not.
+PLANNED: dict[str, Resource] = {}
+#: Their routes without an id in the path, and what keeps tenants apart.
+PLANNED_WITHOUT_ID: dict[tuple[str, str], str] = {}
+
+
+def _is_built(method: str, path: str) -> bool:
+    from control_plane.api.planned import unbuilt_routes
+
+    return (method, _shape(path)) not in {(m, _shape(p)) for m, p in unbuilt_routes()}
+
+
+def _shape(path: str) -> str:
+    return re.sub(r"{[^}]+}", "{id}", path.split("?")[0])
+
+
+def plan(name: str, resource: Resource) -> None:
+    """Register what is built of ``resource``; the rest follows by itself."""
+    PLANNED[name] = resource
+    routes = tuple(r for r in resource.routes if _is_built(*r))
+    listings = tuple(u for u in resource.listings if _is_built("GET", u))
+    if routes or listings:
+        register(name, replace(resource, routes=routes, listings=listings))
+
+
+def plan_without_id(*routes: tuple[str, str], why: str) -> None:
+    PLANNED_WITHOUT_ID.update(dict.fromkeys(routes, why))
+
+
+def built_without_id() -> set[tuple[str, str]]:
+    return {route for route in PLANNED_WITHOUT_ID if _is_built(*route)}
 
 
 # --------------------------------------------------------------------------- #
@@ -176,7 +214,7 @@ register(
     "number",
     Resource(
         factory=create_number,
-        routes=(("PATCH", f"{API}/numbers/{{id}}"),),
+        routes=(("PATCH", f"{API}/numbers/{{id}}"), ("GET", f"{API}/numbers/{{id}}/selftest")),
         listings=(f"{API}/numbers",),
         path_params=("number_id",),
         bodies={("PATCH", f"{API}/numbers/{{id}}"): {"label": "taken over"}},
@@ -376,3 +414,60 @@ register(
         public_names={"connector_id": "weather"},
     ),
 )
+
+
+# --------------------------------------------------------------------------- #
+#  Compliance (F3)
+# --------------------------------------------------------------------------- #
+
+
+async def create_dnc_entry(client: AsyncClient) -> str:
+    """With the decision, the consent and the spending a call to this number leaves behind."""
+    from control_plane.db.models import ComplianceAudit, ConsentRecord, UsageLedger
+    from control_plane.metering.ledger import ledger_day
+
+    number, now = phone(), datetime.now(UTC)
+    audit = ComplianceAudit(
+        phone=number, kind="dial", verdict="block", reason_codes=["ON_DNC"], actor=CANARY, gate_version="test"
+    )
+    consent = ConsentRecord(phone=number, kind="marketing", status="withdrawn", evidence={"reply": CANARY})
+    usage = UsageLedger(
+        day=ledger_day(now), pool="self", category="usd", amount=0.01, source_kind="call",
+        source_id=f"{CANARY}{number}",
+    )
+    for row in (audit, consent, usage):
+        row.workspace_id = (await client.get(f"{API}/me")).json()["workspace"]["id"]
+        async with _system_session() as session:
+            session.add(row)
+    made = await client.post(f"{API}/compliance/dnc", json={"phone": number, "reason": CANARY})
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+def _system_session():
+    from tests.db import system_session
+
+    return system_session()
+
+
+register(
+    "dnc_entry",
+    Resource(
+        factory=create_dnc_entry,
+        routes=(
+            ("DELETE", f"{API}/compliance/dnc/{{id}}"),
+            ("POST", f"{API}/compliance/dnc/{{id}}/consent"),
+        ),
+        bodies={("POST", f"{API}/compliance/dnc/{{id}}/consent"): {"method": "written", "evidence": "They wrote to us."}},
+        listings=(
+            f"{API}/compliance/dnc",
+            f"{API}/compliance/audit",
+            f"{API}/compliance/consents",
+            f"{API}/usage",
+        ),
+        path_params=("entry_id",),
+    ),
+)
+
+# Last: they use the factories above.
+from tests.isolation import resources  # noqa: E402, F401

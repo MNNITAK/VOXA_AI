@@ -4,6 +4,107 @@ Newest first.
 
 ## Unreleased
 
+### Added (B3 leads)
+- Every business call makes or updates a lead. The call analysis also reads how
+  ready the caller is to buy; fixed weights turn that into a score of 0 to 100
+  with its reason and a next step. Declined, booked, opted out and three missed
+  calls in a row override it. Personal calls make no lead, self-demos one apart.
+- The owner can change stage, tags and notes, pause follow-up and mark a lead lost;
+  calls only move a lead forward. Changed weights score all open leads again.
+- api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
+  `lead.scored` and `lead.updated`; an import and changed weights send none.
+- dashboard: leads list and lead page, in English and Hindi.
+
+### Added (F8 inbound routing)
+- routing: a number with `by_caller_id` brings each user to their own assistant. It asks for the
+  PIN on the keypad first and knows nothing about them until then. Other callers are refused or
+  meet the Voxa info agent (`unknown_caller_policy`). Set with `PATCH /admin/numbers/{id}`.
+- phone numbers: `0…`, `91…`, `+91…` and ten digits are one number everywhere. Migration 0020
+  merges contacts and opt-outs that were kept twice. Withheld callers no longer share a contact.
+- **Changed:** numbers without `+` are read as Indian; others need `+` and their country code.
+- caps: unverified calls on the shared number are 2 minutes, 5 a day per caller, paid by the platform.
+- re-consent: a caller who had stopped all calls can ask the info agent to get them again.
+- api: `POST /personal/call-me`, `GET /numbers/{id}/selftest`, `GET /admin/numbers/{id}/selftest`;
+  worker: `/reconsent`, `/worker/heartbeat`; the PIN answer can carry a new plan.
+- scripts: `sip_trunk inbound-allow` restricts a trunk to the carrier's addresses, `inbound-status`
+  shows them, and `sip_trunk update --number` works again. `scripts.inbound_number test` runs the
+  self-test on the server. `scripts/diagnose_inbound.md` is the guide for an outage.
+
+### Added (F3 compliance gate)
+- gate: the real checks of ARCHITECTURE §6.2 replace the allow-everything stub. Anything
+  missing or broken means no call. New codes `PROMOTIONAL_NOT_ALLOWED`, `GATE_ERROR`.
+- **Breaking for existing setups:** calls to other people need an approved workspace and
+  a number with a registration date and an outbound trunk; calls to yourself need
+  `SHARED_DID` and a verified phone; campaigns are off (docs/HUMAN_TODO.md).
+- budgets: booked before spending, per workspace and for the platform, for calls,
+  browser calls and LLM use; kill switch and hourly spike breaker.
+- opt-out: every phone call has `opt_out`. A clear yes to one fixed question stops all
+  calls to that number; anything less stops the workspace that called.
+- opt-out: requests are heard, and the question asked, in eleven languages. A "no" after a
+  request does not take it back; undoing one needs fresh consent
+  (`POST /compliance/dnc/{id}/consent`).
+- **Budgets fit Rs 475:** $1.10 a day, $4.50 ever (`LIFETIME_CAP_USD`), 40 calls a day, 300 s a
+  call, 5 at once, and $0 for calls to other people until an admin opens that pool. Values
+  in an existing `.env` still win.
+- inbound and browser calls are admitted, booked and audited like dialled ones; the kill
+  switch and the breaker also stop LLM use and provider tests.
+- a call nobody can account for keeps its booking instead of costing $0.
+- a call costs at least its length times `CALL_COST_PER_MINUTE_USD`; a browser or inbound call
+  whose worker died ends within a minute of its booked time.
+- a call is charged for as long as the line was open, and a late report never lowers what the
+  reconciler charged.
+- opt-out: "doctor ko call mat karo" and "don't stop calling me" are none; "lose my number" is;
+  "no, never" keeps a request that named a time. Examples: `tests/optout_phrases.txt`.
+- opt-out: "take my number off your list" counts; "not before 5" and "I need no phone" do not.
+- permits name the number to call from, which is sent to the carrier.
+- verification: at most 3 calls a week to one phone, 5 by one account.
+- **transfers are off** (`TRANSFERS_ENABLED`): nothing can end a transferred call.
+- transfers: the model names `owner`, `front_desk` or `helpline`; the control plane
+  decides, and only the carrier sees the number.
+- consent: `ai_disclosure` and `recording` are "notified" only once the disclosure played.
+- api: `/compliance/dnc`, `/compliance/audit`, `/compliance/consents`,
+  `/compliance/check`, `/usage`; admin: `/admin/pools`, `/admin/dialing/pause|resume`,
+  `/admin/platform-dnc`, `/admin/dnd/import`, `PATCH /admin/workspaces/{id}`,
+  `PATCH /admin/numbers/{id}`; worker: `/optout`, `/calls/{id}/transfer`,
+  `/calls/{id}/transfer-failed`, `/calls/{id}/disclosure-completed`.
+- settings: `FREQ_CAP_24H`, `FREQ_CAP_7D`, `SELF_PHONE_DAILY_CALLS`, `WEB_DAILY_CALLS`,
+  `CALL_COST_PER_MINUTE_USD`, `HELPLINE_DAILY_TRANSFERS`, `VERIFY_PER_*_WEEKLY`.
+
+### Changed (F3 with F2)
+- Every dial of the scheduler (briefs, retries, recurrence, refused wake-ups, run-now) passes
+  the real gate. It puts a call off for limits and calling hours; an opt-out ends the brief.
+- A brief that limits have put off for 8 days fails instead of being asked about for ever.
+- No try of a wake-up or a reminder rings more than 15 minutes after it was due. One that calling
+  hours or its window would move ends as `MISSED`, and its owner is told.
+- `brief_attempts.refused_at` alone says that a dial rang nobody.
+
+### Added (F4c, F4d Google)
+- connectors: Google Calendar (list, free/busy, add), Google Contacts (find by name)
+  and Gmail sending. Reading mail and drafts stay off (`GMAIL_READ`). Tested against a
+  fake Google only; setup steps are in docs/HUMAN_TODO.md.
+- api: one "Connect Google" sign-in for several services,
+  `GET /connectors/google/oauth/start?service=…`. `/connectors/oauth/complete` also
+  answers `connected` and `declined`, and `/connectors` a `group`.
+
+### Added (C2 contracts for wave 2)
+- Migrations 0017–0019: leads with score history, follow-up runs and policies;
+  knowledge sources, passages and fact sheets; quality-check runs. Contacts that
+  business agents have called become unscored leads. `call_briefs.lead_id` is a
+  foreign key now. 0018 creates the `pg_trgm` extension.
+- Schemas, routes, jobs, tools and settings of P1, P3, B1, B2, B3 and the Google
+  Calendar, Contacts and Gmail connectors, each in files of its own
+  (ARCHITECTURE §15.3 says who owns what). None can be reached until it is built.
+  `python -m control_plane.api.planned` prints the OpenAPI schema with all of them.
+- A separate runner for background work that takes minutes, one job at a time.
+- Messages to the owner for a claimed phone number, an unreadable document, a
+  promised call back and a finished quality check.
+
+### Changed (C2)
+- api: `/personal`, `/leads`, `/knowledge` and `/builder` answer 404 instead of 501.
+  `GET /webhooks/event-types` leaves out events that nothing sends yet.
+- dashboard: pages that are not built are gone from the menu and answer 404; they
+  used to show "coming soon".
+
 ### Added (F2 scheduler)
 - A `scheduler` service places every call, 512 MB. The control plane no longer
   does under Docker Compose. It is healthy only while all its loops work, and
@@ -31,13 +132,36 @@ Newest first.
 
 ### Changed (F2 scheduler)
 - api: `scheduled_at` on `POST /calls` needs a UTC offset. The dashboard sends one.
-- `MAX_CONCURRENT_CALLS` (25) is enforced.
+- `MAX_CONCURRENT_CALLS` is enforced.
 
 ### Fixed (F2 scheduler)
 - deploy: a rollback stops, or names, services the older release does not have.
 - logs: database and validation errors no longer quote rows or brief contents.
 - worker: a call the engine gave up just before the line closed unanswered left a
   second report behind, which could be delivered first.
+
+### Added (F7 pipeline)
+- stt: admins are warned (sidebar, Settings, Agents) when speech recognition has
+  no backup. A Deepgram key under Credentials switches it on from the next call,
+  also for agents saved with Sarvam alone.
+- engine: after 8 s of caller audio that no STT stream could take, or 10 s of voice
+  into streams that keep breaking, the agent makes one more attempt; if that fails too
+  it apologises in the call's language and hangs up, and the call is recorded as
+  failed. Reconnecting never stops before that, waits at most 2 s between attempts
+  (was 15 s), and a stream open for 10 s counts as working.
+- dashboard: provider warnings are translated, and unknown or missing ones no
+  longer break the page.
+- bench: `bench.live_latency` (real providers, behind a flag and a spending cap)
+  and `bench.worker_load` (CPU and memory per call). See docs/LOAD.md.
+- metrics: `lone_backchannels`, also logged.
+
+### Fixed (F7 pipeline)
+- stt: a chain whose backup had no key never went back to Sarvam after a short
+  drop, and the caller stayed unheard. Links without a key are left out.
+- stt: Deepgram streams no longer ask for language detection, which exists only
+  for recordings. Hindi and English are followed together, other languages by name.
+- chain: with every provider benched by its circuit breaker, they are tried anyway.
+- engine: a first STT connection that fails is tried once more.
 
 ### Changed (F5 follow-ups)
 - jobs: the most urgent first, then workspaces take turns, so one's backlog

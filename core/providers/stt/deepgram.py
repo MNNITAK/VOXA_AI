@@ -22,6 +22,7 @@ from core.providers.base import (
     ENGINE_FORMAT,
     AudioFormat,
     Pricing,
+    ProviderBadRequest,
     ProviderError,
     ProviderInfo,
     STTProvider,
@@ -37,6 +38,9 @@ logger = logging.getLogger(__name__)
 _WS_URL = "wss://api.deepgram.com/v1/listen"
 _REST_URL = "https://api.deepgram.com/v1/listen"
 
+#: Languages an Indian caller mixes, which Nova-3 hears together (``language=multi``).
+_CODE_MIXED = ("en", "hi")
+
 
 class DeepgramStream(STTStream):
     """Live transcription socket.
@@ -46,8 +50,15 @@ class DeepgramStream(STTStream):
     the caller hears the agent respond late.
     """
 
-    def __init__(self, ws: aiohttp.ClientWebSocketResponse, provider: str) -> None:
+    def __init__(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        provider: str,
+        locales: dict[str, str] | None = None,
+    ) -> None:
+        """``locales``: which locale a bare code stands for here ("en" → "en-IN")."""
         self._ws = ws
+        self._locales = locales or {}
         self._provider = provider
         self._queue: asyncio.Queue[Transcript | None] = asyncio.Queue()
         self._closed = False
@@ -124,7 +135,7 @@ class DeepgramStream(STTStream):
                 text=text,
                 is_final=bool(payload.get("is_final")),
                 confidence=float(alt.get("confidence", 1.0)),
-                language=channel.get("detected_language") or payload.get("detected_language"),
+                language=self._language(channel, payload, alt),
                 words=words,
                 start_ms=float(payload.get("start", 0.0)) * 1000,
                 end_ms=(float(payload.get("start", 0.0)) + float(payload.get("duration", 0.0))) * 1000,
@@ -133,6 +144,14 @@ class DeepgramStream(STTStream):
                 endpoint=bool(payload.get("speech_final")),
             )
         )
+
+    def _language(self, *sources: dict[str, Any]) -> str | None:
+        for source in sources:
+            # ``languages`` comes with ``language=multi``, most spoken first.
+            detected = source.get("detected_language") or next(iter(source.get("languages") or ()), None)
+            if detected:
+                return self._locales.get(detected.split("-")[0], detected)
+        return None
 
     async def push_audio(self, data: bytes) -> None:
         if self._closed or self._ws.closed:
@@ -194,6 +213,9 @@ class DeepgramSTT(STTProvider):
         super().__init__(**kwargs)
         self._http = HTTPClient(self.id, total_timeout_s=30.0)
 
+    def _follows(self, spoken: languages.LanguageSpec) -> bool:
+        return (self.model or "").startswith("nova-3") and spoken.base in _CODE_MIXED
+
     def _query(
         self,
         *,
@@ -202,6 +224,7 @@ class DeepgramSTT(STTProvider):
         detect_language: bool,
         streaming: bool,
     ) -> dict[str, Any]:
+        spoken = languages.get(language)
         params: dict[str, Any] = {
             "model": self.model or "nova-2",
             "punctuate": "true",
@@ -211,8 +234,21 @@ class DeepgramSTT(STTProvider):
             "channels": "1",
         }
 
-        if detect_language:
+        if detect_language and not streaming:
             params["detect_language"] = "true"
+        elif detect_language:
+            # Detection exists only for recordings. On a stream, Nova-3 follows a
+            # caller between the languages it is told to expect; for the rest it
+            # has to be given the one language.
+            if self._follows(spoken):
+                params["language"] = "multi"
+                params["language_hint"] = list(_CODE_MIXED)
+            elif code := spoken.provider_codes.get(self.id):
+                params["language"] = code
+            else:
+                raise ProviderBadRequest(
+                    f"Deepgram does not transcribe {spoken.name}", provider=self.id
+                )
         elif language:
             params["language"] = languages.get(language).code_for(self.id)
 
@@ -252,12 +288,15 @@ class DeepgramSTT(STTProvider):
         query = self._query(
             language=language, sample_rate=sample_rate, detect_language=detect_language, streaming=True
         )
-        url = f"{_WS_URL}?{urlencode(query)}"
+        url = f"{_WS_URL}?{urlencode(query, doseq=True)}"
         ws = await self._http.ws_connect(
             url, headers={"Authorization": f"Token {key}"}, heartbeat=15.0
         )
         logger.info("deepgram stream open (model=%s lang=%s)", query["model"], query.get("language", "auto"))
-        return DeepgramStream(ws, self.id)
+        locales = {}
+        for code in reversed([*([language] if language else []), *(candidates or [])]):
+            locales[languages.get(code).base] = languages.get(code).code
+        return DeepgramStream(ws, self.id, locales)
 
     async def transcribe(
         self,

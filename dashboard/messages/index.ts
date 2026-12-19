@@ -1,0 +1,26 @@
+/**
+ * All messages: the shared files, and one pair per feature under its id, e.g.
+ * `useTranslations("p1")`. Typed against English, so a missing Hindi message
+ * fails the type check.
+ */
+
+import p1En from "./features/p1.en.json";
+import p3En from "./features/p3.en.json";
+import b1En from "./features/b1.en.json";
+import b2En from "./features/b2.en.json";
+import b3En from "./features/b3.en.json";
+import p1Hi from "./features/p1.hi.json";
+import p3Hi from "./features/p3.hi.json";
+import b1Hi from "./features/b1.hi.json";
+import b2Hi from "./features/b2.hi.json";
+import b3Hi from "./features/b3.hi.json";
+import enShared from "./en.json";
+import hiShared from "./hi.json";
+
+const en = { ...enShared, p1: p1En, p3: p3En, b1: b1En, b2: b2En, b3: b3En };
+
+export type Messages = typeof en;
+
+const hi: Messages = { ...hiShared, p1: p1Hi, p3: p3Hi, b1: b1Hi, b2: b2Hi, b3: b3Hi };
+
+export const MESSAGES = { en, hi };

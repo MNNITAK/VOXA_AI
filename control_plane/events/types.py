@@ -46,11 +46,27 @@ class EventType(StrEnum):
     #: A message for the owner that somebody asked for (``notify_owner``).
     NOTIFICATION_CREATED = "notification.created"
     USAGE_CAP_REACHED = "usage.cap_reached"
+    PHONE_VERIFIED = "phone.verified"
+    #: Another account wants a phone that is verified here. Payload: ``phone_id``,
+    #: ``label``, ``until`` (when it is theirs unless blocked).
+    PHONE_CLAIM_REQUESTED = "phone.claim_requested"
+    NOTE_CREATED = "note.created"
+    TASK_COMPLETED = "task.completed"
+    #: An agent had no answer and promised one. Payload: ``question``, ``call_id``, ``contact_id``.
+    CALLBACK_REQUESTED = "callback.requested"
+    APPOINTMENT_BOOKED = "appointment.booked"
+    KNOWLEDGE_INGESTED = "knowledge.ingested"
+    #: Payload: ``title`` and ``error``, a sentence for the owner.
+    KNOWLEDGE_FAILED = "knowledge.failed"
+    #: Payload: ``agent_id``, ``passed``, ``failed``, ``total``.
+    QUALITY_CHECK_COMPLETED = "quality_check.completed"
     # -- system (admin only) --------------------------------------------------
     SYSTEM_JOB_DEAD = "system.job_dead"
     SYSTEM_EVENT_DEAD = "system.event_dead"
     SYSTEM_DIALING_PAUSED = "system.dialing_paused"
     SYSTEM_SPIKE_BREAKER = "system.spike_breaker"
+    #: 50 % or 80 % of the platform's lifetime budget is spent.
+    SYSTEM_BUDGET_WARNING = "system.budget_warning"
     SYSTEM_WORKER_LOST = "system.worker_lost"
 
     @property
@@ -61,6 +77,25 @@ class EventType(StrEnum):
     def family(self) -> str:
         """``call``, ``brief``, … - the prefix subscribers filter on (``call.*``)."""
         return self.value.split(".", 1)[0]
+
+
+#: Nothing emits these yet. A feature that does says so in its ``Feature.emits``;
+#: until then ``GET /webhooks/event-types`` leaves them out.
+RESERVED: frozenset[EventType] = frozenset({
+    EventType.LEAD_CREATED,
+    EventType.LEAD_SCORED,
+    EventType.LEAD_UPDATED,
+    EventType.PHONE_VERIFIED,
+    EventType.PHONE_CLAIM_REQUESTED,
+    EventType.NOTE_CREATED,
+    EventType.TASK_COMPLETED,
+    EventType.CALLBACK_REQUESTED,
+    EventType.APPOINTMENT_BOOKED,
+    EventType.KNOWLEDGE_INGESTED,
+    EventType.KNOWLEDGE_FAILED,
+    EventType.QUALITY_CHECK_COMPLETED,
+    EventType.DEFERRED_REPORT_READY,
+})
 
 
 #: What a subscription may ask for: ``*``, a family (``call.*``) or one type.

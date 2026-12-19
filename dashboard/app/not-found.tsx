@@ -10,7 +10,7 @@ export default function NotFound() {
   return (
     <>
       <PageHeader title={t("errors.notFoundTitle")} description={t("errors.notFoundBody")} />
-      <ButtonLink href="/">{t("soon.backHome")}</ButtonLink>
+      <ButtonLink href="/">{t("common.backHome")}</ButtonLink>
     </>
   );
 }

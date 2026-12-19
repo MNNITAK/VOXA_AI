@@ -52,7 +52,7 @@ class Notice:
 
 
 #: Sent whatever the preferences say: silence is what an intruder would want.
-SECURITY = frozenset({EventType.PIN_LOCKED.value})
+SECURITY = frozenset({EventType.PIN_LOCKED.value, EventType.PHONE_CLAIM_REQUESTED.value})
 
 
 def _when(value: Any, tz: str | None) -> str | None:
@@ -131,6 +131,39 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     )
 
 
+def _claim(p: dict[str, Any], tz: str | None) -> Notice:
+    until = _when(p.get("until"), tz)
+    return Notice(
+        "Someone is claiming your phone number",
+        f"Another Voxa account asked to use {p.get('label') or 'a number'} that is verified in yours. "
+        f"It becomes theirs {f'on {until}' if until else 'in a few days'} unless you block it in your "
+        "dashboard.",
+    )
+
+
+def _knowledge_failed(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "A document could not be read",
+        f"{p.get('title') or 'A document'} was not added to your agent's knowledge. "
+        f"{p.get('error') or 'Please try again.'}",
+    )
+
+
+def _callback(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "A caller is waiting for an answer",
+        f"Your agent could not answer this and promised a call back: {p.get('question') or 'see the call'}",
+    )
+
+
+def _quality_check(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "Your quality check is done",
+        f"{p.get('passed') or 0} of {p.get('total') or 0} simulated calls went well.",
+        (DASHBOARD,),
+    )
+
+
 def _custom(p: dict[str, Any], _tz: str | None) -> Notice:
     wanted = p.get("channels")
     if not isinstance(wanted, list | tuple) or not wanted:
@@ -149,6 +182,10 @@ _BUILDERS: dict[str, Callable[[dict[str, Any], str | None], Notice | None]] = {
     EventType.USAGE_CAP_REACHED: _cap,
     EventType.DEFERRED_REPORT_READY: _report,
     EventType.BRIEF_FAILED: _brief_failed,
+    EventType.PHONE_CLAIM_REQUESTED: _claim,
+    EventType.KNOWLEDGE_FAILED: _knowledge_failed,
+    EventType.CALLBACK_REQUESTED: _callback,
+    EventType.QUALITY_CHECK_COMPLETED: _quality_check,
     EventType.NOTIFICATION_CREATED: _custom,
 }
 

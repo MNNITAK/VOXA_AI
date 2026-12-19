@@ -52,7 +52,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
@@ -99,16 +99,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-const get = <T>(path: string) => request<T>(path);
-const post = <T>(path: string, body?: unknown) =>
+// Exported for `features/<id>.api.ts`, where a feature keeps its own calls.
+export const get = <T>(path: string) => request<T>(path);
+export const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
-const put = <T>(path: string, body: unknown) =>
+export const put = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "PUT", body: JSON.stringify(body) });
-const patch = <T>(path: string, body: unknown) =>
+export const patch = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
-const del = (path: string) => request<void>(path, { method: "DELETE" });
+export const del = (path: string) => request<void>(path, { method: "DELETE" });
 
-function query(params: Record<string, string | number | boolean | undefined | null>): string {
+export function query(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
@@ -123,7 +124,10 @@ export const api = {
   connectors: {
     /** `code` is null when the user declined at the provider. */
     completeOAuth: (state: string, code: string | null) =>
-      post<{ connector_id: string; redirect_to: string }>("/connectors/oauth/complete", { state, code }),
+      post<{ connector_id: string; redirect_to: string; connected: string[]; declined: string[] }>(
+        "/connectors/oauth/complete",
+        { state, code },
+      ),
   },
 
   /** 501 until F3 ships it. */

@@ -127,7 +127,7 @@ class Settings(BaseSettings):
 
     # -- engine tuning -----------------------------------------------------
     #: Live calls of the whole platform: dialled, inbound and browser.
-    max_concurrent_calls: int = 25
+    max_concurrent_calls: int = 5
     #: Retain raw per-frame audio metrics. Verbose; useful when tuning barge-in.
     debug_audio_metrics: bool = False
 
@@ -177,32 +177,58 @@ class Settings(BaseSettings):
     calling_window: str = "09:00-21:00"
     helpline_number: str = "14416"
     compliance_allow_promotional: bool = False
+    #: Calls to one phone from every workspace together, in any 24 hours and 7
+    #: days. A user's own verified phones have their own cap (``self_phone_daily_calls``).
+    freq_cap_24h: int = 3
+    freq_cap_7d: int = 7
+
+    #: A transferred call (SIP REFER) leaves us: nothing of ours can end it or
+    #: learn how long it lasted. Off until the second leg is bridged with a limit.
+    transfers_enabled: bool = False
+    #: Transfers to ``helpline_number`` per workspace and day. They are booked,
+    #: but no budget stops them.
+    helpline_daily_transfers: int = 2
 
     # -- global pools, USD per day (§6.7) ---------------------------------------
-    pool_self_usd: float = 6.0
-    pool_sandbox_usd: float = 3.0
-    pool_approved_usd: float = 14.0
-    pool_platform_usd: float = 2.0
-    global_daily_calls: int = 400
-    global_hourly_spike_usd: float = 6.0
+    # Together they fit a prepaid phone balance of about Rs 475.
+    pool_self_usd: float = 0.60
+    pool_sandbox_usd: float = 0.30
+    #: 0: an approved workspace calls nobody until an admin opens this pool.
+    pool_approved_usd: float = 0.0
+    pool_platform_usd: float = 0.20
+    #: USD ever, over every pool. Only an admin raises it, after a top-up.
+    lifetime_cap_usd: float = 4.50
+    global_daily_calls: int = 40
+    global_hourly_spike_usd: float = 0.75
 
     # -- per-user caps (§6.7) ----------------------------------------------------
     self_daily_calls: int = 20
     self_daily_minutes: int = 40
-    self_daily_usd: float = 0.40
+    self_daily_usd: float = 0.15
     sandbox_daily_usd: float = 0.25
     approved_daily_calls: int = 50
     approved_daily_minutes: int = 120
     approved_daily_usd: float = 3.0
     ws_daily_unique_targets: int = 30
+    #: Calls per day to one verified phone, whoever makes them.
+    self_phone_daily_calls: int = 30
+    #: Browser calls per day for a sandbox workspace.
+    web_daily_calls: int = 10
+    #: What a minute of a call is assumed to cost until its real cost is known:
+    #: line, speech and language model together. Too low lets a budget be overrun.
+    #: 0 would make every budget endless, so it is refused.
+    call_cost_per_minute_usd: float = Field(0.03, gt=0, allow_inf_nan=False)
     #: Share of global concurrency reserved for personal_self calls.
     personal_reserve_pct: int = 50
     #: Hard ceiling on any call's duration, applied when compiling a plan.
-    max_call_seconds: int = 900
+    max_call_seconds: int = 300
 
     # -- verification and PIN (§11.1, §7.3) --------------------------------------
     verify_per_target_daily: int = 2
     verify_per_ws_daily: int = 3
+    #: In any 7 days: to one phone from every account together, and by one account.
+    verify_per_target_weekly: int = 3
+    verify_per_ws_weekly: int = 5
     claim_cooling_off_h: int = 72
     pin_min_digits: int = 6
     pin_daily_max_fails: int = 20
@@ -211,6 +237,27 @@ class Settings(BaseSettings):
     #: ``provider:model`` for post-call analysis, through MeteredLLM (A11).
     analysis_llm: str = "groq:openai/gpt-oss-20b"
     embedder_url: str = "http://embedder:8100"
+    #: Longer than this and a search on a call goes by words alone.
+    embedder_timeout_ms: int = Field(150, ge=10, le=5_000)
+    #: ``provider:model`` for the rest, through MeteredLLM. Blank: ``analysis_llm``.
+    scoring_llm: str | None = None
+    builder_llm: str | None = None
+    knowledge_llm: str | None = None
+
+    # -- notes, tasks, knowledge, builder: limits per workspace (§11) ----------------
+    notes_max: int = Field(2_000, ge=0)
+    tasks_max_open: int = Field(500, ge=0)
+    reminders_max_active: int = Field(50, ge=0)
+    knowledge_max_sources: int = Field(20, ge=0)
+    knowledge_max_bytes: int = Field(5 * 1024 * 1024, ge=0)
+    leads_import_max_rows: int = Field(2_000, ge=0)
+    #: Agents written by the model, per day.
+    builder_daily_drafts: int = Field(5, ge=0)
+    #: Simulated calls per quality check, and checks per day.
+    sim_max_calls: int = Field(10, ge=1, le=50)
+    sim_daily_runs: int = Field(3, ge=0)
+    #: USD a single check may spend on the model. The shared budgets apply as well.
+    sim_run_usd: float = Field(0.02, ge=0, allow_inf_nan=False)
 
     # -- connectors: app-level credentials (§7.1) ----------------------------------
     telegram_bot_token: str | None = None
@@ -273,6 +320,9 @@ class Settings(BaseSettings):
         return v
 
     @field_validator(
+        "scoring_llm",
+        "builder_llm",
+        "knowledge_llm",
         "signup_open",
         "master_key",
         "api_key",

@@ -26,7 +26,8 @@ from control_plane.compliance.permit import (  # noqa: E402
     verify_permit,
 )
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, ComplianceAudit  # noqa: E402
-from control_plane.db.session import init_db  # noqa: E402
+from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.tenancy import with_scope  # noqa: E402
 from core.briefs.contract import (  # noqa: E402
     AttemptState,
     BriefEvent,
@@ -39,6 +40,9 @@ from core.briefs.contract import (  # noqa: E402
 from core.briefs.plan import CallPlan  # noqa: E402
 from tests.calls import run_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
+
+#: These tests are about what happens once a call may be made.
+pytestmark = pytest.mark.usefixtures("gate_open")
 
 API = "/api/v1"
 NOW = datetime(2026, 6, 1, 6, 0, tzinfo=timezone.utc)
@@ -178,22 +182,29 @@ def test_pytest_forces_fake_telephony():
 # --------------------------------------------------------------------------- #
 
 
-async def test_stub_gate_allows_and_audits(db):
-    async with system_session() as session:
-        decision = await can_dial(
-            session,
-            DialRequest(
-                call_id="contract-call", attempt_id=None, phone="+919800000001",
-                caller_id_number_id=None, requested_purpose=None, self_demo=False,
-                workspace_id=DEFAULT_WORKSPACE_ID, user_id=None, agent_id=None, brief_id=None,
-                contact_id=None, actor="system:test", is_admin_actor=False, recipient_tz=None,
-                disclose_ai=True, window=None, now=datetime.now(timezone.utc),
-            ),
-        )
-        assert decision.allowed and decision.permit is not None and decision.audit_id
-        row = await session.get(ComplianceAudit, decision.audit_id)
-        assert row is not None and row.verdict == "allow" and row.kind == "dial"
-    assert ReasonCode("ON_DNC") is ReasonCode.ON_DNC
+async def test_every_refusal_is_audited_and_carries_no_permit(db):
+    with with_scope(DEFAULT_WORKSPACE_ID):
+        async with session_scope() as session:
+            decision = await can_dial(
+                session,
+                DialRequest(
+                    call_id="contract-call", attempt_id=None, phone="+919800000001",
+                    caller_id_number_id=None, requested_purpose=None, self_demo=False,
+                    workspace_id=DEFAULT_WORKSPACE_ID, user_id=None, agent_id=None, brief_id=None,
+                    contact_id=None, actor="system:test", is_admin_actor=False, recipient_tz=None,
+                    disclose_ai=True, window=None, now=datetime.now(timezone.utc),
+                ),
+            )
+            assert (decision.allowed, decision.permit) == (False, None)
+            assert decision.reasons == (ReasonCode.GATE_ERROR,)  # no attempt to bind a permit to
+            row = await get_scoped_audit(session, decision.audit_id)
+            assert (row.verdict, row.kind, row.reason_codes) == ("defer", "dial", ["GATE_ERROR"])
+
+
+async def get_scoped_audit(session, audit_id):
+    return (
+        await session.execute(select(ComplianceAudit).where(ComplianceAudit.id == audit_id))
+    ).scalar_one()
 
 
 async def test_a_launch_is_audited(client):
@@ -205,7 +216,7 @@ async def test_a_launch_is_audited(client):
     ).json()
     for provider in ("sarvam", "groq"):  # placeholder secrets in the throwaway test DB
         await client.put(f"{API}/admin/credentials", json={"provider": provider, "secret": "test-not-a-key"})
-    created = await client.post(f"{API}/calls", json={"agent_id": agent["id"], "phone_number": "+14155550199"})
+    created = await client.post(f"{API}/calls", json={"agent_id": agent["id"], "phone_number": "+919800000199"})
     assert created.status_code == 201, created.text
     call_id = created.json()["id"]
     await run_dials(call_id)
@@ -226,10 +237,7 @@ async def test_a_launch_is_audited(client):
     "method,path",
     [
         ("GET", f"{API}/account/export"),
-        ("GET", f"{API}/compliance/dnc"),
-        ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
-        ("POST", "/internal/v1/optout"),
     ],
 )
 async def test_planned_routers_answer_501(client, method, path):
