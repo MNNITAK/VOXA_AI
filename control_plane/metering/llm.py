@@ -9,19 +9,50 @@ workspace caps and the global pool using a conservative estimate from
 (``source_kind='llm'``, ``source_id=request_id``). Using provider chains
 directly outside ``metering/`` and the worker is banned (import-linter).
 
-The implementation lands with the first consumer (W0-3's ``call.analyze`` job).
+Until F3 the budget is each workspace's own: its LLM spend today in the pool,
+against that pool's per-workspace cap. The global pools need a total across
+workspaces, which only ``compliance/`` may read.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
-from control_plane.db.models import PLATFORM_WORKSPACE_ID
+import core.providers  # noqa: F401 - registers the adapters
+from sqlalchemy import func, select
+
+from control_plane.crypto import decrypt
+from control_plane.db.models import PLATFORM_WORKSPACE_ID, Credential, UsageLedger
+from control_plane.db.session import session_scope
+from control_plane.metering.ledger import ledger_day, upsert_usage
 from control_plane.tenancy.scope import Scope, SystemScope
-from core.config.enums import UsagePool
-from core.providers.base import ToolCall
+from core.config.enums import Modality, UsageCategory, UsagePool, UsageSourceKind
+from core.config.schemas import ProviderChain, ProviderLink
+from core.config.settings import get_settings
+from core.providers.base import Message, ToolCall, Usage
+from core.providers.chain import ProviderChainRuntime
+from core.providers.registry import (
+    ChainedCredentialResolver,
+    DictCredentialResolver,
+    EnvCredentialResolver,
+    build_llm_chain,
+    get_class,
+)
+from core.utils.clock import Clock, system_clock
+
+logger = logging.getLogger(__name__)
+
+#: Wall-clock limit for one request, retries included.
+TIMEOUT_MS = 30_000
+#: UTF-8 bytes per token, deliberately low: Hindi runs at about 3, English at 4.
+_BYTES_PER_TOKEN = 2.5
+_JSON_OBJECT = re.compile(r"\{[\s\S]*\}")
 
 
 class BudgetExceeded(Exception):
@@ -49,6 +80,36 @@ class LLMResult:
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
+def _message(message: dict[str, Any]) -> Message:
+    """An OpenAI-style dict as the adapters' own message."""
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "\n".join(str(part.get("text", "")) for part in content if part.get("type") == "text")
+    calls = []
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") or {}
+        arguments = function.get("arguments") or {}
+        calls.append(
+            ToolCall(
+                id=call.get("id", ""),
+                name=function.get("name", ""),
+                arguments=json.loads(arguments) if isinstance(arguments, str) else arguments,
+            )
+        )
+    return Message(
+        role=message["role"], content=content, tool_calls=calls, tool_call_id=message.get("tool_call_id")
+    )
+
+
+def _parse_json(text: str) -> Any:
+    """The JSON object in a reply, fenced or not; None when there is none."""
+    match = _JSON_OBJECT.search(text or "")
+    try:
+        return json.loads(match.group(0)) if match else None
+    except json.JSONDecodeError:
+        return None
+
+
 class MeteredLLM:
     """A budget-checked, ledger-writing LLM client bound to one scope and pool.
 
@@ -72,6 +133,7 @@ class MeteredLLM:
         *,
         model: str | None = None,
         purpose: str = "generic",
+        clock: Clock = system_clock,
     ) -> None:
         if isinstance(scope, SystemScope) and pool != UsagePool.PLATFORM:
             raise ValueError(
@@ -84,6 +146,7 @@ class MeteredLLM:
         self.model = model
         #: Free-form label for metrics and the ledger (``analysis``, ``scoring``, …).
         self.purpose = purpose
+        self.clock = clock
 
     @property
     def charged_workspace_id(self) -> str:
@@ -114,7 +177,98 @@ class MeteredLLM:
         :class:`BudgetExceeded` without calling the provider when the estimate
         does not fit.
         """
-        raise NotImplementedError("MeteredLLM.generate is implemented with W0-3's analysis job")
+        provider, _, model = (self.model or get_settings().analysis_llm).partition(":")
+        pricing = get_class(Modality.LLM, provider).info.pricing_for(model or None)
+        prompt_bytes = len(json.dumps([messages, tools or []], ensure_ascii=False).encode())
+        estimate = pricing.cost(
+            Usage(
+                prompt_tokens=int(prompt_bytes / _BYTES_PER_TOKEN), completion_tokens=max_tokens
+            )
+        )
+        await self._check_budget(estimate)
+
+        request_id = request_id or self.new_request_id()
+        chain = await self._chain(provider, model or None)
+        try:
+            result = await chain.execute(
+                lambda adapter, link: adapter.generate(
+                    [_message(m) for m in messages],
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                ),
+                budget_ms=TIMEOUT_MS,
+            )
+        finally:
+            await chain.aclose()
+
+        response = result.value
+        usage = response.usage
+        # A provider that reports no usage is charged the estimate.
+        cost = pricing.cost(usage) if usage.prompt_tokens or usage.completion_tokens else estimate
+        async with session_scope() as session:
+            await upsert_usage(
+                session,
+                workspace_id=self.charged_workspace_id,
+                at=self.clock.now(),
+                source_kind=UsageSourceKind.LLM,
+                source_id=request_id,
+                category=UsageCategory.USD,
+                pool=self.pool,
+                amount=round(cost, 6),
+            )
+        logger.info("llm %s: %s %s, $%.6f", self.purpose, result.provider, result.model, cost)
+        return LLMResult(
+            text=response.text,
+            model=f"{result.provider}:{result.model or model}",
+            request_id=request_id,
+            input_tokens=usage.prompt_tokens,
+            output_tokens=usage.completion_tokens,
+            cost_usd=cost,
+            parsed=_parse_json(response.text) if response_format else None,
+            tool_calls=tuple(response.tool_calls),
+        )
+
+    async def _check_budget(self, estimate: float) -> None:
+        settings = get_settings()
+        cap, reason = {
+            UsagePool.SELF: (settings.self_daily_usd, "USER_CAP_USD"),
+            UsagePool.SANDBOX: (settings.sandbox_daily_usd, "USER_CAP_USD"),
+            UsagePool.APPROVED: (settings.approved_daily_usd, "USER_CAP_USD"),
+            UsagePool.PLATFORM: (settings.pool_platform_usd, "GLOBAL_POOL_EXHAUSTED"),
+        }[UsagePool(self.pool)]
+        async with session_scope() as session:
+            spent = (
+                await session.execute(
+                    select(func.coalesce(func.sum(UsageLedger.amount), Decimal(0))).where(
+                        UsageLedger.workspace_id == self.charged_workspace_id,
+                        UsageLedger.day == ledger_day(self.clock.now()),
+                        UsageLedger.source_kind == UsageSourceKind.LLM,
+                        UsageLedger.category == UsageCategory.USD,
+                        UsageLedger.pool == self.pool,
+                    )
+                )
+            ).scalar_one()
+        if float(spent) + estimate > cap:
+            raise BudgetExceeded(
+                reason, f"{self.purpose}: ${float(spent):.4f} of ${cap:.2f} spent on LLM calls today"
+            )
+
+    async def _chain(self, provider: str, model: str | None) -> ProviderChainRuntime[Any]:
+        """One provider, with the vault's key or else the environment's."""
+        async with session_scope() as session:
+            ciphertext = (
+                await session.execute(
+                    select(Credential.ciphertext).where(
+                        Credential.provider == provider, Credential.is_active
+                    )
+                )
+            ).scalar_one_or_none()
+        vault = DictCredentialResolver({provider: decrypt(ciphertext)} if ciphertext else {})
+        return build_llm_chain(
+            ProviderChain(links=[ProviderLink(provider=provider, model=model, timeout_ms=TIMEOUT_MS)]),
+            ChainedCredentialResolver(vault, EnvCredentialResolver()),
+        )
 
     @staticmethod
     def new_request_id() -> str:
