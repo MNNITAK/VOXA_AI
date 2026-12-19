@@ -3,8 +3,8 @@
 A series never dials. ``next_attempt_at`` is its next occurrence, which is worked
 out here when it is empty (a new series, or one whose rule was edited). Shortly before
 that time an ordinary brief is made for it (key ``occ:{series}:{iso}``, so never
-twice), which the dialer then treats like any other. Creating them late means
-that an edit, a pause or a cancel of the series reaches the next call.
+twice), which the dialer then treats like any other. An edit, a pause or a cancel
+of the series also reaches those made already (``briefs/occurrences.py``).
 
 An occurrence that was past when its series was edited or resumed is never made.
 After an outage only the latest missed occurrence is made. If that is too late
@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import settle
+from control_plane.briefs.occurrences import key_prefix, values_for
 from control_plane.db.models import CallBrief
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -42,13 +43,6 @@ JUST_NOW = timedelta(minutes=2)
 #: Between "start now" and the row being written.
 SLACK = timedelta(seconds=5)
 BATCH = 200
-
-#: What an occurrence takes over from its series.
-_COPIED = (
-    "workspace_id", "user_id", "created_by", "kind", "preset", "requested_purpose", "self_demo",
-    "campaign_id", "agent_id", "contact_id", "lead_id", "target_phone", "target_name",
-    "target_language", "target_timezone", "tz", "retry_max", "priority",
-)
 
 
 async def materialise_once(*, clock: Clock = system_clock) -> int:
@@ -124,7 +118,9 @@ async def _last_made(session: AsyncSession, series: CallBrief) -> datetime | Non
     last = await session.execute(
         select(func.max(CallBrief.run_at)).where(
             CallBrief.parent_brief_id == series.id,
-            CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
+            CallBrief.idempotency_key.like(f"{key_prefix(series.id)}%"),
+            # An edit may have moved it to an earlier time.
+            CallBrief.status != BriefStatus.CANCELLED,
         )
     )
     return last.scalar_one()
@@ -136,23 +132,16 @@ def _occurrences(series: CallBrief, start: datetime, tz: str, after: datetime) -
 
 
 async def _occur(session: AsyncSession, series: CallBrief, at: datetime) -> bool:
-    spec = dict(series.spec or {})
-    spec["schedule"] = {
-        **(spec.get("schedule") or {}), "run_at": at.isoformat(), "recurrence": None, "expires_at": None,
-    }
-    spec["parent_brief_id"] = series.id
-    spec["idempotency_key"] = None
     added = await session.execute(
         insert(CallBrief)
         .values(
-            **{name: getattr(series, name) for name in _COPIED},
+            **values_for(series, at),
             status=BriefStatus.SCHEDULED,
             parent_brief_id=series.id,
             root_brief_id=series.root_brief_id or series.id,
-            spec=spec,
             run_at=at,
             next_attempt_at=at,
-            idempotency_key=f"occ:{series.id}:{at.isoformat()}",
+            idempotency_key=f"{key_prefix(series.id)}{at.isoformat()}",
         )
         .on_conflict_do_nothing(constraint="uq_brief_idempotency")
         .returning(CallBrief.id)

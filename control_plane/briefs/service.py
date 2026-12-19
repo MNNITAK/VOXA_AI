@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import completion
+from control_plane.briefs import completion, occurrences
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.db.models import (
     Agent,
@@ -381,6 +381,8 @@ async def update(
         _set_due(brief, now)
     elif brief.status == BriefStatus.SCHEDULED:
         _require_agent(brief)
+    if brief.is_series:
+        await occurrences.revise(session, brief, now=now, reason="SERIES_CHANGED", keep=True)
     await session.flush()
     return brief
 
@@ -427,6 +429,8 @@ async def pause(session: AsyncSession, brief_id: str, *, clock: Clock = system_c
     if BriefStatus(brief.status).is_terminal or brief.status == BriefStatus.DRAFT:
         raise Conflict(f"the brief is {_words(brief.status)}")
     brief.paused_at = brief.paused_at or clock.now()
+    if brief.is_series:
+        await occurrences.revise(session, brief, now=clock.now(), reason="SERIES_PAUSED", keep=False)
     return brief
 
 
