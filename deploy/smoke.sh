@@ -39,5 +39,12 @@ check "only caddy publishes ports" "" "$(awk 'NF && $1 !~ /caddy/ {print $1}' <<
 check "caddy publishes 80 and 443 only" "443 80 " \
   "$(grep -oE '(0\.0\.0\.0|\[::\]):[0-9]+(-[0-9]+)?' <<< "$published" | sed 's/.*://' | sort -u | tr '\n' ' ')"
 
+# From inside a container: no cloud credentials, but working DNS (on GCP both
+# are the same address). The rule is for the whole host, so one container will do.
+check "containers cannot reach the metadata server (deploy/block_metadata.sh)" 000 \
+  "$(compose exec -T control-plane curl -s -m 5 -o /dev/null -w '%{http_code}' http://169.254.169.254/ </dev/null || true)"
+check "containers can resolve names" ok \
+  "$(compose exec -T control-plane getent hosts github.com </dev/null >/dev/null && echo ok || true)"
+
 [ "$failed" = 0 ] || die "smoke test failed."
 echo "smoke test passed"

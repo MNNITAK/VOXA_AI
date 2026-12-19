@@ -286,6 +286,23 @@ def test_rollback_restores_the_dump_when_the_schema_moved(server) -> None:
     assert not [call for call in server.calls() if " stop " in call]
 
 
+def test_metadata_block_spares_dns_and_is_not_repeated(server) -> None:
+    """On GCP the metadata address is also the DNS server: blocking it all would stop every call."""
+    rules = server.root.parent / "rules"
+    iptables = server.root.parent / "bin" / "iptables"
+    iptables.write_text(
+        '#!/bin/bash\nshift; op="$1"; shift\n'
+        f'if [ "$op" = -C ]; then grep -qxF -- "$*" "{rules}" 2>/dev/null; else echo "$*" >> "{rules}"; fi\n'
+    )
+    iptables.chmod(0o755)
+    for _ in range(2):
+        result = server.run("block_metadata.sh", "apply")
+        assert result.returncode == 0, result.stderr
+    assert rules.read_text().splitlines() == [
+        f"DOCKER-USER -d 169.254.169.254 -p {protocol} ! --dport 53 -j REJECT" for protocol in ("tcp", "udp")
+    ]
+
+
 def test_a_release_without_tenancy_is_refused(server) -> None:
     result = server.run("deploy.sh", answers="deploy\n")
     assert result.returncode != 0 and "W0-T" in result.stderr

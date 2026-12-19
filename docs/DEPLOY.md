@@ -50,6 +50,52 @@ firewall, Clerk), the release contains tenancy (W0-T), and `docker compose versi
 2.24 or newer. Pick a time without calls. Expect some minutes of downtime, all of it
 between steps 4 and 5.
 
+### 0. Take the Google account off the VM (a few minutes without calls)
+
+The VM runs with Google's default service account, which can read the project's storage.
+Nothing in Voxa uses Google credentials except the optional backup upload, so remove it:
+
+```bash
+# On your own computer. First keep the address: a stopped VM loses one that is not reserved.
+gcloud compute addresses create voxa-ip --addresses=34.93.115.246 --region=asia-south1
+
+# Calls must be over: this switches the server off for a minute or two.
+gcloud compute instances stop voxa-server --zone=asia-south1-a
+gcloud compute instances set-service-account voxa-server --zone=asia-south1-a \
+  --no-service-account --no-scopes
+gcloud compute instances start voxa-server --zone=asia-south1-a
+gcloud compute instances describe voxa-server --zone=asia-south1-a \
+  --format='yaml(serviceAccounts,networkInterfaces[].accessConfigs[].natIP)'
+```
+
+The last command must show the same address and no service account.
+
+Logs and metrics sent by Google's Ops Agent stop, if it is installed. The old containers
+start again by themselves; make a test call before you go on.
+
+**With `BACKUP_GCS_BUCKET`**, use a separate account that can only add files to that one
+bucket, instead of `--no-service-account --no-scopes`:
+
+```bash
+PROJECT=$(gcloud config get-value project)
+gcloud iam service-accounts create voxa-backup --display-name="Voxa backup upload"
+gcloud storage buckets create gs://<bucket> --location=asia-south1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+  --member="serviceAccount:voxa-backup@$PROJECT.iam.gserviceaccount.com" \
+  --role=roles/storage.objectCreator
+# with the VM stopped, as above:
+gcloud compute instances set-service-account voxa-server --zone=asia-south1-a \
+  --service-account="voxa-backup@$PROJECT.iam.gserviceaccount.com" \
+  --scopes=https://www.googleapis.com/auth/devstorage.read_write
+```
+
+Give that account no project-level role. It can add dumps but not read, replace or delete
+them, so a stolen server cannot destroy the backups.
+
+*Undo:* the same `set-service-account` command with the old account and scopes; note them
+first with the `describe` command.
+
 ### 1. Snapshot (no downtime)
 
 ```bash
@@ -69,6 +115,25 @@ Do this **before editing `.env`**: it saves the old one. Then:
 
 *Undo:* nothing changed. `git checkout $OLD` and put the saved `.env` and override back
 from `~/voxa-first-upgrade/old/`.
+
+Then keep containers away from the cloud metadata server, which hands out the VM's
+Google credentials (none after step 0; this is the second lock):
+
+```bash
+deploy/block_metadata.sh
+```
+
+It must print two `REJECT` rules with `! --dport 53`: the same address is the server's DNS,
+which has to keep working. It applies to the old containers as well, and survives reboots.
+`deploy/smoke.sh` checks it later; by hand, the first command must fail and the second must
+print an address:
+
+```bash
+docker exec <container> curl -m 5 http://169.254.169.254/
+docker exec <container> getent hosts github.com
+```
+
+*Undo:* `sudo systemctl disable --now voxa-block-metadata`, then reboot.
 
 ### 2. Build (no downtime, uses CPU)
 

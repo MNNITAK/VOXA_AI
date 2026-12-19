@@ -91,6 +91,19 @@ TELEPHONY_BACKEND=fake
 ENV
 umask 022
 
+step "metadata block"
+# The runner is a cloud VM itself, so this is the real thing, not a stand-in.
+probe() { docker run --rm --entrypoint curl voxa-rollback:control-plane -s -m 5 -o /dev/null -w '%{http_code}' http://169.254.169.254/ || true; }
+[ "$(probe)" != 000 ] || { echo "the metadata server is not reachable here, so the check below would prove nothing" >&2; exit 1; }
+bash deploy/block_metadata.sh
+bash deploy/block_metadata.sh # twice, to show that the rules are not duplicated
+expect "two rules" 2 "$(sudo iptables -S DOCKER-USER | grep -c 169.254.169.254)"
+expect "containers cannot reach the metadata server" 000 "$(probe)"
+sudo systemctl restart docker
+expect "still blocked after Docker restarts" 000 "$(probe)"
+docker start ci-livekit
+(cd "$old_tree" && docker compose -p "$PROJECT" up -d --no-build --wait postgres control-plane)
+
 step "build, rehearse, cutover, start"
 upgrade build
 upgrade rehearse

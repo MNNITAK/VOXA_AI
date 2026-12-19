@@ -18,6 +18,8 @@ Newest first.
 - docker: `.dockerignore` files, so `.env` files never reach a build.
 - deploy: scripts for the first upgrade, routine deploys, rollback, nightly
   backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
+- deploy: containers cannot reach the cloud metadata server
+  (`deploy/block_metadata.sh`); the runbook removes the VM's service account.
 - scripts: `schema_check` compares an unstamped database with the migrations.
 - ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
   deploy, restore and rollbacks with real containers.

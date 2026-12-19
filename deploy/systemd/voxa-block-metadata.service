@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep containers away from the cloud metadata server
+# Docker creates the DOCKER-USER chain. Restarting Docker runs this again.
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@ROOT@/deploy/block_metadata.sh apply
+
+[Install]
+WantedBy=docker.service

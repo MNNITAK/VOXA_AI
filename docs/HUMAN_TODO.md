@@ -14,10 +14,17 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       3000, 5432 or 8000.
 - [ ] **Follow [DEPLOY.md](DEPLOY.md)** for the first upgrade, once the items in this
       section are done. Copy the first dump and `MASTER_KEY` off the server as it says.
-- [ ] **Backups off the server.** Create a *private* GCS bucket in `asia-south1` with a
-      30-day delete rule and no public access. Give the VM's service account the role
-      *Storage Object Creator* on it (it can then add dumps but not read or delete them),
-      and the VM the `storage-rw` access scope. Set `BACKUP_GCS_BUCKET`. Create a daily check
+- [ ] **Take Google's default service account off the VM.** It can read the project's
+      storage and nothing in Voxa needs it. The VM must be **stopped**, so no calls, and its
+      IP reserved first. From your own computer:
+      `gcloud compute addresses create voxa-ip --addresses=34.93.115.246 --region=asia-south1`
+      `gcloud compute instances stop voxa-server --zone=asia-south1-a`
+      `gcloud compute instances set-service-account voxa-server --zone=asia-south1-a --no-service-account --no-scopes`
+      `gcloud compute instances start voxa-server --zone=asia-south1-a`
+      DEPLOY.md step 0 explains this, and the variant to use with a backup bucket.
+- [ ] **Backups off the server.** A *private* GCS bucket with a 30-day delete rule, and a
+      service account that can only add files to it: commands in DEPLOY.md step 0, done in
+      the same stop of the VM. Set `BACKUP_GCS_BUCKET`. Create a daily check
       at healthchecks.io and set `BACKUP_PING_URL`, so someone hears when backups stop.
 - [ ] **Clerk account for Google sign-in.** Create an application at clerk.com, enable
       only "Google" as a sign-in method. Send Claude the *publishable key* (`pk_...`, not

@@ -1011,6 +1011,7 @@ The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DE
 - control-plane, worker, migrate and embedder share one image, tagged with the git commit in production. The previous tag stays on disk for rollback.
 - Needs Docker Compose 2.24+ (`!override`, `!reset`).
 - `ENVIRONMENT=production`, `AUTH_PROVIDER=clerk`, `AUTH_AUTHORIZED_PARTIES`, `PUBLIC_BASE_URL`, `CORS_ORIGINS` and `TRUSTED_PROXIES` are set in the file and cannot be changed from `.env`.
+- **Google credentials:** no service uses any (Gemini and Google speech take API keys). The VM has no service account, or one that may only create objects in the backup bucket. Containers cannot reach the metadata server: `deploy/block_metadata.sh` rejects 169.254.169.254 in `DOCKER-USER`, except port 53, because on GCP that address is also the DNS server.
 - Backups: a nightly systemd timer on the host runs `deploy/backup.sh` (14 days on the server, plus `BACKUP_GCS_BUCKET`).
 - **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only via `SIGNUP_OPEN=false`, a Clerk allowlist.
 

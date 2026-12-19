@@ -35,7 +35,10 @@ dump_database "$file"
 echo "backup: $file ($(wc -c < "$file" | tr -d ' ') bytes, read back)"
 
 if [ -n "$bucket" ]; then
-  gcloud storage cp --quiet "$file" "gs://${bucket#gs://}/" ||
+  # Its service account may only create objects (docs/HUMAN_TODO.md); a parallel
+  # upload would also need to read and delete its parts.
+  CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED=False \
+    gcloud storage cp --quiet "$file" "gs://${bucket#gs://}/" ||
     die "the dump is on this server, but the copy to $bucket failed."
   echo "copied to gs://${bucket#gs://}/"
 fi
