@@ -38,6 +38,7 @@ from control_plane.db.models import (  # noqa: E402
     Workspace,
 )
 from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.metering import lines  # noqa: E402
 from control_plane.scheduler import claim, dialer  # noqa: E402
 from control_plane.scheduler.dialer import Dialer, claim_brief, finish_dials, fire_now  # noqa: E402
 from control_plane.scheduler.journal import DatabaseJournal  # noqa: E402
@@ -45,6 +46,7 @@ from control_plane.scheduler.loop import Pulse  # noqa: E402
 from control_plane.scheduler.reconciler import reconcile_once  # noqa: E402
 from control_plane.scheduler.recurrence import materialise_once  # noqa: E402
 from control_plane.services import calls as call_service  # noqa: E402
+from control_plane.services import inbound  # noqa: E402
 from control_plane.sim import (  # noqa: E402
     CRASH_POINTS,
     CrashingJournal,
@@ -56,6 +58,7 @@ from control_plane.sim import (  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.guard import install_guard  # noqa: E402
 from control_plane.tenancy.queries import NotFound  # noqa: E402
+from control_plane.tenancy.scope import system_scope  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
@@ -164,14 +167,14 @@ async def report(brief_id: str, clock: FakeClock, **values) -> None:
             await lifecycle.finalise(session, call.id, **{"status": "completed", "now": clock.now(), **values})
 
 
-async def limit_to(monkeypatch, lines: int, *, reserve: int = 0) -> None:
-    """``lines`` more calls may run, the last ``reserve`` of them personal."""
+async def limit_to(monkeypatch, count: int, *, reserve: int = 0) -> None:
+    """``count`` more calls may run, the last ``reserve`` of them personal."""
     async with session_scope() as session:
-        before = await claim.free_lines(session)
-        limit = get_settings().max_concurrent_calls - before.personal + lines
+        before = await lines.free_lines(session)
+        limit = get_settings().max_concurrent_calls - before.personal + count
         monkeypatch.setattr(get_settings(), "max_concurrent_calls", limit)
         monkeypatch.setattr(get_settings(), "personal_reserve_pct", 100 * reserve // limit)
-        assert await claim.free_lines(session) == claim.Lines(personal=lines, others=lines - reserve)
+        assert await lines.free_lines(session) == lines.Lines(personal=count, others=count - reserve)
 
 
 def gate(monkeypatch, *verdicts: Decision | Callable) -> None:
@@ -272,6 +275,76 @@ async def test_business_calls_never_take_the_personal_reserve(monkeypatch, clock
     # Waiting for a line changes nothing about a brief.
     waiting = [b for b in [await brief_of(i) for i in work] if b.status == "scheduled"]
     assert [b.next_attempt_at for b in waiting] == [NOON - timedelta(minutes=5)] * 2
+
+
+async def test_browser_and_inbound_calls_never_take_the_personal_reserve(monkeypatch, clock):
+    place = await make_workspace()
+    async with system_session() as session:
+        number = PhoneNumber(
+            workspace_id=place[0], e164=f"+{next(_numbers)}", agent_id=place[1], inbound_enabled=True
+        )
+        session.add(number)
+        waiting = [
+            Call(workspace_id=place[0], agent_id=place[1], direction="web", status="queued", room_name=f"w{n}")
+            for n in range(6)
+        ]
+        session.add_all(waiting)
+
+    async def connect(call_id):
+        with with_scope(place[0]):
+            async with session_scope() as session:
+                await call_service.connect_web_call(session, call_id)
+
+    async def answer(n):
+        with system_scope("test"):
+            async with session_scope() as session:
+                await inbound.resolve_inbound(session, dialled=number.e164, caller=None, room_name=f"in-{n}")
+
+    async def usable(*_args):
+        return {"ready": True, "missing_credentials": {}}
+
+    async def dispatched(**_kwargs):
+        return None
+
+    monkeypatch.setattr(inbound.credential_service, "agent_readiness", usable)
+    monkeypatch.setattr(call_service.telephony, "dispatch_agent", dispatched)
+    await limit_to(monkeypatch, 5, reserve=2)
+    brief_id = await make_brief(place)
+    with fake_telephony(clock=clock) as fake:
+        # All at once: the last free line must not be given away twice.
+        answers = await asyncio.gather(
+            *(connect(c.id) for c in waiting), *(answer(n) for n in range(6)), return_exceptions=True
+        )
+        assert answers.count(None) == 3
+        assert {type(a) for a in answers if a} <= {ValueError, inbound.InboundRejected}
+        with with_scope(place[0]):
+            async with session_scope() as session:
+                with pytest.raises(ValueError, match="busy"):
+                    await call_service.start_web_call(session, agent_id=place[1])
+        await Dialer(clock=clock).drain()
+        assert len(fake.sip_requests) == 1
+    assert (await status_of(brief_id))[0] == "in_progress"
+
+
+@pytest.mark.parametrize("personal", [False, True])
+async def test_workspaces_take_turns_for_the_last_line(monkeypatch, clock, personal):
+    crowded, quiet = await make_workspace(), await make_workspace()
+    values = {} if personal else {"kind": "followup"}
+    for _ in range(12):  # they waited longer, and are urgent
+        await make_brief(crowded, at=NOON - timedelta(minutes=5), priority=50, **values)
+    mine = [await make_brief(quiet, at=NOON - timedelta(minutes=n), **values) for n in (1, 2)]
+    await limit_to(monkeypatch, 1)
+    order = []
+    with fake_telephony(clock=clock) as fake:
+        for _ in range(5):
+            await Dialer(clock=clock).drain()
+            async with system_session() as session:
+                live = (await session.execute(select(Call).where(Call.final_source == "none"))).scalar_one()
+                order.append("quiet" if live.brief_id in mine else "crowded")
+                live.final_source, live.status = "reported", "completed"
+            clock.advance(20)
+    assert len(fake.sip_requests) == 5
+    assert order == ["crowded", "quiet", "crowded", "quiet", "crowded"]
 
 
 async def test_a_call_that_is_not_personal_after_all_cannot_use_the_reserve(monkeypatch, clock):

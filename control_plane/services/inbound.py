@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Agent, Call, PhoneNumber
+from control_plane.metering.lines import take_line
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan
@@ -97,6 +98,8 @@ async def _answer(
             for modality, providers in readiness["missing_credentials"].items()
         )
         raise InboundRejected(f"agent '{agent.name}' has no usable providers. {detail}")
+    if not await take_line(session):
+        raise InboundRejected("every line that is not kept for wake-ups is busy.")
 
     config = AgentConfig.model_validate(agent.config)
 

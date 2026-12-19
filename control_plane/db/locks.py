@@ -19,10 +19,16 @@ def _key(name: str) -> int:
     return int.from_bytes(hashlib.blake2b(name.encode(), digest_size=8).digest(), signed=True)
 
 
+async def lock_lines(session: AsyncSession) -> None:
+    """The ``global`` one alone, for a call that is let in without being dialled."""
+    await session.execute(select(func.pg_advisory_xact_lock(_key("dial:global"))))
+
+
 async def lock_for_dial(session: AsyncSession, *, workspace_id: str, phone: str) -> None:
     """``global``, then the workspace, then the phone number."""
-    for name in ("dial:global", f"dial:ws:{workspace_id}", f"dial:phone:{phone}"):
+    await lock_lines(session)
+    for name in (f"dial:ws:{workspace_id}", f"dial:phone:{phone}"):
         await session.execute(select(func.pg_advisory_xact_lock(_key(name))))
 
 
-__all__ = ["lock_for_dial"]
+__all__ = ["lock_for_dial", "lock_lines"]

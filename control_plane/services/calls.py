@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
+from control_plane.metering.lines import free_lines, take_line
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan, without_plan
@@ -240,6 +241,9 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
 # reason - see `telephony.dispatch_agent`.
 
 
+ALL_BUSY = "every line is busy right now; try again in a few minutes"
+
+
 async def start_web_call(
     session: AsyncSession,
     *,
@@ -253,6 +257,8 @@ async def start_web_call(
         raise ValueError(f"agent '{agent.name}' is disabled")
 
     await _require_ready(session, agent)
+    if not (await free_lines(session)).free(personal=False):
+        raise ValueError(ALL_BUSY)  # connect_web_call() decides; this spares a room
 
     call_id = new_call_id()
     config = AgentConfig.model_validate(agent.config)
@@ -288,6 +294,7 @@ async def start_web_call(
 
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
+    line = await take_line(session)  # before the row, like every dial lock
     # Locked so that two clicks cannot both see a queued call.
     call = await require_scoped(session, Call, call_id, for_update=True)
     if call.direction != CallDirection.WEB:
@@ -296,6 +303,8 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         # Guards a double-click on "Talk", which would otherwise put two agents
         # in the room talking over each other.
         raise ValueError("this call has already started")
+    if not line:
+        raise ValueError(ALL_BUSY)
 
     agent = await get_scoped(session, Agent, call.agent_id) if call.agent_id else None
     if agent is None:

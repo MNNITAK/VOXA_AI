@@ -39,7 +39,8 @@ from control_plane.db.locks import lock_for_dial
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
-from control_plane.scheduler.claim import DueBrief, due_briefs, free_lines
+from control_plane.metering.lines import free_lines
+from control_plane.scheduler.claim import DueBrief, due_briefs
 from control_plane.scheduler.journal import DatabaseJournal, abandon
 from control_plane.security.calltoken import mint_call_token
 from control_plane.services.telephony import (

@@ -1,4 +1,4 @@
-"""Which briefs are due, and whether there is a line free (ARCHITECTURE §5.2).
+"""Which briefs are due, and in which order (ARCHITECTURE §5.2).
 
 Nothing is decided here. :func:`due_briefs` proposes; the dialer then takes the
 advisory locks, locks the one brief and looks again. So several schedulers, and
@@ -7,24 +7,23 @@ advisory locks, locks the one brief and looks again. So several schedulers, and
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
+from control_plane.metering.lines import is_live
 from control_plane.tenancy.scope import system_scope
 from core.briefs.contract import BriefStatus
-from core.config.enums import CallStatus, FinalSource
-from core.config.settings import get_settings
 
 #: Briefs of one workspace in one pass, so that a campaign of thousands leaves
 #: room for everybody else's calls.
 PER_WORKSPACE = 3
 BATCH = 20
+#: Calls that began within this time count when workspaces take turns.
+RECENT = timedelta(minutes=10)
 
 
 @dataclass(frozen=True)
@@ -34,58 +33,32 @@ class DueBrief:
     personal: bool
 
 
-@dataclass(frozen=True)
-class Lines:
-    """What may be dialled now. Part of ``MAX_CONCURRENT_CALLS`` is kept for
-    people's own wake-ups and reminders: other calls never fill it."""
-
-    personal: int
-    others: int
-
-    def free(self, *, personal: bool) -> bool:
-        return (self.personal if personal else self.others) > 0
-
-
-async def free_lines(session: AsyncSession) -> Lines:
-    """Count live calls of every workspace. Exact under the global dial lock.
-
-    Flush first: what is pending would be written outside its scope.
-    """
-    await session.flush()
-    with system_scope("scheduler.lines"):
-        personal, total = (
-            await session.execute(
-                select(
-                    func.count().filter(BriefAttempt.effective_purpose == "personal_self"),
-                    func.count(),
-                )
-                .select_from(Call)
-                .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
-                .where(
-                    Call.final_source == FinalSource.NONE,
-                    or_(
-                        Call.status.in_((CallStatus.DIALING, CallStatus.RINGING, CallStatus.IN_PROGRESS)),
-                        # Hung up by us, but not over yet.
-                        and_(Call.status == CallStatus.CANCELED, Call.started_at.is_not(None)),
-                    ),
-                )
-            )
-        ).one()
-    settings = get_settings()
-    limit = settings.max_concurrent_calls
-    reserve = math.ceil(limit * min(max(settings.personal_reserve_pct, 0), 100) / 100)
-    free = limit - total
-    return Lines(personal=free, others=min(free, limit - reserve - (total - personal)))
-
-
 async def due_briefs(*, now: datetime, personal_only: bool = False) -> list[DueBrief]:
-    """The next briefs to try, fairly across workspaces; people's own calls first."""
+    """The next briefs to try. People's own calls first; then workspaces take turns.
+
+    Whose turn it is: the one with the fewest calls that are live or began just
+    now. So 60 calls of one workspace do not go before the only one of another,
+    however long they have waited. ``priority`` orders the calls within a turn.
+    """
     own = (CallBrief.requested_purpose == "personal_self").is_(True)
-    order = (own.desc(), CallBrief.priority, CallBrief.next_attempt_at, CallBrief.id)
+    to_self = (BriefAttempt.effective_purpose == "personal_self").is_(True)
+    used = (
+        select(Call.workspace_id, to_self.label("own"), func.count().label("calls"))
+        .select_from(Call)
+        .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
+        .where(or_(is_live(), Call.started_at > now - RECENT))
+        .group_by(Call.workspace_id, to_self)
+        .subquery("used")
+    )
     due = (
         select(
             CallBrief.id,
-            func.row_number().over(partition_by=CallBrief.workspace_id, order_by=order).label("place"),
+            func.row_number()
+            .over(
+                partition_by=(CallBrief.workspace_id, own),
+                order_by=(CallBrief.priority, CallBrief.next_attempt_at, CallBrief.id),
+            )
+            .label("place"),
         )
         .where(
             CallBrief.status == BriefStatus.SCHEDULED,
@@ -97,16 +70,18 @@ async def due_briefs(*, now: datetime, personal_only: bool = False) -> list[DueB
         )
         .subquery("due")
     )
+    turn = due.c.place + func.coalesce(used.c.calls, 0)
     with system_scope("scheduler.due"):
         async with session_scope() as session:
             rows = await session.execute(
                 select(CallBrief.id, CallBrief.workspace_id, own)
                 .join(due, due.c.id == CallBrief.id)
+                .outerjoin(used, and_(used.c.workspace_id == CallBrief.workspace_id, used.c.own == own))
                 .where(due.c.place <= PER_WORKSPACE)
-                .order_by(*order)
+                .order_by(own.desc(), turn, CallBrief.priority, CallBrief.next_attempt_at, CallBrief.id)
                 .limit(BATCH)
             )
             return [DueBrief(*row) for row in rows.all()]
 
 
-__all__ = ["BATCH", "PER_WORKSPACE", "DueBrief", "Lines", "due_briefs", "free_lines"]
+__all__ = ["BATCH", "PER_WORKSPACE", "RECENT", "DueBrief", "due_briefs"]
