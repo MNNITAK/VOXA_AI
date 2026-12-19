@@ -38,7 +38,10 @@ def sip_error(code: int | None = None, *, twirp: str = "unavailable", status: in
 
 
 class FakeClient:
-    def __init__(self, result=None, *, ring_s: float = 0.0, dispatch_error: Exception | None = None) -> None:
+    def __init__(self, result=None, *, ring_s: float = 0.0, dispatch_error: Exception | None = None,
+                 cancelled: Exception | None = None) -> None:
+        #: What the SIP request ends with once the room is gone.
+        self.cancelled = cancelled or sip_error(twirp="canceled", status=408)
         self.result = result
         self.ring_s = ring_s
         self.dispatch_error = dispatch_error
@@ -62,7 +65,7 @@ class FakeClient:
         self.sip_requests.append((request, timeout))
         try:
             await asyncio.wait_for(self.room_gone.wait(), self.ring_s)
-            raise sip_error(twirp="canceled", status=408)
+            raise self.cancelled
         except asyncio.TimeoutError:
             pass
         if isinstance(self.result, Exception):
@@ -159,7 +162,20 @@ async def test_the_phone_stops_ringing_within_seconds_of_a_cancel(dial):
 
     client, journal, took = await in_virtual_time(main)
     assert took < 9 and client.deleted[0] == ROOM
-    assert (journal.state, journal.call_status, journal.sip_status_code) == ("ended", "no_answer", 487)
+    assert (journal.state, journal.call_status, journal.sip_status_code) == ("ended", "no_answer", None)
+
+
+@pytest.mark.parametrize("sent,status,recorded", [(487, "no_answer", None), (603, "declined", 603)])
+async def test_after_a_cancel_only_a_code_from_the_callee_counts(dial, sent, status, recorded):
+    async def main():
+        def cancel(journal):
+            asyncio.get_running_loop().call_later(3, journal.cancel)
+            return journal
+
+        return await dial(FakeClient(ring_s=25, cancelled=sip_error(sent)), wrap=cancel)
+
+    _, journal = await in_virtual_time(main)
+    assert (journal.state, journal.call_status, journal.sip_status_code) == ("ended", status, recorded)
 
 
 async def test_a_database_blip_while_ringing_does_not_drop_the_call(dial):

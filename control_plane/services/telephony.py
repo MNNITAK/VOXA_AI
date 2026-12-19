@@ -25,8 +25,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from control_plane.compliance.permit import AttemptJournal, DialPermit, verify_permit
-from core.briefs.outcome import RINGING_TIMEOUT_S, call_status_for
+from core.briefs.outcome import REQUEST_TERMINATED, RINGING_TIMEOUT_S, call_status_for
 from core.briefs.plan import CallPlan
+from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME as _AGENT_NAME
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
@@ -435,8 +436,7 @@ class LiveKitDialBackend:
             await journal.mark_abandoned("cancelled")
             return result
 
-        code, result.sip_call_id = await self._ring(client, trunk_id, plan, room, journal)  # 5
-        status = call_status_for(code) if code is not None else "failed"
+        status, code, result.sip_call_id = await self._ring(client, trunk_id, plan, room, journal)  # 5
         answered = status == "answered"
         if not answered:
             await telephony.hangup(room)
@@ -448,10 +448,11 @@ class LiveKitDialBackend:
 
     async def _ring(
         self, client: Any, trunk_id: str, plan: CallPlan, room: str, journal: AttemptJournal
-    ) -> tuple[int | None, str | None]:
-        """Send the one SIP request and wait for its result: ``(code, sip_call_id)``.
+    ) -> tuple[str, int | None, str | None]:
+        """Send the one SIP request and wait for its result: ``(status, code, sip_call_id)``.
 
-        Hangs up when the call stops being wanted while it rings.
+        Hangs up when the call stops being wanted while it rings. The code is
+        then None, unless the callee's own answer was already on its way.
         """
         from google.protobuf.duration_pb2 import Duration
         from livekit import api
@@ -471,6 +472,7 @@ class LiveKitDialBackend:
             # The SDK's own margin over the ringing time is 2 s.
             client.sip.create_sip_participant(request, timeout=RINGING_TIMEOUT_S + 15)
         )
+        cancelled = False
         try:
             while not (await asyncio.wait({dial}, timeout=CANCEL_POLL_S))[0]:
                 try:
@@ -480,21 +482,27 @@ class LiveKitDialBackend:
                     continue
                 if not wanted:
                     logger.info("call %s: cancelled while ringing", plan.call_id)
+                    cancelled = True
                     await telephony.hangup(room)
-                    await asyncio.wait({dial}, timeout=CANCEL_GRACE_S)
-                    return 487, None
-            return 200, dial.result().sip_call_id
+                    if not (await asyncio.wait({dial}, timeout=CANCEL_GRACE_S))[0]:
+                        return CallStatus.NO_ANSWER, None, None
+                    break
+            return call_status_for(200), 200, dial.result().sip_call_id
         except api.TwirpError as exc:
             code = getattr(exc, "sip_status_code", None)
+            if cancelled and code in (None, REQUEST_TERMINATED):
+                return CallStatus.NO_ANSWER, None, None
             if code is not None:
-                return int(code), None
+                return call_status_for(code), code, None
             if exc.code == api.TwirpErrorCode.DEADLINE_EXCEEDED:
-                return 408, None  # rang out
+                return call_status_for(408), 408, None  # rang out
             if 400 <= exc.status < 500:
                 logger.error("call %s: LiveKit refused the dial: %s", plan.call_id, exc)
-                return None, None
+                return CallStatus.FAILED, None, None
             raise DialUnresolved(f"call {plan.call_id}: LiveKit failed during the dial: {exc}") from exc
         except Exception as exc:
+            if cancelled:
+                return CallStatus.NO_ANSWER, None, None
             raise DialUnresolved(f"call {plan.call_id}: no answer from LiveKit: {exc!r}") from exc
         finally:
             if not dial.done():

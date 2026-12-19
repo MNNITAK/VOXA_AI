@@ -12,6 +12,10 @@ from core.config.enums import CallStatus
 #: ``create_sip_participant``'s ``ringing_timeout`` (§5.2 step 5).
 RINGING_TIMEOUT_S = 30.0
 
+#: SIP 487: the caller gave up. It is our own hang-up coming back, so it says
+#: nothing about the person and never replaces a report that does.
+REQUEST_TERMINATED = 487
+
 ANSWERED = "answered"
 
 #: The callee was reached, or at least rung, and did not pick up.
