@@ -17,7 +17,11 @@ Newest first.
 - api: `POST /briefs/{id}/run-now` dials at once, also outside the brief's own window
   (`scheduler.dialer.fire_now()`). Cancelling a brief again hangs up again.
 - events: `brief.dialing`; `brief.completed` once per brief, after its last call.
-- Migration 0014: `call_briefs.priority`, `deferred_since` and `failing_since`.
+- Migration 0014: `call_briefs.priority`, `deferred_since` and `failing_since`,
+  `brief_attempts.refused_at`.
+- Editing, pausing or cancelling a series reaches the call already made for it.
+- The health ping also stops when the job, notification, event, webhook or
+  retention loop hangs. LiveKit being away no longer holds up the reconciler.
 - Workspaces take turns for free lines. Browser and inbound calls leave the
   personal reserve alone too, and are refused when the other lines are busy.
 - Wake-ups the carrier has no channel for are tried again for 15 minutes.

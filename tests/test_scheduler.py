@@ -22,7 +22,7 @@ from sqlalchemy import func, select, update  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
 
 from control_plane.briefs import cancel as cancelling  # noqa: E402
-from control_plane.briefs import analysis, completion, lifecycle, settle  # noqa: E402
+from control_plane.briefs import analysis, completion, lifecycle, service, settle  # noqa: E402
 from control_plane.briefs.cancel import cancel_and_hang_up  # noqa: E402
 from control_plane.compliance.gate import Decision, ReasonCode  # noqa: E402
 from control_plane.compliance.gate import can_dial as real_gate  # noqa: E402
@@ -37,11 +37,12 @@ from control_plane.db.models import (  # noqa: E402
     Event,
     Job,
     PhoneNumber,
+    UsageLedger,
     Workspace,
 )
 from control_plane.db.session import init_db, session_scope  # noqa: E402
 from control_plane.metering import lines  # noqa: E402
-from control_plane.scheduler import claim, dialer  # noqa: E402
+from control_plane.scheduler import claim, dialer, reconciler  # noqa: E402
 from control_plane.scheduler.dialer import Dialer, claim_brief, finish_dials, fire_now  # noqa: E402
 from control_plane.scheduler.journal import DatabaseJournal  # noqa: E402
 from control_plane.scheduler.loop import Pulse  # noqa: E402
@@ -721,6 +722,34 @@ async def test_a_cancel_whose_room_could_not_be_deleted_is_repeated(monkeypatch,
     assert (await status_of(left))[0] == (await status_of(clicked))[0] == "cancelled"
 
 
+async def test_a_livekit_that_does_not_answer_cannot_stall_the_reconciler(monkeypatch, clock):
+    place = await make_workspace()
+    monkeypatch.setattr(reconciler, "ROOM_S", 0.2)
+    monkeypatch.setattr(reconciler, "ROOMS_S", 0.5)
+    async with system_session() as session:
+        session.add_all(
+            Call(workspace_id=place[0], agent_id=place[1], direction="web", status=status, room_name=f"{status}-{n}",
+                 started_at=clock.now() - timedelta(minutes=11), phone_number="",
+                 last_heartbeat_at=clock.now() if status == "canceled" else None)
+            for status in ("canceled", "in_progress")
+            for n in range(40)
+        )
+    asked = []
+
+    class Away:
+        async def room_exists(self, room):
+            await asyncio.sleep(3600)
+
+        async def hangup(self, room):
+            asked.append(room)
+            await asyncio.sleep(3600)
+
+    async with asyncio.timeout(10):
+        for _ in range(4):
+            await reconcile_once(rooms=Away(), clock=clock)
+    assert len(asked) <= 4 * reconciler.HANGUPS and len(set(asked)) > reconciler.HANGUPS, "each gets its turn"
+
+
 async def test_a_waiting_brief_or_call_is_cancelled(clock):
     place = await make_workspace()
     brief_id = await make_brief(place)
@@ -826,13 +855,19 @@ async def test_a_wake_up_without_a_free_channel_is_tried_again_until_one_is(cloc
         waits = []
         for _ in range(3):
             await Dialer(clock=clock).drain()
+            if not worker_first:  # it always reports that nobody answered
+                await report(own, clock, status="failed")
             brief = await brief_of(own)
             assert (brief.status, brief.attempts_made) == ("scheduled", 0)
             waits.append(await due_in(own, clock))
             clock.advance(waits[-1])
         await Dialer(clock=clock).drain()
-    assert waits == [15, 30, 60]
-    assert (await status_of(own))[0] == "in_progress" and (await brief_of(own)).attempts_made == 1
+    for wait, planned in zip(waits, (15, 30, 60)):
+        assert planned * 0.6 <= wait <= planned * 1.4
+    assert len({round(wait / planned, 3) for wait, planned in zip(waits, (15, 30, 60))}) > 1, "no jitter"
+    await report(own, clock, transcript=HEARD, answered_at=clock.now())
+    assert await dialled_today(place) == 1, "refusals cost nothing"
+    assert (await status_of(own))[0] == "done" and (await brief_of(own)).attempts_made == 1
     assert await status_of(work) == ("failed", "FAILED")
 
 
@@ -844,8 +879,9 @@ async def test_a_wake_up_stops_trying_for_a_channel_after_its_window(clock):
             await Dialer(clock=clock).drain()
             if (await status_of(brief_id))[0] == "scheduled":
                 clock.advance(await due_in(brief_id, clock))
-        assert len(fake.sip_requests) == 10
+        assert 8 <= len(fake.sip_requests) <= 13
     assert await status_of(brief_id) == ("failed", "LINES_BUSY")
+    assert await dialled_today(place) == 0
     assert clock.now() - NOON <= timedelta(minutes=15)
 
 
@@ -856,6 +892,50 @@ async def test_a_phone_that_may_have_rung_is_not_rung_again_for_a_503(clock):
         await Dialer(clock=clock).drain()
         assert len(fake.sip_requests) == 1
     assert await status_of(brief_id) == ("failed", "FAILED")
+
+
+@pytest.mark.parametrize("sign", ["late", "late, worker gone", "answered", "declined", "no_answer", "heard"])
+async def test_a_503_after_any_sign_of_ringing_is_not_dialled_again(clock, sign):
+    """The time of the response counts, not when the worker says the call ended."""
+    place = await make_workspace()
+    brief_id = await make_brief(place, retry_max=0)
+    with fake_telephony(clock=clock) as fake:
+
+        async def ring(room, dial, journal):
+            clock.advance(2)
+            if sign == "late, worker gone":
+                await report(brief_id, clock, status="failed", ended_at=clock.now())
+            elif sign == "answered":
+                _, call = (await attempts_of(brief_id))[0]
+                with with_scope(place[0]):
+                    async with session_scope() as session:
+                        await lifecycle.mark_answered(session, call.id, at=clock.now())
+            elif sign == "heard":
+                await report(brief_id, clock, status="failed", transcript=HEARD)
+            elif sign in ("declined", "no_answer"):
+                await report(brief_id, clock, status=sign)
+            if sign.startswith("late"):
+                clock.advance(23)
+            return 503
+
+        fake._ring = ring
+        await Dialer(clock=clock).drain()
+        clock.advance(600)
+        await Dialer(clock=clock).drain()
+        assert len(fake.sip_requests) == 1
+    assert (await status_of(brief_id))[0] != "scheduled"
+    if sign != "answered":  # that one is still talking
+        assert await dialled_today(place) == 1
+
+
+async def dialled_today(place) -> int:
+    async with system_session() as session:
+        used = await session.execute(
+            select(func.sum(UsageLedger.amount)).where(
+                UsageLedger.workspace_id == place[0], UsageLedger.category == "calls"
+            )
+        )
+        return int(used.scalar_one() or 0)
 
 
 async def test_an_answer_that_is_heard_of_late_stops_the_retry(clock):
@@ -1316,6 +1396,147 @@ async def test_pausing_or_cancelling_a_series_reaches_the_next_call(clock):
     assert (await status_of(cancelled))[0] == "cancelled"
 
 
+async def edit(place, series_id: str, clock: FakeClock, *, at: datetime | None = None, phone: str | None = None):
+    """``PATCH /briefs/{id}``."""
+    with with_scope(place[0]):
+        async with session_scope() as session:
+            row = await session.get(CallBrief, series_id)
+            changes = {"agent_id": place[1]}
+            if at is not None:
+                changes["schedule"] = {**row.spec["schedule"], "run_at": at.isoformat()}
+            if phone is not None:
+                changes["target"] = {"phone": phone}
+            await service.update(session, series_id, changes, version=row.version, clock=clock)
+    await change(series_id, clock)
+
+
+async def steer(place, clock: FakeClock, series_id: str, what: str) -> None:
+    with with_scope(place[0]):
+        async with session_scope() as session:
+            if what == "pause":
+                await service.pause(session, series_id, clock=clock)
+            else:
+                await service.resume(session, series_id)
+    await change(series_id, clock)
+
+
+async def ring_until(clock: FakeClock, end: datetime) -> list[tuple[str, str]]:
+    """``(time, number)`` of every ring, looking once a minute."""
+    rang = []
+    with fake_telephony(clock=clock) as fake:
+        while clock.now() <= end:
+            await materialise_once(clock=clock)
+            before = len(fake.sip_requests)
+            await Dialer(clock=clock).drain()
+            at = clock.now().astimezone(ZoneInfo(IST)).strftime("%H:%M")
+            rang += [(at, number) for number in fake.sip_requests[before:]]
+            clock.advance(60)
+    return rang
+
+
+@pytest.mark.parametrize("minutes", [60, 4, -2, 0, None])
+async def test_an_edit_reaches_the_occurrence_that_is_made_already(clock, minutes):
+    """To a later or an earlier time, there and back, and of the number alone."""
+    place = await make_workspace(number=True)
+    old, new = f"+{next(_numbers)}", f"+{next(_numbers)}"
+    series = await make_series(place, "FREQ=DAILY", NOON, kind="followup", target_phone=old)
+    clock.advance(-480)
+    assert await materialise_once(clock=clock) == 1
+    expected = NOON + timedelta(minutes=minutes or 0)
+    if minutes == 0:
+        await edit(place, series, clock, at=NOON + timedelta(hours=1))
+        await materialise_once(clock=clock)
+    await edit(place, series, clock, at=None if minutes is None else expected, phone=new)
+    rang = await ring_until(clock, NOON + timedelta(minutes=65))
+    assert rang == [(expected.strftime("%H:%M"), new)]
+
+
+async def test_a_paused_series_calls_nobody_and_resumes_in_time(clock):
+    place = await make_workspace()
+    stays, resumed = [await make_series(place, "FREQ=DAILY", NOON) for _ in range(2)]
+    clock.advance(-480)
+    assert await materialise_once(clock=clock) == 2
+    for series in (stays, resumed):
+        await steer(place, clock, series, "pause")
+        assert [b.status for b in await occurrences(series)] == ["cancelled"]
+    clock.advance(60)
+    await steer(place, clock, resumed, "resume")
+    rang = await ring_until(clock, NOON + timedelta(minutes=5))
+    assert rang == [("12:00", (await brief_of(resumed)).target_phone)]
+
+
+@pytest.mark.parametrize("what", ["edit", "pause", "cancel"])
+@pytest.mark.parametrize("point", ["before:consume_permit", "after:record_dispatch", "after:still_wanted"])
+async def test_a_change_to_the_series_stops_an_occurrence_that_is_just_being_dialled(
+    monkeypatch, clock, what, point
+):
+    place = await make_workspace(number=True)
+    old, new = f"+{next(_numbers)}", f"+{next(_numbers)}"
+    series = await make_series(place, "FREQ=DAILY", NOON, kind="followup", target_phone=old)
+    await materialise_once(clock=clock)
+    acted = []
+
+    async def act() -> None:
+        if acted:
+            return
+        acted.append(1)
+        if what == "edit":
+            await edit(place, series, clock, phone=new)
+        elif what == "pause":
+            await steer(place, clock, series, "pause")
+        else:
+            await cancel(place, series, clock)
+
+    monkeypatch.setattr(
+        dialer, "DatabaseJournal", lambda **kw: CancelAt(DatabaseJournal(**kw), point, act)
+    )
+    rang = await ring_until(clock, NOON + timedelta(minutes=3))
+    assert acted and [number for _, number in rang] == ([new] if what == "edit" else [])
+    first = next(b for b in await occurrences(series) if b.target_phone == old)
+    ((attempt, call),) = await attempts_of(first.id)
+    assert (attempt.state, first.status) == ("abandoned", "cancelled") and call.ended_at
+
+
+async def test_an_edit_waits_for_a_claim_that_has_not_committed(monkeypatch, clock):
+    place = await make_workspace(number=True)
+    old, new = f"+{next(_numbers)}", f"+{next(_numbers)}"
+    series = await make_series(place, "FREQ=DAILY", NOON, kind="followup", target_phone=old)
+    await materialise_once(clock=clock)
+    (occurrence,) = await occurrences(series)
+    deciding, editing = asyncio.Event(), []
+
+    async def slow(session, request):
+        if not deciding.is_set():
+            deciding.set()
+            editing.append(asyncio.create_task(edit(place, series, clock, phone=new)))
+            await asyncio.sleep(0.5)  # the edit waits for the claim's lock now
+            assert not editing[0].done()
+        return await real_gate(session, request)
+
+    gate(monkeypatch, slow)
+    with fake_telephony(clock=clock) as fake:
+        with with_scope(place[0]):
+            claimed = await claim_brief(occurrence.id, clock=clock)
+            assert claimed.status == "dialing"
+            await editing[0]
+            await dialer._dial(claimed, owner=dialer.OWNER, clock=clock)
+        assert fake.sip_requests == []
+    assert [number for _, number in await ring_until(clock, NOON + timedelta(minutes=3))] == [new]
+
+
+async def test_an_edit_leaves_a_ringing_call_alone(clock):
+    place = await make_workspace(number=True)
+    series = await make_series(place, "FREQ=DAILY", NOON, kind="followup")
+    await materialise_once(clock=clock)
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        await edit(place, series, clock, phone=f"+{next(_numbers)}")
+        await materialise_once(clock=clock)
+        await Dialer(clock=clock).drain()
+        assert len(fake.sip_requests) == 1
+    assert [b.status for b in await occurrences(series)] == ["in_progress"]
+
+
 async def test_a_series_ends_when_it_expires_or_cannot_be_read(clock):
     place = await make_workspace()
     expired = await make_series(place, "FREQ=DAILY", NOON + timedelta(days=3), expires_at=NOON + timedelta(days=1))
@@ -1357,6 +1578,69 @@ async def test_the_dead_man_switch_goes_quiet_when_a_loop_is_stuck(monkeypatch, 
     pulse.beat("dialer")
     await pulse.report()
     assert pulse.stuck() == ["series"] and len(pings) == 1
+
+
+@pytest.mark.parametrize("stuck", ["jobs", "notify", "dispatcher", "webhooks", "retention"])
+async def test_every_loop_is_watched(monkeypatch, stuck):
+    from control_plane.scheduler import loop
+
+    pulses, stop, release = [], asyncio.Event(), asyncio.Event()
+
+    class Watched(Pulse):
+        def __init__(self, *names, **kwargs):
+            super().__init__(*names, **kwargs)
+            self.beats = set()
+            pulses.append(self)
+
+        def beat(self, name):
+            self.beats.add(name)
+            super().beat(name)
+
+    async def hang(*_args, **_kwargs):
+        await release.wait()
+        return 0
+
+    owner, name = {
+        "jobs": (loop.JobRunner, "_start_due"), "notify": (loop.JobRunner, "_start_due"),
+        "dispatcher": (loop.dispatcher, "dispatch_once"), "webhooks": (loop.WebhookSender, "_start_due"),
+        "retention": (loop.retention, "purge_once"),
+    }[stuck]
+    monkeypatch.setattr(owner, name, hang)
+    monkeypatch.setattr(loop, "Pulse", Watched)
+    silent = {"jobs", "notify"} if stuck in ("jobs", "notify") else {stuck}
+    with fake_telephony():
+        running = asyncio.create_task(loop.run_background(stop))
+        async with asyncio.timeout(20):
+            while not pulses or pulses[0].beats != set(loop.LOOPS) - silent:
+                await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)
+        assert not pulses[0].beats & silent
+        release.set()
+        stop.set()
+        await asyncio.wait_for(running, 20)
+
+
+async def test_a_runner_whose_slots_are_all_stuck_stops_beating():
+    from control_plane.jobs import JobRunner, enqueue
+
+    kind, beats, release, stop = f"t.{next(_numbers)}", [], asyncio.Event(), asyncio.Event()
+
+    async def hang(_job):
+        await release.wait()
+
+    with system_scope("test"):
+        async with session_scope() as session:
+            await enqueue(session, kind, {}, key=kind, run_at=datetime.now(timezone.utc))
+    running = asyncio.create_task(JobRunner({kind: hang}, slots=1).run(stop, alive=lambda: beats.append(1)))
+    await asyncio.sleep(2.5)
+    before = len(beats)
+    await asyncio.sleep(1.5)
+    assert len(beats) == before <= 2
+    release.set()
+    await asyncio.sleep(1.5)
+    assert len(beats) > before
+    stop.set()
+    await running
 
 
 async def test_a_notification_wakes_the_dialer(monkeypatch):
