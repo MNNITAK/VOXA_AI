@@ -11,10 +11,12 @@ import pytest
 
 from core.briefs.plan import CallGuards, CallPlan
 from core.config.schemas import AgentConfig
-from core.engine.session import VoiceSession
+from core.engine.session import SessionState, VoiceSession
 from core.engine.tools.builtins import allow_calls, end_call, opt_out, pin
 from core.nlp.reconsent import QUESTIONS
 from core.providers.base import ToolCall
+from tests import fakes
+from tests.fakes import quiet, speech
 from tests.test_connector_wiring import Room
 from tests.test_engine import CREDENTIALS, _clean_state, build_config, start_transport  # noqa: F401 - autouse
 from worker import agent, compliance, connector_tools, heartbeat
@@ -98,6 +100,46 @@ async def test_anything_but_a_yes_with_a_plan_changes_nothing(answer):
     await line.type("482915#")
     assert line.session.config.name == "Voxa assistant" and line.session.context.system_prompt == before
     await line.keypad.aclose()
+
+
+async def test_a_whole_call_from_the_greeting_to_the_users_assistant():
+    """With the live engine: what the model reads before and after the PIN."""
+    fakes.FakeLLM.replies = ["One moment."]
+    line = Line(locked(), {**OK, "plan": own().model_dump(mode="json")})
+    session = line.session
+    session._media_ready = True
+    pump = start_transport(session)
+    await session.start()
+
+    async def until(done):
+        async with asyncio.timeout(10):
+            while not done():
+                await session.push_audio(quiet(20))
+                await asyncio.sleep(0.02)
+
+    async def say(words):
+        sound = speech(600) + quiet(300)
+        for at in range(0, len(sound), 640):
+            await session.push_audio(sound[at : at + 640])
+            await asyncio.sleep(0.02)
+        fakes.FakeSTT.last_stream.inject(words)
+
+    try:
+        await until(lambda: session.state is SessionState.LISTENING and not session.playback.is_draining)
+        await say("My PIN is four eight two nine one five.")
+        assert fakes.FakeLLM.last_messages == [], "nothing said before the PIN is heard"
+        await line.type("482915#")
+        await until(lambda: "Verified." in str([e.text for e in session.context.transcript]))
+        await until(lambda: session.state is SessionState.LISTENING and not session.playback.is_draining)
+        await say("What is on my list today?")
+        await until(lambda: fakes.FakeLLM.last_messages)
+        read = str(fakes.FakeLLM.last_messages)
+        assert "Help Asha." in read and "The caller is Asha." in read and "Ask for the PIN" not in read
+        assert "four eight two" not in read and "482915" not in str(session.snapshot())
+    finally:
+        pump.cancel()
+        await line.keypad.aclose()
+        await session.aclose()
 
 
 async def test_hanging_up_while_typing_sends_nothing():

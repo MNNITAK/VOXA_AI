@@ -308,6 +308,7 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0017 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
 | 0018 | C2 | Knowledge. | — |
 | 0019 | C2 | Sim. | — |
+| 0020 | F8 | Data only: one form per phone number. Contacts and opt-outs kept as `0…` and `+91…` are merged; the stricter opt-out wins. Follows 0016 until C2's are merged. | Rewrites phone columns. No way back. |
 
 ---
 

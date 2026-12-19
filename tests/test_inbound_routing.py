@@ -27,7 +27,7 @@ from core.nlp import optout, reconsent
 from core.nlp.reconsent import QUESTIONS
 from scripts import inbound_number, sip_trunk
 from tests.compliance_world import clean_slate, roomy
-from tests.connector_kit import API, INTERNAL, SERVICE, http_client, new_person, signed_in
+from tests.connector_kit import API, INTERNAL, SERVICE, add_account, http_client, new_person, signed_in
 from tests.db import system_session
 from tests.gate import dnd_list_exists, providers_ready, registered_number
 
@@ -85,7 +85,7 @@ async def user_with(phone: str, *, pin: str | None = PIN, verified: bool = True,
 async def did(*, shared: bool = True, policy: str = "reject", person=None, agent_id=None) -> PhoneNumber:
     owner = person or await new_person()
     number = PhoneNumber(
-        id=str(uuid.uuid4()), workspace_id=owner.workspace_id, e164=f"+9180{local()[2:]}", agent_id=agent_id, is_shared=shared,
+        id=str(uuid.uuid4()), workspace_id=owner.workspace_id, e164=f"+9144{local()[2:]}", agent_id=agent_id, is_shared=shared,
         routing_strategy="by_caller_id" if shared else "fixed_agent", unknown_caller_policy=policy,
     )
     await add(number)
@@ -273,6 +273,20 @@ async def test_there_is_no_way_around_the_pin(client, profile):
         assert (answer["ok"], answer["retry"], answer["plan"]) == (False, False, None)
 
 
+async def test_tools_stay_closed_before_the_pin_whatever_the_settings(client):
+    phone = local()
+    person, _ = await user_with(f"+91{phone}", require_pin_inbound=False)
+    await add_account(person, "weather", credentials={})
+    ringing = await ring(client, await did(), f"0{phone}")
+    call = ringing["call_id"], {**SERVICE, "X-Call-Token": ringing["call_token"]}
+    assert "weather" not in json.dumps(ringing["plan"])
+    asked = {"call_id": ringing["call_id"], "tool": "weather.forecast", "arguments": {"place": "Pune"}}
+    before = await client.post(f"{INTERNAL}/tools/execute", json=asked, headers=call[1])
+    assert before.json()["status"] == "pin_required", before.text
+    plan = (await enter(client, ringing, PIN))["plan"]
+    assert "weather.forecast" in tools(plan)
+
+
 async def test_a_user_with_no_budget_left_keeps_the_short_call(client, monkeypatch):
     phone = local()
     await user_with(f"+91{phone}")
@@ -354,7 +368,7 @@ async def test_an_opt_out_from_one_form_holds_for_all_and_can_be_taken_back(clie
     async with system_session() as session:
         (await session.get(Workspace, person.workspace_id)).trust_level = "approved"
     monkeypatch.setattr(get_settings(), "calling_window", "00:00-23:59:59.999999")
-    await registered_number(person.workspace_id, f"+9180{local()[2:]}")
+    await registered_number(person.workspace_id, f"+9144{local()[2:]}")
     await dnd_list_exists()
     caller = local()
     ringing = await ring(client, await did(shared=False, person=person, agent_id=agent_id), f"0{caller}")
