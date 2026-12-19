@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -18,6 +19,7 @@ from control_plane.db.models import (
     CallBrief,
     Contact,
     DncEntry,
+    Event,
     FollowUpRun,
     Lead,
     LeadPolicy,
@@ -26,6 +28,7 @@ from control_plane.db.models import (
 from control_plane.db.session import session_scope
 from control_plane.jobs import ClaimedJob
 from control_plane.leads import feature, followup, followup_feature, service
+from control_plane.leads.calls import SIGNALS_KEY
 from control_plane.leads.schemas import FollowUpPolicy, LeadPolicyIO, LeadSignals
 from control_plane.scheduler import dialer
 from control_plane.scheduler.dialer import Dialer
@@ -574,3 +577,213 @@ async def test_a_recall_is_checked_again_as_it_is_dialled(world, change, reason)
     if reason:
         brief = await the_brief(brief.id)
         assert (brief.status, brief.failure_reason) == ("cancelled", reason)
+
+
+# -- the owner's calls, when the lead changes ---------------------------------
+
+
+async def plan(where, lead_id: str, *, now=NOW, after=timedelta(days=1)) -> str:
+    with where.scope():
+        async with session_scope() as session:
+            brief, created = await followup.call_lead(session, lead_id, at=now + after, note="", now=now)
+        await followup.sweep(lead_id, now=now)
+    assert created
+    return brief.id
+
+
+async def notices(where) -> list[dict]:
+    async with system_session() as session:
+        found = await session.execute(
+            select(Event).where(Event.workspace_id == where.workspace_id, Event.type == "notification.created")
+            .order_by(Event.id)
+        )
+        return [event.payload for event in found.scalars()]
+
+
+async def talked(world, lead_id: str, signals: dict | None, *, at=None, **fields) -> str:
+    """A call with the lead that is over. ``signals`` None: not analysed yet."""
+    lead = await the_lead(lead_id)
+    async with system_session() as session:
+        contact = await session.get(Contact, lead.contact_id)
+        call = Call(
+            workspace_id=world.workspace_id, agent_id=world.agent_id, contact_id=contact.id,
+            phone_number=contact.phone_number, **({
+                "direction": "inbound", "status": "completed", "ended_at": at or NOW, "analysis_rev": 1,
+                "analysis_status": "pending", "outcome": "partial", "final_source": "worker",
+            } | fields),
+        )
+        session.add(call)
+    if signals is not None:
+        await analysed(world, call.id, signals)
+    return call.id
+
+
+async def analysed(world, call_id: str, signals: dict) -> None:
+    async with system_session() as session:
+        call = await session.get(Call, call_id)
+        call.analysis_status, call.call_metadata = "done", {SIGNALS_KEY: signals}
+    with world.scope():
+        await feature.run_rescore(ClaimedJob(1, "", {"call_id": call_id}, world.workspace_id, 1, 3, "o"))
+
+
+@pytest.mark.parametrize("change", ["not_interested", "booked"])
+async def test_a_conversation_takes_back_the_call_the_owner_planned(world, change):
+    lead_id = await make_lead(world)
+    planned = await plan(world, lead_id)
+    await talked(world, lead_id, HOT | {change: True})
+    await review(world, lead_id)
+    await review(world, lead_id)
+    brief = await the_brief(planned)
+    assert (brief.status, brief.failure_reason) == ("cancelled", "LEAD_CHANGED")
+    (notice,) = await notices(world)
+    assert "Meera" in notice["title"] + notice["body"]
+
+    # The owner knows now, and still wants to call.
+    later = await plan(world, lead_id)
+    await review(world, lead_id)
+    with world.scope():
+        async with session_scope() as session:
+            await service.rescore(
+                session, await service.lock(session, lead_id), (await service.get_policy(session)).scoring
+            )
+    await review(world, lead_id)
+    assert (await the_brief(later)).status == "scheduled"
+    await talked(world, lead_id, HOT | {change: True})
+    await review(world, lead_id)
+    assert (await the_brief(later)).status == "cancelled", "they said it again"
+    assert len(await notices(world)) == 2
+
+
+@pytest.mark.parametrize("change", ["lost", "won", "booked", "paused"])
+async def test_the_owner_changes_the_lead_and_the_planned_call_goes(client, mine, change):
+    now = system_clock.now()
+    lead_id = await make_lead(mine, phone=a_phone(), at=now)
+    planned, told = await plan(mine, lead_id, now=now), len(await notices(mine))
+    if change == "lost":
+        answer = await client.post(f"{API}/{lead_id}/mark-lost", json={})
+    else:
+        body = {"followup_state": "paused"} if change == "paused" else {"stage": change}
+        answer = await client.patch(f"{API}/{lead_id}", json=body)
+    assert answer.status_code == 200
+    assert (await the_brief(planned)).status == "cancelled" and len(await notices(mine)) == told + 1
+    later = await plan(mine, lead_id, now=now)
+    await client.patch(f"{API}/{lead_id}", json={"notes": "Wants a call.", "tags": ["x"]})
+    await review(mine, lead_id, now=now)
+    assert (await the_brief(later)).status == "scheduled"
+
+
+async def test_the_owners_call_is_not_dialled_after_a_change_nobody_acted_on(world):
+    lead_id = await make_lead(world)
+    planned = await plan(world, lead_id)
+    await talked(world, lead_id, HOT | {"not_interested": True})  # scored; followup.evaluate did not run
+    with fake_telephony(clock=FakeClock(NOW)) as fake:
+        await Dialer(clock=FakeClock(NOW + timedelta(days=1))).drain()
+        assert not fake.sip_requests
+    assert (await the_brief(planned)).status == "cancelled" and len(await notices(world)) == 1
+
+
+# -- as a recall is dialled ---------------------------------------------------
+
+
+async def dial(at) -> int:
+    with fake_telephony(clock=FakeClock(at)) as fake:
+        fake.default = Dial(Outcome.NO_ANSWER, ring_s=0)
+        await Dialer(clock=FakeClock(at)).drain()
+        return len(fake.sip_requests)
+
+
+@pytest.mark.parametrize("signals", [HOT, HOT | {"not_interested": True}])
+@pytest.mark.parametrize("by", ["engine", "owner"])
+async def test_a_recall_waits_for_what_the_last_call_said(world, by, signals):
+    lead_id = await make_lead(world)
+    if by == "engine":
+        due = (await review(world, lead_id)).next_followup_at
+    else:
+        await plan(world, lead_id)
+        due = NOW + timedelta(days=1)
+    (brief,) = await rows(CallBrief, lead_id)
+    call_id = await talked(world, lead_id, None, at=due - timedelta(minutes=1))
+    assert await dial(due) == 0
+    brief = await the_brief(brief.id)
+    assert brief.status == "scheduled" and due < brief.next_attempt_at <= due + timedelta(minutes=2)
+    # Analysed, but not scored yet.
+    async with system_session() as session:
+        (await session.get(Call, call_id)).analysis_status = "done"
+    assert await dial(brief.next_attempt_at) == 0
+    await analysed(world, call_id, signals)
+    brief = await the_brief(brief.id)
+    assert await dial(brief.next_attempt_at) == (0 if signals.get("not_interested") else 1)
+
+
+async def test_an_analysis_that_never_comes_does_not_hold_a_recall_for_ever(world):
+    lead_id = await make_lead(world)
+    due = (await review(world, lead_id)).next_followup_at
+    await talked(world, lead_id, None, at=due - timedelta(hours=3))
+    assert await dial(due) == 1
+
+
+async def test_a_recall_counts_from_the_moment_it_is_dialled(world):
+    """The rule drops it between the claim and the clean-up: the phone rang all the same."""
+    lead = await review(world, await make_lead(world))
+    (brief,) = await rows(CallBrief, lead.id)
+    with world.scope():
+        with fake_telephony(clock=FakeClock(NOW)):
+            claim = await dialer.claim_brief(brief.id, clock=FakeClock(brief.next_attempt_at))
+        assert claim.status == "dialing"
+        assert (await the_lead(lead.id)).auto_recalls_total == 1
+        async with session_scope() as session:
+            row = await service.lock(session, lead.id)
+            service.stop_followups(row)
+            await followup.review(session, row, now=NOW)
+    lead = await the_lead(lead.id)
+    (run,) = await rows(FollowUpRun, lead.id)
+    assert (run.status, lead.auto_recalls_total) == ("done", 1)
+
+
+@pytest.mark.parametrize("cap", ["total", "rule"])
+async def test_the_limits_are_checked_again_as_it_is_dialled(world, cap):
+    lead = await review(world, await make_lead(world))
+    if cap == "total":
+        async with system_session() as session:
+            (await session.get(Lead, lead.id)).auto_recalls_total = 4
+    else:
+        await switch(world, enabled=True, hot_recall_max=0)
+    (brief,) = await rows(CallBrief, lead.id)
+    assert await dial(brief.next_attempt_at) == 0
+    brief = await the_brief(brief.id)
+    assert (brief.status, brief.failure_reason) == ("cancelled", "FOLLOWUP_CAP")
+
+
+async def test_a_lead_that_is_being_changed_is_not_dialled_meanwhile(world):
+    lead = await review(world, await make_lead(world))
+    (brief,) = await rows(CallBrief, lead.id)
+    with world.scope():
+        async with session_scope() as session:
+            await service.lock(session, lead.id)
+            claim = await asyncio.wait_for(
+                dialer.claim_brief(brief.id, clock=FakeClock(brief.next_attempt_at)), timeout=5
+            )
+            assert claim.status == "deferred"
+    assert await dial((await the_brief(brief.id)).next_attempt_at) == 1
+
+
+async def test_who_rejects_a_recall_gets_no_second_one_that_day(world):
+    await switch(world, enabled=True, hot_recall_after_h=1)
+    lead = await review(world, await make_lead(world))
+    with fake_telephony(clock=FakeClock(NOW)) as fake:
+        lead = await ring(world, lead.id, fake, Outcome.REJECTED)
+    tz = ZoneInfo("Asia/Kolkata")
+    assert lead.next_followup_at.astimezone(tz).date() == NOW.astimezone(tz).date() + timedelta(days=1)
+
+
+async def test_a_recall_that_waits_moves_to_the_day_after_a_rejection(world):
+    lead = await review(world, await make_lead(world))
+    (brief,) = await rows(CallBrief, lead.id)
+    await talked(
+        world, lead.id, None, at=brief.next_attempt_at - timedelta(hours=1), direction="outbound",
+        status="declined", sip_status_code=603, analysis_status="skipped", analysis_rev=0,
+    )
+    assert await dial(brief.next_attempt_at) == 0
+    moved = (await the_brief(brief.id)).next_attempt_at.astimezone(ZoneInfo("Asia/Kolkata"))
+    assert (moved.date(), moved.hour) == (NOW.date() + timedelta(days=1), 9)
+    assert await dial(moved) == 1

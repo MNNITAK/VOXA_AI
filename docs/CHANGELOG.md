@@ -15,6 +15,12 @@ Newest first.
   follow-up and refuses to resume it.
 - fixed: two calls that end before either is analysed count as two; an import and changed
   weights no longer lock leads in different orders.
+- a lead is checked again as its call is dialled: follow-up still on, not stopped, within the
+  limits, and the last conversation analysed (else it waits a minute). A recall counts from then.
+- a refusal, a booking, closing and pausing also cancel calls that the owner had planned before,
+  and tell them. Who rejects a call gets no automatic one that day.
+- deleting a contact cancels every call planned to them. The contact stage "do not call" and the
+  flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
 - dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
 
 ### Added (B3 leads)

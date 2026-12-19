@@ -13,27 +13,51 @@ a call holds its own locks in the other order.
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import exists, func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import service as briefs
-from control_plane.briefs.cancel import cancel_and_hang_up
+from control_plane.briefs.cancel import cancel_and_hang_up, cancel_brief
 from control_plane.compliance.gate import parse_window
-from control_plane.db.models import Agent, Call, CallBrief, Contact, FollowUpRun, Lead, LeadScoreHistory, Workspace
+from control_plane.db.models import (
+    Agent,
+    BriefAttempt,
+    Call,
+    CallBrief,
+    Contact,
+    Event,
+    FollowUpRun,
+    Lead,
+    LeadScoreHistory,
+    Workspace,
+)
 from control_plane.db.session import session_scope
+from control_plane.events.outbox import emit
+from control_plane.events.types import EventType
 from control_plane.leads import calls, service
 from control_plane.leads.schemas import FollowUpPolicy
+from control_plane.notify.notices import CHANNELS
+from control_plane.services.telephony import telephony
 from control_plane.tenancy.queries import get_scoped, require_scoped
 from control_plane.tenancy.scope import require_tenant_scope
 from core.briefs.contract import TERMINAL_BRIEF_STATUSES, BriefCreate, BriefStatus
 from core.briefs.outcome import UNANSWERED_STATUSES
 from core.briefs.schedule import into_window
-from core.config.enums import AnalysisStatus, FollowUpState, FollowUpStatus, LeadTemperature
+from core.config.enums import (
+    AnalysisStatus,
+    CallDirection,
+    CallStatus,
+    FollowUpState,
+    FollowUpStatus,
+    LeadTemperature,
+)
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -46,6 +70,11 @@ NOTICE = timedelta(minutes=15)
 GOOD_FOR = timedelta(days=2)
 #: For the result of a call that was answered.
 _RESULT_WITHIN = timedelta(hours=1)
+#: How soon the dialer asks again about a lead that is being changed, or whose last
+#: conversation is still being analysed.
+_BUSY, _ANALYSIS = timedelta(seconds=5), timedelta(minutes=1)
+LEAD_CHANGED = "LEAD_CHANGED"
+_EVER = datetime.min.replace(tzinfo=timezone.utc)
 
 _TERMINAL = tuple(str(status) for status in TERMINAL_BRIEF_STATUSES)
 #: The phone does not ring yet, or nobody has picked up.
@@ -136,27 +165,128 @@ def _is_stopped(lead: Lead) -> bool:
     return lead.stage in service.DONE or lead.followup_state in (FollowUpState.PAUSED, FollowUpState.STOPPED)
 
 
-async def why_not(session: AsyncSession, brief: CallBrief) -> str | None:
-    """For the dialer, as it claims a recall of the engine: why it must not be made after
-    all. What changes after this finds the brief dialling, and :func:`sweep` hangs up."""
-    if brief.created_by != ENGINE:
+async def recheck(
+    session: AsyncSession, brief: CallBrief, *, now: datetime, by_hand: bool
+) -> tuple[str, datetime | None] | None:
+    """For the dialer, as it claims the call of a lead. None: go ahead. Otherwise why not,
+    and when to ask again; without a time, never.
+
+    The lead of an automatic recall stays locked until the claim is stored, so no rule
+    decides about it meanwhile. ``by_hand``: the owner wants this call at this moment.
+    """
+    automatic = brief.created_by == ENGINE
+    if not automatic and brief.lead_id is None:
         return None
-    lead = await get_scoped(session, Lead, brief.lead_id) if brief.lead_id else None
-    contact = await get_scoped(session, Contact, lead.contact_id) if lead else None
-    if lead is None or contact is None:
-        return "LEAD_GONE"
-    if not (await service.get_policy(session)).followup.enabled:
-        return "FOLLOWUP_OFF"
+    query = select(Lead).where(Lead.id == brief.lead_id).execution_options(populate_existing=True)
+    if automatic:
+        # Never waits: the dialer holds locks that everybody needs.
+        query = query.with_for_update(skip_locked=True, key_share=True)
+    lead = (await session.execute(query)).scalar_one_or_none()
+    if lead is None:
+        if brief.lead_id and await get_scoped(session, Lead, brief.lead_id):
+            return "LEAD_BUSY", now + _BUSY
+        return "LEAD_GONE", None
+    contact = await require_scoped(session, Contact, lead.contact_id)
+
+    if not automatic:
+        if _is_stale(lead, brief):
+            await _tell_owner(session, lead, brief, now=now)
+            return LEAD_CHANGED, None
+        if not by_hand and await _conversation_open(session, contact, now=now):
+            return "ANALYSIS_PENDING", now + _ANALYSIS
+        return None
+
+    policy = (await service.get_policy(session)).followup
+    run, waiting = await _waiting(session, lead)
+    rule = _rule(lead, policy)
+    if not policy.enabled:
+        return "FOLLOWUP_OFF", None
     if await calls.opted_out(session, contact):
-        return "ON_DNC"
+        return "ON_DNC", None
     if _is_stopped(lead):
-        return "FOLLOWUP_STOPPED"
-    run = await session.execute(
-        select(FollowUpRun.id).where(
-            FollowUpRun.brief_id == brief.id, FollowUpRun.status == FollowUpStatus.SCHEDULED
+        return "FOLLOWUP_STOPPED", None
+    if run is None or waiting is None or waiting.id != brief.id or rule is None or rule.name != run.rule:
+        return "FOLLOWUP_SUPERSEDED", None
+    if lead.auto_recalls_total >= policy.total_max and not await _was_counted(session, brief):
+        return "FOLLOWUP_CAP", None
+    if run.step > len(rule.gaps):
+        return "FOLLOWUP_CAP", None
+    if await _conversation_open(session, contact, now=now):
+        return "ANALYSIS_PENDING", now + _ANALYSIS
+    workspace = await session.get(Workspace, require_tenant_scope().workspace_id)
+    zone = _zone(contact, workspace)
+    day_after = await _day_after_rejection(session, contact, zone)
+    if day_after is not None and day_after > now:
+        return "REJECTED_TODAY", into_window(day_after, *parse_window(get_settings().calling_window), zone)
+    return None
+
+
+async def count(session: AsyncSession, brief: CallBrief) -> None:
+    """The dialer is about to ring: from here on this recall counts, whatever comes of it.
+    Once per recall, however often the carrier is asked. The lead is locked by :func:`recheck`."""
+    if brief.created_by == ENGINE and brief.lead_id and not await _was_counted(session, brief):
+        lead = await require_scoped(session, Lead, brief.lead_id)
+        lead.auto_recalls_total += 1
+
+
+async def _was_counted(session: AsyncSession, brief: CallBrief) -> bool:
+    """An attempt whose call the gate allowed has a permit."""
+    found = await session.execute(
+        select(BriefAttempt.id)
+        .where(BriefAttempt.brief_id == brief.id, BriefAttempt.permit_nonce.is_not(None))
+        .limit(1)
+    )
+    return found.first() is not None
+
+
+async def _conversation_open(session: AsyncSession, contact: Contact, *, now: datetime) -> bool:
+    """Whether somebody talks with them now, or has just done so and the lead does not
+    say yet how that went. Not for longer than an analysis may take."""
+    found = await session.execute(
+        select(Call)
+        .where(
+            Call.phone_number == contact.phone_number,
+            Call.analysis_status.not_in((AnalysisStatus.FAILED, AnalysisStatus.SKIPPED)),
+            or_(
+                and_(Call.status == CallStatus.IN_PROGRESS, Call.ended_at.is_(None),
+                     Call.created_at > now - _RESULT_WITHIN),
+                and_(Call.status == CallStatus.COMPLETED, Call.ended_at > now - _RESULT_WITHIN),
+            ),
+        )
+        .order_by(Call.created_at.desc())
+        .limit(5)
+    )
+    for call in found.scalars():
+        if await calls.excluded(session, call):
+            continue
+        if call.ended_at is None or call.analysis_status != AnalysisStatus.DONE:
+            return True
+        scored = await session.execute(
+            select(LeadScoreHistory.id).where(LeadScoreHistory.call_id == call.id).limit(1)
+        )
+        if scored.first() is None:
+            return True
+    return False
+
+
+async def _day_after_rejection(session: AsyncSession, contact: Contact, zone: str) -> datetime | None:
+    """Midnight, where they are, after the last time they pressed "decline"."""
+    found = await session.execute(
+        select(func.max(Call.ended_at)).where(
+            Call.phone_number == contact.phone_number, Call.direction == CallDirection.OUTBOUND,
+            Call.status == CallStatus.DECLINED,
         )
     )
-    return None if run.first() else "FOLLOWUP_SUPERSEDED"
+    rejected = found.scalar_one_or_none()
+    if rejected is None:
+        return None
+    tz = ZoneInfo(zone)
+    day = rejected.astimezone(tz).date() + timedelta(days=1)
+    return datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+
+
+def _zone(contact: Contact, workspace: Workspace) -> str:
+    return contact.timezone or workspace.timezone or get_settings().default_timezone
 
 
 async def _waiting(session: AsyncSession, lead: Lead) -> tuple[FollowUpRun | None, CallBrief | None]:
@@ -186,14 +316,13 @@ def _settle(lead: Lead, run: FollowUpRun, brief: CallBrief | None) -> None:
     run.reason = brief.failure_reason if brief else "BRIEF_DELETED"
     if brief is not None and brief.attempts_made:
         run.status = FollowUpStatus.DONE
-        lead.auto_recalls_total += 1
     elif brief is not None and brief.status == BriefStatus.CANCELLED:
         run.status = FollowUpStatus.SUPERSEDED
     else:
         run.status = FollowUpStatus.SKIPPED
     if lead.followup_state == FollowUpState.ACTIVE:
         if brief is not None and brief.status == BriefStatus.CANCELLED:
-            if brief.failure_reason:  # the dialer, see why_not()
+            if brief.failure_reason:  # the dialer, see recheck()
                 return
             lead.followup_state = FollowUpState.PAUSED  # the owner cancelled it
         elif run.status == FollowUpStatus.SKIPPED:
@@ -203,11 +332,9 @@ def _settle(lead: Lead, run: FollowUpRun, brief: CallBrief | None) -> None:
 
 def _supersede(lead: Lead, run: FollowUpRun, brief: CallBrief) -> None:
     lead.next_followup_at = None
-    if brief.status == BriefStatus.DIALING:
-        run.status = FollowUpStatus.DONE  # the phone may have rung
-        lead.auto_recalls_total += 1
-    else:
-        run.status = FollowUpStatus.SUPERSEDED
+    # One that is dialling may have rung, and was counted.
+    dialling = brief.status == BriefStatus.DIALING
+    run.status = FollowUpStatus.DONE if dialling else FollowUpStatus.SUPERSEDED
 
 
 async def _planned_by_the_owner(session: AsyncSession, lead: Lead) -> bool:
@@ -240,9 +367,11 @@ async def _plan(
         return
 
     workspace = await session.get(Workspace, require_tenant_scope().workspace_id)
-    zone = contact.timezone or workspace.timezone or get_settings().default_timezone
+    zone = _zone(contact, workspace)
     last = max((at for at in (lead.last_interaction_at, since) if at is not None), default=now)
     due = max(last + rule.gaps[step - 1], now + NOTICE)
+    if day_after := await _day_after_rejection(session, contact, zone):
+        due = max(due, day_after)
     due = into_window(due, *parse_window(get_settings().calling_window), zone)
 
     # Last look before anything is planned. The lead is locked. The setting is held: who
@@ -324,7 +453,8 @@ async def _recall(
 
 
 async def sweep(lead_id: str, *, now: datetime) -> None:
-    """Cancel recalls that :func:`review` no longer wants. Safe to repeat."""
+    """Cancel recalls that :func:`review` no longer wants, and calls the owner had planned
+    before the lead declined, booked or was closed or paused. Safe to repeat."""
     async with session_scope() as session:
         wanted = exists().where(
             FollowUpRun.brief_id == CallBrief.id, FollowUpRun.status == FollowUpStatus.SCHEDULED
@@ -336,9 +466,62 @@ async def sweep(lead_id: str, *, now: datetime) -> None:
             )
         )
         unwanted = list(found.scalars())
+        found = await session.execute(
+            select(CallBrief.id)
+            .join(Lead, Lead.id == CallBrief.lead_id)
+            .where(
+                CallBrief.lead_id == lead_id, CallBrief.created_by != ENGINE,
+                CallBrief.status == BriefStatus.SCHEDULED, CallBrief.created_at < Lead.halted_at,
+            )
+        )
+        stale = list(found.scalars())
     for brief_id in unwanted:
         async with session_scope() as session:
             await cancel_and_hang_up(session, brief_id, now=now, reason="superseded")
+    for brief_id in stale:
+        async with session_scope() as session:
+            rooms = await cancel_brief(session, brief_id, now=now, reason=LEAD_CHANGED.lower())
+            brief = await require_scoped(session, CallBrief, brief_id)
+            lead = await get_scoped(session, Lead, lead_id)
+            if brief.status == BriefStatus.CANCELLED and lead is not None:
+                brief.failure_reason = brief.failure_reason or LEAD_CHANGED
+                await _tell_owner(session, lead, brief, now=now)
+        for room in rooms:
+            await telephony.hangup(room)
+
+
+def _is_stale(lead: Lead, brief: CallBrief) -> bool:
+    """The owner planned it before the lead changed, not knowing."""
+    return lead.halted_at is not None and brief.created_at < lead.halted_at
+
+
+async def _tell_owner(session: AsyncSession, lead: Lead, brief: CallBrief, *, now: datetime) -> None:
+    """Once per call. The brief is locked."""
+    uid = str(uuid.uuid5(uuid.NAMESPACE_OID, f"lead_changed:{brief.id}"))
+    if (await session.execute(select(Event.id).where(Event.event_uid == uid))).first():
+        return
+    contact = await require_scoped(session, Contact, lead.contact_id)
+    signals = service.signals_of(lead)
+    if await calls.opted_out(session, contact):
+        why = "they asked not to be called"
+    elif lead.stage in service.DONE:
+        why = f"the lead is now {lead.stage}"
+    elif signals.not_interested:
+        why = "they said they are not interested"
+    elif lead.followup_state == FollowUpState.PAUSED:
+        why = "calls to this lead were paused"
+    else:
+        why = "the lead has changed since"
+    who = brief.target_name or brief.target_phone
+    await emit(
+        session, EventType.NOTIFICATION_CREATED, subject_type="brief", subject_id=brief.id, event_uid=uid,
+        payload={
+            "title": f"The planned call to {who} was cancelled",
+            "body": f"Reason: {why}. You can still plan a new call on the lead's page.",
+            "channels": list(CHANNELS),
+        },
+        occurred_at=now,
+    )
 
 
 async def review_now(lead_id: str, *, now: datetime, fresh: bool = False) -> None:
@@ -432,6 +615,8 @@ async def _manual(session: AsyncSession, lead: Lead) -> CallBrief | None:
         .where(
             CallBrief.lead_id == lead.id, CallBrief.created_by != ENGINE,
             CallBrief.status.not_in((*_TERMINAL, BriefStatus.DRAFT)),
+            # One from before the lead changed is about to be cancelled.
+            or_(CallBrief.status != BriefStatus.SCHEDULED, CallBrief.created_at >= (lead.halted_at or _EVER)),
         )
         .order_by(CallBrief.created_at.desc())
         .limit(1)
@@ -461,7 +646,7 @@ async def call_lead(
     workspace = await session.get(Workspace, require_tenant_scope().workspace_id)
     brief = await _recall(
         session, lead, contact, workspace, created_by="user", run_at=at, now=now,
-        zone=contact.timezone or workspace.timezone or get_settings().default_timezone,
+        zone=_zone(contact, workspace),
         key=f"recall:{lead.id}:manual:{made + 1}", note=note,
     )
     run, waiting = await _waiting(session, lead)

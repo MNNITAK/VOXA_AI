@@ -982,6 +982,10 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Recalls are `promotional` → approved workspace, registered DID and the full gate. In sandbox, use self-demo.
 - Off until the workspace switches it on; the next conversation then starts it. A recall rings once, without retries. A step that never rang (superseded) can be taken again; one the gate refused parks the lead. A new conversation moves the recall that waits. One waiting recall per lead.
 - Any do-not-call list, the platform's included, stops the lead at once and refuses resume.
+- The dialer calls `followup.recheck` as it claims a lead's call (setting, state, caps, opt-out, an analysis still to come) and counts the recall there. The lead stays locked until the claim is stored; a lead that is locked already is asked about again in 5 s.
+- `leads.halted_at` (0032) is when the lead last declined, booked, or was closed or paused. Calls the owner planned before it are cancelled with a notice; later ones stand.
+- After a rejected call (603) the next automatic one is on another day.
+- Known limits: deleting a contact that only its own flag blocks forgets the block (a number on the do-not-call list stays there). A recall the gate refuses parks the lead until the next conversation or resume. "Call now" outside calling hours waits for the morning. Answered calls whose analysis fails are not counted as interactions, and hold a recall for an hour at most. Campaign rows are not removed with a contact.
 
 **B5 — Owner dashboard:** board, detail, actions, digest at 20:00 local, analytics (demo leads filterable).
 

@@ -138,8 +138,11 @@ async def rescore(
     keep_action: bool = False,
     only_if_changed: bool = False,
     announce: bool = True,
+    said_again: bool = False,
 ) -> None:
     """Score a locked lead from its signals and write down why.
+
+    ``said_again``: a new conversation ended with a booking or a refusal, the first or not.
 
     ``action``: the next step agreed in the conversation, which beats the general one.
     """
@@ -148,7 +151,7 @@ async def rescore(
     result = scoring.score(signals, facts, policy)
     previous, why = lead.score, scoring.explain(signals, facts, result)
     if facts.opted_out or facts.booked or signals.not_interested:
-        stop_followups(lead)
+        stop_followups(lead, again=said_again)
     if only_if_changed and (previous, lead.temperature, lead.why) == (result.score, result.temperature, why):
         return
 
@@ -180,8 +183,16 @@ async def rescore(
         )
 
 
-def stop_followups(lead: Lead) -> None:
+def stop_followups(lead: Lead, *, again: bool = False) -> None:
+    """``again``: there is a new reason, so it also ends what the owner planned since the last."""
+    if again or lead.followup_state != FollowUpState.STOPPED:
+        lead.halted_at = system_clock.now()
     lead.followup_state, lead.next_followup_at = FollowUpState.STOPPED, None
+
+
+def pause_followups(lead: Lead) -> None:
+    lead.followup_state, lead.next_followup_at = FollowUpState.PAUSED, None
+    lead.halted_at = system_clock.now()
 
 
 async def breakdowns(session: AsyncSession, lead_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
@@ -236,7 +247,7 @@ async def record_call(session: AsyncSession, call: Call) -> Lead | None:
     # With its first score, which is stored: other calls may end or be scored in between.
     if not revisions:
         lead.interactions += 1
-    action = ""
+    action, said = "", False
     if unanswered or call.outcome in _NOBODY_THERE:
         if latest and not revisions:
             lead.no_answer_streak += 1
@@ -244,10 +255,11 @@ async def record_call(session: AsyncSession, call: Call) -> Lead | None:
         known, new = signals_of(lead), calls.heard(call)
         lead.signals = (calls.merge(known, new) if latest else calls.merge(new, known)).model_dump()
         if latest:
+            said = not revisions and (new.not_interested or new.booked)
             lead.no_answer_streak = 0
             action = str((call.extracted or {}).get("follow_up") or "")
         _move_forward(lead, _stage_after(call, new))
-    await rescore(session, lead, (await get_policy(session)).scoring, call=call, action=action)
+    await rescore(session, lead, (await get_policy(session)).scoring, call=call, action=action, said_again=said)
     return lead
 
 
@@ -280,7 +292,7 @@ def set_stage(lead: Lead, stage: LeadStage, *, reason: str = "", now: datetime) 
     if stage != LeadStage.LOST:
         lead.lost_reason = None
     if stage in DONE:
-        stop_followups(lead)
+        stop_followups(lead, again=True)
     elif was_done:
         # Reopened, but nobody is called again until the owner says so.
         lead.followup_state = FollowUpState.PAUSED

@@ -134,7 +134,10 @@ async def update_lead(lead_id: str, payload: LeadUpdate, scope: Scope, session: 
                 )
             if await calls.opted_out(session, await require_scoped(session, Contact, lead.contact_id)):
                 raise HTTPException(status.HTTP_409_CONFLICT, "this person asked not to be called")
-        lead.followup_state = payload.followup_state
+        if payload.followup_state == FollowUpState.PAUSED:
+            service.pause_followups(lead)
+        else:
+            lead.followup_state = payload.followup_state
         changes["followup_state"] = str(payload.followup_state)
     return await _changed(session, lead, changes, moved=moved)
 
