@@ -66,7 +66,7 @@ jobs:
           sudo mv caddy /usr/local/bin/
           rm -f "$tarball" "caddy_${CADDY_VERSION}_checksums.txt"
       - name: Edge tests
-        run: pytest -q tests/test_edge.py tests/test_compose_prod.py
+        run: bash .github/pytest.sh tests/test_edge.py tests/test_compose_prod.py
 
   stack:
     name: Production stack, first upgrade and rollback
