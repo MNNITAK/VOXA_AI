@@ -40,6 +40,7 @@ Newest first.
 - api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
   `lead.scored` and `lead.updated`; an import and changed weights send none.
 - dashboard: leads list and lead page, in English and Hindi.
+
 ### Added (B2 agent builder)
 - Describe the business in plain words, or pick one of six templates, and get a draft
   agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
@@ -118,22 +119,6 @@ Newest first.
   hours or its window would move ends as `MISSED`, and its owner is told.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
 
-
-### Added (P2 Connectors page)
-- dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
-  disconnect services, choose per tool whether the assistant asks first, and see what it
-  did. Signing in to a service now returns there.
-- api: tools in `GET /connectors` carry `agent_opt_in`.
-
-### Fixed (connectors)
-- `contact.resolve` says when only an address matched the name, instead of giving that
-  person as the answer.
-- A confirmation lasts 3 minutes from the end of the read-back, not from its start.
-  `/internal/v1/tools/confirm` takes an optional `waited_s`; deploy the control plane
-  before the worker.
-- A failed look at the calendar, or a failed song search, no longer "may have gone
-  through".
-
 ### Added (F4c, F4d Google)
 - connectors: Google Calendar (list, free/busy, add), Google Contacts (find by name)
   and Gmail sending. Reading mail and drafts stay off (`GMAIL_READ`). Tested against a
@@ -141,6 +126,24 @@ Newest first.
 - api: one "Connect Google" sign-in for several services,
   `GET /connectors/google/oauth/start?service=…`. `/connectors/oauth/complete` also
   answers `connected` and `declined`, and `/connectors` a `group`.
+
+### Added (P1, P3 personal assistant)
+- Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
+  English and Hindi. Notes and tasks are found by word. A number that another
+  account has verified can be claimed; its owner has 72 hours to object.
+- Reminder and wake-up calls: `/personal/reminders`, a page, and the assistant's own
+  tools in a call for notes, tasks and reminders. A reminder is a brief to the user's
+  own verified phone, so the scheduler and the compliance gate handle it like any other.
+- Times in the caller's own words, in Hindi, English and Hinglish. The assistant reads
+  the full date and time back, and sets the call only after a yes.
+- In a browser call with their own assistant, a signed-in user is known as its owner.
+- "Seven" is seven in the zone of the user's profile, and a zone other than India's is
+  said. A time that is only partly understood, or said twice, is asked about. Cancelling
+  a reminder names it with its time first, and asks when several could be meant.
+
+### Not yet (P1, P3)
+- The call that speaks the verification code is P1b's. Until it exists, asking for one
+  answers 503, so no new phone can be verified and no reminder set for it.
 
 ### Added (C2 contracts for wave 2)
 - Migrations 0017–0019: leads with score history, follow-up runs and policies;

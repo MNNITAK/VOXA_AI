@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import SOURCE_IDENTITY, Scope
 from control_plane.api.schemas import (
     BatchCallCreate,
     CallCreate,
@@ -57,7 +58,7 @@ async def create_call(
 
 @router.post("/web", status_code=status.HTTP_201_CREATED)
 async def start_web_call(
-    payload: WebCallCreate, session: AsyncSession = Depends(get_session)
+    payload: WebCallCreate, scope: Scope, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
     """Provision a browser call and return LiveKit join credentials.
 
@@ -71,6 +72,7 @@ async def start_web_call(
             agent_id=payload.agent_id,
             variables=payload.variables,
             metadata=payload.metadata,
+            signed_in_user_id=scope.user_id if scope.source == SOURCE_IDENTITY else None,
         )
     except (ValueError, TelephonyError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc

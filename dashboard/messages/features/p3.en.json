@@ -1,1 +1,49 @@
-{}
+{
+  "title": "Reminders",
+  "description": "Your assistant calls your phone at the time you choose, to remind you or to wake you.",
+  "add": "New reminder",
+  "added": "Reminder set.",
+  "save": "Set reminder",
+  "close": "Close",
+  "failed": "That did not work. Please try again.",
+  "needPhone": "Reminders ring a phone that you have verified as yours. You have none yet.",
+  "verifyPhone": "Verify a phone",
+  "upcoming": "Upcoming",
+  "past": "Past",
+  "empty": "No reminders set",
+  "nonePast": "No past reminders",
+  "emptyHint": "Set one here, or tell your assistant: “Wake me tomorrow at six.”",
+  "what": "What kind of call?",
+  "kind": {
+    "reminder": "Reminder",
+    "wakeup": "Wake-up call"
+  },
+  "text": "What should it remind you of?",
+  "example": "Take the medicine",
+  "textWakeup": "Anything to say as well? (optional)",
+  "exampleWakeup": "The train leaves at eight",
+  "when": "When",
+  "whenHint": "In the time zone of this device.",
+  "repeats": "Repeats",
+  "repeat": {
+    "never": "Never",
+    "daily": "Every day",
+    "weekdays": "Monday to Friday",
+    "weekly": "Every week",
+    "other": "Repeats"
+  },
+  "phone": "Which phone?",
+  "mainPhone": "Your main phone",
+  "status": {
+    "scheduled": "Scheduled",
+    "dialing": "Calling you",
+    "in_progress": "On the call",
+    "done": "Done",
+    "failed": "Not reached",
+    "cancelled": "Cancelled"
+  },
+  "cancelIt": "Cancel this reminder",
+  "confirmCancel": "Cancel this reminder?",
+  "confirmCancelAll": "This reminder repeats. Cancel all of its calls?",
+  "cancelled": "Reminder cancelled."
+}
