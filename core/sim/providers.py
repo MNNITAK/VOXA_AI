@@ -33,7 +33,7 @@ from core.providers.base import (
     VoiceSettings,
 )
 from core.providers.registry import DictCredentialResolver, register
-from core.sim.line import SECONDS_PER_WORD, SimLine, get_line
+from core.sim.line import SECONDS_PER_WORD, STT_IDLE_LIMIT_S, SimLine, get_line
 
 _tool_ids = itertools.count(1)
 
@@ -53,23 +53,48 @@ class _OnLine(BaseProvider):
 
 
 class SimSTTStream(STTStream):
-    def __init__(self, provider: str) -> None:
+    """Closes itself, without a word, when no audio arrives for ``STT_IDLE_LIMIT_S``."""
+
+    def __init__(self, provider: str, line: SimLine) -> None:
         self.provider = provider
         self.audio_bytes = 0
+        self.closed = False
+        self._line = line
         self._queue: asyncio.Queue[Transcript | None] = asyncio.Queue()
+        self._fed_at = asyncio.get_running_loop().time()
+        self._watch_idle()
+
+    def _watch_idle(self) -> None:
+        loop = asyncio.get_running_loop()
+        left = self._fed_at + STT_IDLE_LIMIT_S - loop.time()
+        if left <= 1e-6:
+            self.drop()
+        else:
+            self._timer = loop.call_later(left, self._watch_idle)
+
+    def drop(self) -> None:
+        """The provider closes the socket."""
+        self.closed = True
+        self._timer.cancel()
+        self._queue.put_nowait(None)
 
     def emit(self, transcript: Transcript) -> None:
         self._queue.put_nowait(transcript)
 
     async def push_audio(self, data: bytes) -> None:
+        if self.closed:
+            return  # like the real adapters
+        self._fed_at = asyncio.get_running_loop().time()
         self.audio_bytes += len(data)
+        self._line.stt_received(data)
 
     async def __aiter__(self) -> AsyncIterator[Transcript]:  # type: ignore[override]
         while (item := await self._queue.get()) is not None:
             yield item
 
     async def stop_stream(self) -> None:
-        self._queue.put_nowait(None)
+        if not self.closed:
+            self.drop()
 
 
 @register
@@ -81,8 +106,11 @@ class SimSTT(_OnLine, STTProvider):
 
     async def start_stream(self, **_: Any) -> STTStream:
         line = self._check_up()
-        line.stt = SimSTTStream(self.id)
-        return line.stt
+        if line.latency.stt_connect_s:
+            await asyncio.sleep(line.latency.stt_connect_s)
+        stream = SimSTTStream(self.id, line)
+        line.stt_opened(stream)
+        return stream
 
     async def transcribe(self, audio: bytes, **_: Any) -> Transcript:
         raise ProviderError("simulated STT is streaming only", provider=self.id)

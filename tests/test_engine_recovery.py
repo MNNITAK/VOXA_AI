@@ -1,0 +1,226 @@
+"""What a call survives: a dropped STT socket, a superseded silence prompt, PIN entry."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from aiohttp import web
+
+from core.config.schemas import ProviderChain, ProviderLink
+from core.engine import session as engine
+from core.engine.events import EventType
+from core.engine.session import SessionState, VoiceSession
+from core.providers.registry import DictCredentialResolver
+from core.sim import (
+    Do,
+    HangUp,
+    Interrupt,
+    Latency,
+    Press,
+    Say,
+    ScriptedAgent,
+    ScriptedCaller,
+    Silence,
+    SimCall,
+    run_virtual,
+    sim_agent_config,
+)
+from tests.fakes import FakeSTTStream, quiet, speech
+from tests.test_engine import (  # noqa: F401 - _clean_state is an autouse fixture
+    _clean_state,
+    build_config,
+    feed,
+    wait_for,
+)
+
+
+KEYS = [f"{who}_{kind}" for who in ("fake", "backup") for kind in ("stt", "tts", "llm")]
+
+
+def sim(steps, *, brain=None, latency=None, **kwargs) -> SimCall:
+    config = kwargs.pop("config", None) or sim_agent_config()
+    caller = ScriptedCaller(steps)
+    return SimCall(config, brain or ScriptedAgent(), caller, latency=latency, **kwargs)
+
+
+def prompts(result) -> list[str]:
+    return [e.data["action"] for e in result.of_type(EventType.SILENCE_TIMEOUT)]
+
+
+# --------------------------------------------------------------------------- #
+#  The STT socket, with the real adapters against a local server
+# --------------------------------------------------------------------------- #
+
+
+class SttServer:
+    """Speaks enough of each protocol. Closes a socket idle for ``idle_s``."""
+
+    def __init__(self, idle_s: float) -> None:
+        self.idle_s = idle_s
+        #: One entry per connection: the provider and the audio frames received.
+        self.connections: list[tuple[str, list[int]]] = []
+        self.reject: set[str] = set()
+
+    async def handle(self, request: web.Request) -> web.WebSocketResponse:
+        provider = request.match_info["provider"]
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        frames: list[int] = []
+        self.connections.append((provider, frames))
+        if provider == "sarvam":
+            await ws.send_json({"event": "session.begin", "request_id": "r"})
+        while provider not in self.reject:
+            try:
+                msg = await ws.receive(timeout=self.idle_s)
+            except asyncio.TimeoutError:
+                break
+            if msg.type not in (web.WSMsgType.TEXT, web.WSMsgType.BINARY):
+                break
+            if msg.type is web.WSMsgType.TEXT and "audio_input" not in msg.data:
+                break  # a goodbye
+            frames.append(len(msg.data))
+            if len(frames) == 1:
+                await ws.send_str(json.dumps(self.transcript(provider, len(self.connections))))
+        await ws.close(code=1008 if provider == "sarvam" else 1011)
+        return ws
+
+    @staticmethod
+    def transcript(provider: str, number: int) -> dict:
+        text = f"hello number {number}"
+        if provider == "sarvam":
+            return {"event": "transcript.final", "text": text}
+        if provider == "assemblyai":
+            return {"type": "Turn", "transcript": text, "end_of_turn": True, "turn_is_formatted": True}
+        return {
+            "type": "Results", "is_final": True, "speech_final": True,
+            "channel": {"alternatives": [{"transcript": text}]},
+        }
+
+
+@pytest.fixture
+async def stt_server(monkeypatch):
+    from core.providers.stt import assemblyai, deepgram, sarvam
+
+    server = SttServer(idle_s=0.4)
+    app = web.Application()
+    app.router.add_get("/{provider}", server.handle)
+    runner = web.AppRunner(app, shutdown_timeout=0.1)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    for module, name in ((deepgram, "deepgram"), (sarvam, "sarvam"), (assemblyai, "assemblyai")):
+        monkeypatch.setattr(module, "_WS_URL", f"http://127.0.0.1:{port}/{name}")
+    yield server
+    await runner.cleanup()
+
+
+def real_stt_session(*providers: str) -> VoiceSession:
+    config = build_config(first_message="", wait_for_greeting=True)
+    config.stt = ProviderChain(links=[ProviderLink(provider=p) for p in providers])
+    keys = {"fake_tts": "k", "fake_llm": "k", "backup_tts": "k", "backup_llm": "k"}
+    return VoiceSession("stt", config, DictCredentialResolver({**keys, **dict.fromkeys(providers, "k")}))
+
+
+@pytest.mark.parametrize("provider", ["deepgram", "sarvam", "assemblyai"])
+async def test_a_socket_closed_for_idleness_is_replaced_when_audio_returns(
+    stt_server, monkeypatch, provider
+):
+    monkeypatch.setattr(engine, "STT_MIN_LIFE_S", 0.2)
+    session = real_stt_session(provider)
+    heard: list[str] = []
+    session.events.subscribe(EventType.USER_TRANSCRIPT_FINAL, lambda e: heard.append(e.data["text"]))
+    await session.start()
+    try:
+        await feed(session, quiet(100))
+        assert await wait_for(lambda: heard == ["hello number 1"])
+        # The line goes quiet (a hold), and the provider gives up on it.
+        assert await wait_for(lambda: session._stt_stream is None)
+        await asyncio.sleep(0.6)
+        assert len(stt_server.connections) == 1, "reconnected with nothing to say"
+
+        await feed(session, speech(200))
+        assert await wait_for(lambda: heard == ["hello number 1", "hello number 2"])
+        assert await wait_for(lambda: session._stt_stream is not None)
+        assert session.state is not SessionState.ENDED
+    finally:
+        await session.aclose()
+
+
+async def test_a_provider_that_keeps_hanging_up_is_given_up_on(stt_server):
+    stt_server.idle_s = 5
+    stt_server.reject = {"deepgram"}
+    session = real_stt_session("deepgram", "sarvam")
+    await session.start()
+    try:
+        for _ in range(100):
+            await feed(session, quiet(20))
+            await asyncio.sleep(0.02)
+        assert [name for name, _ in stt_server.connections] == ["deepgram", "sarvam"]
+        assert session.stt_chain.active_provider == "sarvam"
+        # Nothing said meanwhile was lost: Sarvam got all that Deepgram did not.
+        assert len(stt_server.connections[1][1]) > 50
+    finally:
+        await session.aclose()
+
+
+async def test_reconnecting_to_a_dead_provider_backs_off(stt_server):
+    stt_server.reject = {"deepgram"}
+    session = real_stt_session("deepgram")
+    await session.start()
+    try:
+        for _ in range(150):  # 3 s
+            await feed(session, quiet(20))
+            await asyncio.sleep(0.02)
+        assert 2 <= len(stt_server.connections) <= 4
+    finally:
+        await session.aclose()
+
+
+async def test_hanging_up_while_the_backlog_is_sent_closes_the_socket(monkeypatch):
+    closed, sending = [], asyncio.Event()
+
+    async def stuck(_self, _data):
+        sending.set()
+        await asyncio.Event().wait()
+
+    async def stop(self):
+        closed.append(self)
+
+    monkeypatch.setattr(FakeSTTStream, "push_audio", stuck)
+    monkeypatch.setattr(FakeSTTStream, "stop_stream", stop)
+    session = VoiceSession(
+        "x", build_config(), DictCredentialResolver(dict.fromkeys(KEYS, "k")), await_answer=True
+    )
+    await session.start()
+    session.mark_answered()
+    await feed(session, quiet(100))
+    await asyncio.wait_for(sending.wait(), timeout=2)
+    await session.aclose()
+    assert len(closed) == 1
+
+
+@pytest.mark.parametrize("connect_s", [0.0, 0.5, 3.0])
+def test_words_spoken_at_the_answer_survive_the_connection_delay(connect_s):
+    result = run_virtual(
+        sim(
+            [Say("Hello, who is this please?", wait=False), Silence(6), HangUp()],
+            latency=Latency(stt_connect_s=connect_s),
+            ring_s=25,
+        ).run
+    )
+    assert result.lines("user") == ["Hello, who is this please?"]
+    # The greeting does not wait for the socket: 25 s of ringing, then TTS.
+    first = result.of_type(EventType.LATENCY_SAMPLE)[0]
+    assert first.data["stage"] == "response" and first.data["ms"] < 200
+
+
+def test_an_outage_at_the_answer_ends_the_call_as_failed():
+    call = sim([Silence(60)], ring_s=25)
+    call.line.down.add("sim_stt")
+    call.line.down.add("sim_stt_backup")
+    result = run_virtual(call.run)
+    assert (result.ended_by, result.payload["status"]) == ("agent", "failed")
+    assert result.duration_s < 30

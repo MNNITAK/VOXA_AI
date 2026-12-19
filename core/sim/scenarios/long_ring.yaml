@@ -1,0 +1,19 @@
+name: long_ring
+description: >
+  The phone rings for 25 s, longer than a transcription socket survives without
+  audio, and the callee speaks the moment they pick up.
+ring_s: 25
+latency: {stt_connect_s: 1.0}
+agent:
+  config:
+    first_message: Hello, this is Asha from City Clinic. Is this a good time?
+  replies: ["Great. Would Thursday at four work?", "You are booked."]
+caller:
+  - say: {text: "Hello, who is this please?", wait: false}
+  - silence: 6
+  - say: Thursday works for me.
+  - hangup
+expect:
+  ended_by: caller
+  caller_lines: ["Hello, who is this please?", "Thursday works for me."]
+  silence_prompts: 0

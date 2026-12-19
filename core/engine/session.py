@@ -94,6 +94,17 @@ MEDIA_READY_TIMEOUT_S = 2.5
 #: only once this has passed with the caller still connected.
 TRANSPORT_QUEUE_S = 0.35
 
+#: Caller audio kept while no STT stream is open (connecting, or reconnecting
+#: after a drop) and sent once one is, so the first words are not lost.
+STT_BACKLOG_S = 10.0
+#: The backlog goes out in pieces of this size (250 ms).
+STT_BACKLOG_CHUNK = 8_000
+#: A stream that ends sooner than this after opening was not merely idle: the
+#: next provider in the chain is tried, and reconnecting backs off.
+STT_MIN_LIFE_S = 5.0
+STT_MAX_RETRY_S = 15.0
+
+
 
 class SessionState(str, Enum):
     IDLE = "idle"
@@ -218,6 +229,18 @@ class VoiceSession:
         # -- runtime state -------------------------------------------------
         self._stt_stream: STTStream | None = None
         self._stt_reader: asyncio.Task[None] | None = None
+        #: The first connection, or a reconnection, in progress.
+        self._stt_task: asyncio.Task[None] | None = None
+        self._stt_backlog = bytearray()
+        #: False until the first connection has been attempted; from then on
+        #: caller audio with no stream to go to causes a reconnection.
+        self._stt_started = False
+        self._stt_opened_at = 0.0
+        self._stt_retry_at = 0.0
+        #: Connections in a row that failed or did not last.
+        self._stt_failures = 0
+        #: Dead streams being closed, off the audio path.
+        self._stt_closing: set[asyncio.Task[None]] = set()
         self._response_task: asyncio.Task[None] | None = None
         self._monitor_task: asyncio.Task[None] | None = None
         self._opening_task: asyncio.Task[None] | None = None
@@ -322,10 +345,38 @@ class VoiceSession:
                 self._greet_when_audible(greeting), name=f"greeting-{self.call_id}"
             )
 
+        if self._await_answer:
+            # The STT socket waits for the answer: providers close one that gets
+            # no audio (Deepgram after 10 s), and a phone may ring for longer.
+            # Not awaited, because the phone may ring out, and the caller of
+            # start() has to be free to notice that.
+            self._start_monitor()
+            self._opening_task = asyncio.create_task(
+                self._open_when_answered(greet_task), name=f"opening-{self.call_id}"
+            )
+            return
+
+        if await self._open_first_stt(greet_task):
+            self._start_monitor()
+            await self._open_conversation(greet_task)
+
+    def _start_monitor(self) -> None:
+        self._monitor_task = asyncio.create_task(self._monitor_loop(), name=f"monitor-{self.call_id}")
+        self.events.emit(EventType.SESSION_READY)
+
+    async def _open_when_answered(self, greet_task: asyncio.Task[None] | None) -> None:
+        await self._answered.wait()
+        # In parallel with the greeting; caller audio is kept until it is open.
+        self._stt_task = asyncio.create_task(
+            self._open_first_stt(greet_task), name=f"stt-open-{self.call_id}"
+        )
+        await self._open_conversation(greet_task)
+
+    async def _open_first_stt(self, greet_task: asyncio.Task[None] | None) -> bool:
+        """Open transcription. Without it there is no conversation: end the call."""
         try:
             await self._open_stt()
         except AllProvidersFailed as exc:
-            # Without STT there is no conversation - fail fast and loudly.
             if greet_task:
                 greet_task.cancel()
                 await asyncio.gather(greet_task, return_exceptions=True)
@@ -333,19 +384,10 @@ class VoiceSession:
             self.events.emit(EventType.SESSION_ERROR, error=str(exc), fatal=True)
             self.status = CallStatus.FAILED
             await self.aclose()
-            return
-
-        self._monitor_task = asyncio.create_task(self._monitor_loop(), name=f"monitor-{self.call_id}")
-        self.events.emit(EventType.SESSION_READY)
-
-        if self._await_answer:
-            # Not awaited: the phone may ring out, and the caller of start()
-            # has to be free to notice that.
-            self._opening_task = asyncio.create_task(
-                self._open_conversation(greet_task), name=f"opening-{self.call_id}"
-            )
-        else:
-            await self._open_conversation(greet_task)
+            return False
+        finally:
+            self._stt_started = True
+        return True
 
     async def _open_conversation(self, greet_task: asyncio.Task[None] | None) -> None:
         """See the greeting through, or let the model improvise one."""
@@ -423,6 +465,7 @@ class VoiceSession:
         if enabled == self._pin_capture:
             return
         self._pin_capture = enabled
+        self._stt_backlog.clear()
         self.turn_detector.reset()
 
     async def _greet_when_audible(self, greeting: str) -> None:
@@ -489,7 +532,10 @@ class VoiceSession:
 
         await self._cancel_response()
 
-        background = (self._monitor_task, self._stt_reader, self._opening_task, self._floor_task)
+        background = (
+            self._monitor_task, self._stt_reader, self._stt_task, self._opening_task, self._floor_task,
+            *self._stt_closing,
+        )
         # Not the current task: the monitor loop closes the session itself on
         # silence or maximum duration, and cancelling it here would stop this
         # teardown halfway, leaving the STT socket open.
@@ -499,6 +545,9 @@ class VoiceSession:
                 task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        # A line cut off above says "listening" as it unwinds, and whoever waits
+        # for the end of the call waits for this state.
+        self.state = SessionState.ENDED
 
         if self._stt_stream:
             with contextlib.suppress(Exception):
@@ -602,16 +651,15 @@ class VoiceSession:
 
         self.turn_detector.on_vad(vad_result)
 
-        if self._stt_stream is not None:
+        heard = bytes(len(frame)) if self._pin_capture else frame
+        if (stream := self._stt_stream) is None:
+            self._hold_for_stt(heard)
+        else:
             try:
-                await self._stt_stream.push_audio(
-                    bytes(len(frame)) if self._pin_capture else frame
-                )
-                self.metrics.add_stt_cost(FRAME_MS / 1000, self._stt_pricing)
+                await self._send_to_stt(stream, heard)
             except ProviderError as exc:
-                logger.warning("call %s: STT push failed: %s", self.call_id, exc)
-                # Reopen on the next available provider rather than going deaf.
-                asyncio.create_task(self._reopen_stt())
+                self._on_stt_lost(stream, str(exc))
+                self._hold_for_stt(heard)
 
         if self._floor_held:
             return
@@ -626,10 +674,6 @@ class VoiceSession:
             await self._on_turn_committed(
                 decision.text, decision.reason, decision.language, decision.endpoint_ms
             )
-
-    # ------------------------------------------------------------------ #
-    #  Audio output
-    # ------------------------------------------------------------------ #
 
     async def read_audio(self, size: int, *, timeout: float | None = 0.1) -> bytes:
         """Pull synthesised audio for the transport."""
@@ -652,37 +696,115 @@ class VoiceSession:
                 candidates=lang.detect_candidates,
             )
         )
-        self._stt_stream = result.value
+        stream = result.value
         # Streaming STT is billed by the audio sent, speech or not.
         with contextlib.suppress(LookupError):
             info = registry.get_class(Modality.STT, result.provider).info
             self._stt_pricing = info.pricing_for(result.model)
+
+        # Everything said while there was no stream goes first. Frames arriving
+        # meanwhile join the end of the backlog, so the order holds.
+        self._stt_opened_at = time.monotonic()
+        while self._stt_backlog:
+            chunk = bytes(self._stt_backlog[:STT_BACKLOG_CHUNK])
+            del self._stt_backlog[: len(chunk)]
+            try:
+                await self._send_to_stt(stream, chunk)
+            except ProviderError as exc:
+                self._stt_backlog[:0] = chunk
+                self._stt_stream = stream
+                self._on_stt_lost(stream, str(exc))
+                return
+            except asyncio.CancelledError:
+                self._stt_stream = stream  # for aclose() to close
+                raise
+
+        self._stt_stream = stream
         self._stt_reader = asyncio.create_task(
-            self._stt_read_loop(self._stt_stream), name=f"stt-{self.call_id}"
+            self._stt_read_loop(stream), name=f"stt-{self.call_id}"
         )
         logger.info("call %s: STT open on %s", self.call_id, result.provider)
 
+    async def _send_to_stt(self, stream: STTStream, data: bytes) -> None:
+        await stream.push_audio(data)
+        self.metrics.add_stt_cost(self.input_format.duration_ms(len(data)) / 1000, self._stt_pricing)
+
+    def _hold_for_stt(self, frame: bytes) -> None:
+        """Keep a frame that has no stream to go to, and get one if need be.
+
+        Reconnecting waits for audio, so a line that carries none (on hold, or a
+        microphone not yet allowed) does not reopen a socket every few seconds
+        only to have it closed for idleness again.
+        """
+        self._stt_backlog.extend(frame)
+        limit = int(STT_BACKLOG_S * self.input_format.bytes_per_second)
+        if len(self._stt_backlog) > limit:
+            del self._stt_backlog[: len(self._stt_backlog) - limit]
+        if (
+            self._stt_started
+            and (self._stt_task is None or self._stt_task.done())
+            and time.monotonic() >= self._stt_retry_at
+        ):
+            self._stt_task = asyncio.create_task(
+                self._reopen_stt(), name=f"stt-reopen-{self.call_id}"
+            )
+
     async def _reopen_stt(self) -> None:
-        """Rebuild the STT stream after a failure, without dropping the call."""
+        """Replace the STT stream after a failure, without dropping the call."""
         async with self._lock:
             if self._closed:
                 return
-            old_stream, old_reader = self._stt_stream, self._stt_reader
-            self._stt_stream = None
-
-            if old_reader and not old_reader.done():
-                old_reader.cancel()
-            if old_stream:
-                with contextlib.suppress(Exception):
-                    await old_stream.stop_stream()
-
+            if self._stt_stream is not None:
+                self._discard_stt(self._stt_stream)
             try:
                 await self._open_stt()
             except AllProvidersFailed as exc:
                 logger.error("call %s: STT recovery failed: %s", self.call_id, exc)
-                self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                if not self._stt_failures:
+                    self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                self._back_off_stt()
+
+    def _back_off_stt(self) -> None:
+        self._stt_failures += 1
+        delay = min(STT_MAX_RETRY_S, 0.5 * 2 ** (self._stt_failures - 1))
+        self._stt_retry_at = time.monotonic() + delay
+
+    def _discard_stt(self, stream: STTStream) -> None:
+        self._stt_stream = None
+
+        async def close() -> None:
+            with contextlib.suppress(Exception):
+                await stream.stop_stream()
+
+        task = asyncio.create_task(close(), name=f"stt-close-{self.call_id}")
+        self._stt_closing.add(task)
+        task.add_done_callback(self._stt_closing.discard)
+
+    def _on_stt_lost(self, stream: STTStream, why: str) -> None:
+        """The provider dropped a stream we did not close: get another one.
+
+        The next caller frame reconnects (:meth:`_hold_for_stt`). Safe from any
+        task, the stream's own reader included: nothing is awaited or cancelled.
+        """
+        if self._closed or stream is not self._stt_stream:
+            return
+        provider = self.stt_chain.active_provider
+        lived_s = time.monotonic() - self._stt_opened_at
+        logger.warning(
+            "call %s: STT stream on %s ended after %.1fs: %s", self.call_id, provider, lived_s, why
+        )
+        self.events.emit(
+            EventType.PROVIDER_STREAM_BROKEN, modality=str(Modality.STT), provider=provider, error=why
+        )
+        self._discard_stt(stream)
+        if lived_s >= STT_MIN_LIFE_S:
+            self._stt_failures = 0
+        else:
+            self.stt_chain.advance()
+            self._back_off_stt()
 
     async def _stt_read_loop(self, stream: STTStream) -> None:
+        why = "closed by the provider"
         try:
             async for transcript in stream:
                 if self._closed or stream is not self._stt_stream:
@@ -690,10 +812,12 @@ class VoiceSession:
                 self._on_transcript(transcript)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except ProviderError as exc:
+            why = str(exc)
+        except Exception as exc:  # noqa: BLE001
             logger.exception("call %s: STT reader crashed", self.call_id)
-            if not self._closed:
-                await self._reopen_stt()
+            why = repr(exc)
+        self._on_stt_lost(stream, why)
 
     def _on_transcript(self, transcript: Transcript) -> None:
         if self._pin_capture:
@@ -1505,7 +1629,7 @@ class VoiceSession:
     async def _release_floor(self, generation: int, delivered_event: EventType | None) -> None:
         """Let the caller back in once a non-interruptible line has played."""
         # Bounded, so a transport that stopped reading cannot mute the caller.
-        await self._drain_playback(max_wait_s=self.playback.pending_ms / 1000 + 5.0)
+        await self._drain_playback()
         if generation != self._generation:
             return
         played = not self.playback.is_draining
@@ -1611,9 +1735,9 @@ class VoiceSession:
         await self._drain_playback()
         await self.end_call("agent_requested")
 
-    async def _drain_playback(self, *, max_wait_s: float = 15.0) -> None:
+    async def _drain_playback(self) -> None:
         """Wait for queued audio to finish so the last sentence is not clipped."""
-        deadline = time.monotonic() + max_wait_s
+        deadline = time.monotonic() + 15.0
         while self.playback.is_draining and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
 

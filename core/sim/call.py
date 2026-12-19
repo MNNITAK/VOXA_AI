@@ -114,6 +114,7 @@ class SimCall:
         on_session: Callable[[VoiceSession, SimLine], None] | None = None,
         analyse: bool = True,
         answered: asyncio.Event | None = None,
+        ring_s: float = 0.0,
     ) -> None:
         self.call_id = call_id or str(uuid.uuid4())
         self.config = config
@@ -131,8 +132,9 @@ class SimCall:
         self.analyse = analyse
         #: Set when the callee picks up. The session starts at once, as the
         #: worker's does, but no caller and no inbound audio exist until then.
-        #: None means the line is already up.
+        #: None means the line is already up, or rings for ``ring_s`` first.
         self.answered = answered
+        self.ring_s = ring_s
         self.line = SimLine(self.call_id, brain, latency or Latency())
 
     async def run(self) -> SimResult:
@@ -162,8 +164,11 @@ class SimCall:
             answered = self.answered
             if answered is None:
                 answered = asyncio.Event()
-                answered.set()
-                session.mark_answered()  # before any audio, as on a line that is already up
+                if self.ring_s:
+                    asyncio.get_running_loop().call_later(self.ring_s, answered.set)
+                else:
+                    answered.set()
+                    session.mark_answered()  # before any audio, as on a line that is already up
             while_ringing: list[Event] = []
 
             def unheard(event: Event) -> None:

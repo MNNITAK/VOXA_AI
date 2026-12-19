@@ -76,7 +76,7 @@ async def test_a_25s_ring_produces_no_prompt_and_the_clock_starts_at_the_answer(
 
         assert fakes.FakeTTS.spoken == []
         assert session.answered_at is None
-        assert fakes.FakeSTT.last_stream.pushed_bytes == 0
+        assert fakes.FakeSTT.last_stream is None  # a socket without audio would be closed
         assert not seen(session, EventType.SILENCE_TIMEOUT)
 
         session.mark_answered()
