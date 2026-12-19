@@ -72,7 +72,7 @@ class DncIn(BaseModel):
 class DncOut(_Row):
     id: str
     phone: str
-    #: ``opt_out_unconfirmed``, ``manual`` or ``import``.
+    #: ``opt_out_unconfirmed``, ``opt_out_confirmed``, ``manual`` or ``import``.
     source: str
     reason: str | None
     call_id: str | None

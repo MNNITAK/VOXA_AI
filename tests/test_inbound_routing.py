@@ -397,6 +397,12 @@ async def test_an_opt_out_from_one_form_holds_for_all_and_can_be_taken_back(clie
     assert (await client.post(url, headers=headers, json={"call_id": ringing["call_id"], **yes})).status_code == 200
     assert await count(PlatformDnc, *blocked) == 0
     assert await count(ConsentRecord, ConsentRecord.phone == f"+91{caller}", ConsentRecord.status == "granted") == 1
+    # Caller ID can be forged: who they opted out of still may not call, and cannot just delete that.
+    with signed_in(person):
+        verdict = (await client.post(f"{API}/compliance/check", json={"phone": caller})).json()
+        assert "ON_DNC" in verdict["reasons"]
+        (entry,) = (await client.get(f"{API}/compliance/dnc")).json()
+        assert (await client.delete(f"{API}/compliance/dnc/{entry['id']}")).status_code == 409
 
 
 @pytest.mark.parametrize("question", QUESTIONS.values())

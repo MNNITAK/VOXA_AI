@@ -45,8 +45,9 @@ class Backend:
             raise self.fails
         return dict(self.result)
 
-    async def confirm_tool(self, confirmation_token, reply):
+    async def confirm_tool(self, confirmation_token, reply, waited_s=None):
         self.answers.append(reply)
+        self.waited_s = waited_s
         answer = classify(reply).value
         if answer == "yes":
             self.confirmed.add(confirmation_token)
@@ -124,6 +125,17 @@ async def test_yes_to_the_readback_runs_it_once():
 # --------------------------------------------------------------------------- #
 #  One yes, one action
 # --------------------------------------------------------------------------- #
+
+
+async def test_the_wait_is_counted_from_the_end_of_the_readback():
+    talk = Conversation()
+    await talk.send()
+    talk.start()
+    talk.now += 400  # a long email
+    talk.deliver()
+    talk.caller("yes")
+    assert await talk.confirm() == "Done."
+    assert talk.backend.waited_s == 1
 
 
 async def test_an_old_yes_never_confirms_a_later_identical_request():
@@ -563,7 +575,7 @@ async def test_an_answer_that_could_not_be_checked_can_be_checked_again():
     talk.caller("yes")
     real, calls = talk.backend.confirm_tool, []
 
-    async def flaky(token, reply):
+    async def flaky(token, reply, waited_s):
         calls.append(reply)
         if len(calls) == 1:
             raise TimeoutError

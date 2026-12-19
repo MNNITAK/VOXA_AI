@@ -7,7 +7,7 @@ counts as "do not call". Leads of these people are not followed up.
 Data only; there is nothing to undo on the way down.
 
 Revision ID: 0031
-Revises: 0020
+Revises: 0026
 """
 
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "0031"
-down_revision: Union[str, Sequence[str], None] = "0020"
+down_revision: Union[str, Sequence[str], None] = "0026"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

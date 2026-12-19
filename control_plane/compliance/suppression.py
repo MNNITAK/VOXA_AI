@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,7 +83,7 @@ async def _withdraw(session: AsyncSession, call: Call, question: str, reply: str
         )
     )
     await block_platform(
-        session, call.phone_number, source="opt_out_confirmed", now=now, call_id=call.id, workspace_id=call.workspace_id
+        session, call.phone_number, source=CONFIRMED, now=now, call_id=call.id, workspace_id=call.workspace_id
     )
     await _audit_opt_out(session, call, now, why="confirmed: nobody on the platform calls this number")
     await notify(
@@ -197,18 +197,29 @@ async def allow_again(
 # --------------------------------------------------------------------------- #
 
 
+#: Said on a call, and confirmed there.
+CONFIRMED = "opt_out_confirmed"
+
+
 async def block_platform(
     session: AsyncSession, phone: str, *, source: str, now: datetime, call_id: str | None = None,
     workspace_id: str | None = None,
 ) -> None:
+    """Only an admin lifts what an admin or the register blocked, so an opt-out does not
+    replace such an entry: the caller could take that back (:func:`consent_again`)."""
     values = {
         "source": source, "call_id": call_id, "workspace_id_origin": workspace_id, "created_at": now,
         "cleared_at": None, "cleared_reason": None,
     }
+    replaceable = None
+    if source == CONFIRMED:
+        replaceable = or_(PlatformDnc.source == CONFIRMED, PlatformDnc.cleared_at.is_not(None))
     stmt = insert(PlatformDnc).values(phone=phone, **values)
     await session.flush()
     with system_scope("compliance.platform_dnc"):
-        await session.execute(stmt.on_conflict_do_update(index_elements=["phone"], set_=values))
+        await session.execute(
+            stmt.on_conflict_do_update(index_elements=["phone"], set_=values, where=replaceable)
+        )
 
 
 async def clear_platform(session: AsyncSession, phone: str, *, reason: str, now: datetime) -> bool:
@@ -228,7 +239,11 @@ async def clear_platform(session: AsyncSession, phone: str, *, reason: str, now:
 
 
 async def consent_again(call_id: str, *, question: str, reply: str, now: datetime) -> bool:
-    """The number's owner called us, was asked, and wants calls again (§6.3 step 5)."""
+    """The number's owner called us, was asked, and wants calls again (§6.3 step 6).
+
+    Caller ID can be forged. So this lifts only what was said on a call, never an admin's
+    block, and the workspace they opted out of stays closed (:func:`allow_again` opens it).
+    """
     if not question.strip() or affirm.classify(reply) is not affirm.Answer.YES:
         return False
     async with session_scope() as session:
@@ -244,7 +259,18 @@ async def consent_again(call_id: str, *, question: str, reply: str, now: datetim
                 evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
             )
         )
+        await session.flush()
+        with system_scope("compliance.platform_dnc"):
+            listed = await session.get(PlatformDnc, phone, populate_existing=True)
+        if listed is None or listed.cleared_at is not None or listed.source != CONFIRMED:
+            return True
         await clear_platform(session, phone, reason=f"asked for calls again on call {call.id}", now=now)
+        if listed.workspace_id_origin:
+            with with_scope(listed.workspace_id_origin):
+                await add_dnc(
+                    session, workspace_id=listed.workspace_id_origin, phone=phone, source=CONFIRMED,
+                    call_id=listed.call_id, reason="opted out on a call of this workspace", now=now,
+                )
     return True
 
 

@@ -592,7 +592,11 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
    - speak the confirmation line.
 4. **Less than never:** a request that names a time or another number ("don't call me before 5", "abhi call mat karo") also opens the question, but a "no" or a better time in reply leaves nothing behind, and repeating it never stops the whole platform. One that names the better time itself ("call after 6") is no request.
 5. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. A later "no" does not take the request back. The user can undo it only with fresh consent (`POST /compliance/dnc/{id}/consent`), which is kept as evidence.
-6. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
+6. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. Caller ID can be forged, so this clears only `opt_out_confirmed` entries, and the workspace they opted out of (`workspace_id_origin`) gets a `dnc_entries` row and stays closed. Blocks by an admin or the register are lifted only by an admin, and a later opt-out does not replace them.
+
+**Known limits (after the beta)**
+- Re-consent with a forged caller ID still reopens a number to the other workspaces.
+- A ten-digit foreign number without `+` is read as Indian.
 
 ### 6.4 Disclosure (finding 14)
 - The disclosure first message is spoken with `interruptible=False`. Until it has finished playing, barge-in is suppressed and no caller turn is committed. Caller audio is transcribed live and answered afterwards. It is not buffered: withholding audio makes STT providers close an idle socket.
@@ -720,7 +724,7 @@ Adding a connector takes one file and one registry line.
    - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. The lexicon is an allow-list: one word it does not know, a digit or a name makes the reply unclear, and unclear means ask again (3 read-backs at most).
    - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and before the agent said anything else. Later words cannot become a yes, only take one back. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
    - The question holds no "yes" or "no": on a phone line the engine drops words it has just spoken as its own echo.
-   - A token is for one call, tool and set of arguments, once, within 3 minutes.
+   - A token is for one call, tool and set of arguments, once, within 3 minutes of the end of its read-back (15 in all).
    - Once a tool that returns other people's text has answered in a call, or if the agent has webhook tools of its own (the worker runs those, so their answers are not seen here), `auto` becomes `confirm` for `write` and above, so injected text cannot act.
 3. **PIN is DTMF only.**
    - The engine enters `pin_capture` (`session.set_pin_capture(True)`): the STT provider receives silence instead of caller audio, and late STT text is dropped from transcript, LLM and monitor.
@@ -926,6 +930,8 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Embeddings are computed by the `embedder` service (async job). `note_add` < 150 ms; `note_search` < 250 ms.
 
 **P2 — Settings UI:** connectors, autonomy, PIN (6–8 digits), preferences, history, editors.
+- `/connectors` is built. *Services*: every connector of the catalog with its status; Google's by checkbox in one sign-in; connect, test, disconnect, and "Reconnect" for an account in `error`. *What it may do*: the mode of each tool of a connected account (`PUT /tool-policies`), who may use it and when the PIN is asked for. *What it did*: `GET /tool-audit`.
+- The PIN, preferences and editors are pages of P1.
 
 **P3 — Time parsing (finding 19)**
 - `core/nlp/timeparse.py`: rule parser plus a metered LLM fallback.
@@ -1182,7 +1188,7 @@ A schema may change while its feature is being built; its file says who owns it.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks, connectors, tool policies or notices, though their APIs are done (P2, B6, B7).
+- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks or notices, though their APIs are done (B6, B7). Nor can `third_party_tools` be set in the agent editor.
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 

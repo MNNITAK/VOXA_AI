@@ -26,6 +26,8 @@ class SimRun(Base, TimestampMixin, WorkspaceMixin):
     status: Mapped[str] = mapped_column(
         String(16), default=SimRunStatus.QUEUED, server_default=SimRunStatus.QUEUED.value
     )
+    #: What the verdicts are written in: ``en`` or ``hi``.
+    owner_language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     personas: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     total: Mapped[int] = mapped_column(Integer, nullable=False)
     passed: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

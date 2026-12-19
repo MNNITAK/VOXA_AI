@@ -64,6 +64,8 @@ class ToolConfirmRequest(BaseModel):
     confirmation_token: str = Field(max_length=200)
     #: The caller's words right after the read-back, from the transcript.
     reply: str = Field(max_length=2_000)
+    #: Seconds since the read-back had played to its end.
+    waited_s: float | None = Field(default=None, ge=0)
 
 
 class ToolConfirmResponse(BaseModel):
@@ -156,7 +158,9 @@ async def confirm_tool(request: Request, x_call_token: CallToken = None) -> dict
     """Judge the caller's reply to a read-back. Only a clear yes opens the action."""
     body = await _read(request, ToolConfirmRequest)
     try:
-        answer = await executor.confirm(body.call_id, x_call_token, body.confirmation_token, body.reply)
+        answer = await executor.confirm(
+            body.call_id, x_call_token, body.confirmation_token, body.reply, waited_s=body.waited_s
+        )
     except executor.CallRefused as exc:
         raise _refuse(exc) from None
     return {"answer": answer.value}
