@@ -155,6 +155,36 @@ echo rollback | bash deploy/rollback.sh
 expect "the previous release runs" "voxa-ai-app:$first" \
   "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q control-plane)")"
 
+step "interrupted deploys bring the running release back"
+# The traps run in this machine's bash 5; the unit tests also run in bash 3.2.
+api() { curl -sk -o /dev/null -w '%{http_code}' https://localhost/health; }
+for signal in INT HUP TERM; do
+  log="$(mktemp)"
+  set -m # its own process group, as in a terminal
+  (echo deploy | bash deploy/deploy.sh) > "$log" 2>&1 &
+  deploy=$!
+  set +m
+  for _ in $(seq 1 300); do
+    ! grep -q "Stopping the worker" "$log" || break
+    sleep 1
+  done
+  kill -s "$signal" -- "-$deploy"
+  code=0
+  wait "$deploy" || code=$?
+  cat "$log"
+  [ "$code" != 0 ] || { echo "FAIL: $signal did not stop the deploy" >&2; exit 1; }
+  # A hangup kills the subshell around the script too, before the restart ends.
+  for _ in $(seq 1 180); do
+    ! tail -n 1 "$BACKUP_DIR/last-failure.log" | grep -q "was started again" || break
+    sleep 1
+  done
+  expect "$signal: the script says so" 1 "$(tail -n 1 "$BACKUP_DIR/last-failure.log" | grep -c "was started again")"
+  expect "$signal: the API answers" 200 "$(api)"
+  expect "$signal: the previous release runs" "voxa-ai-app:$first" \
+    "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q worker)")"
+  : > "$BACKUP_DIR/last-failure.log"
+done
+
 step "a deploy that changes the schema, and its rollback"
 head="$(new_pg "SELECT version_num FROM alembic_version")"
 cat > migrations/versions/ci_probe.py <<PY
