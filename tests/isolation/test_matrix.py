@@ -31,6 +31,8 @@ from tests.isolation.registry import (
 NO_TENANT_DATA = {
     ("GET", f"{API}/me"): "the caller, checked in test_references.py",
     ("GET", f"{API}/briefs/presets"): "constants",
+    ("GET", f"{API}/intent-batches/template"): "constants",
+    ("POST", f"{API}/intent-batches/import"): "parses its own body",
     ("GET", f"{API}/webhooks/event-types"): "constants",
     ("GET", f"{API}/meta/enums"): "constants",
     ("GET", f"{API}/meta/languages"): "constants",
@@ -66,6 +68,8 @@ TESTED_IN_REFERENCES = {
     # test_compliance.py
     ("POST", f"{API}/compliance/dnc"),
     ("POST", f"{API}/compliance/check"),
+    # test_intent_batches.py
+    ("POST", f"{API}/intent-batches"),
     # test_call_me.py
     ("POST", f"{API}/personal/call-me"),
 }
