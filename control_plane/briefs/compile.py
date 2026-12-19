@@ -4,16 +4,20 @@
 :func:`plan_for` loads the rows and calls it, or returns the plan that
 ``services.calls.launch`` compiled when the call was made.
 
-Not here yet: transfer targets (F3).
+``metadata.transfer_policy.labels`` says where the call may be transferred; the
+gate decides again when it happens (§6.6). ``transfer_targets`` stays empty until
+the worker reads it.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs.wording import disclosure
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
     Agent,
@@ -29,18 +33,25 @@ from control_plane.services.plans import runnable_config, without_plan
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
 from core.briefs.plan import CallGuards, CallPlan
-from core.config.enums import Principal
+from core.config.enums import Principal, TrustLevel
 from core.config.schemas import AgentConfig, RuntimeOverrides
 from core.config.settings import get_settings
+from core.engine.tools import BUILTIN_TOOL_CONFIGS
 
 #: The contract's ceiling (``CallPlan.max_duration_s``).
 MAX_PLAN_S = 900
 
-_DISCLOSURE = {
-    "en": "Hello, this is {name}, an AI assistant calling on behalf of {owner}.",
-    "hi": "नमस्ते, मैं {name} हूँ, {owner} की ओर से बात कर रही एक AI असिस्टेंट।",
-}
-_RECORDING = {"en": " This call may be recorded.", "hi": " यह कॉल रिकॉर्ड की जा सकती है।"}
+#: How long a call of a workspace that is not approved may last.
+UNAPPROVED_MAX_S = 300
+#: Offered on every call: an agent must be able to end it, and to say what day it is.
+_ALWAYS = ("end_call", "get_current_time")
+_TRANSFER = "transfer_call"
+
+#: A phone call must offer a way out (§6.3). ``opt_out`` is the worker's (F3).
+_OPT_OUT = (
+    '"Stop calling": ask whether all calls to this number should stop. After a clear yes, call opt_out; '
+    "if you have no such tool, say the request is passed on. Then say goodbye."
+)
 
 
 class CannotCompile(Exception):
@@ -51,12 +62,21 @@ class CannotCompile(Exception):
         self.code = code
 
 
+def unreadable(exc: ValueError) -> str:
+    """Which fields are wrong, for logs and ``calls.error``: never what they contain."""
+    if not isinstance(exc, ValidationError):
+        return type(exc).__name__
+    found = exc.errors(include_url=False, include_input=False, include_context=False)
+    # Deeper parts of a location may be keys that the owner chose.
+    return ", ".join(sorted({f"{'.'.join(map(str, e['loc'][:2])) or 'spec'} ({e['type']})" for e in found}))[:300]
+
+
 def _line(text: str | None) -> str:
     """One line: a name from a CRM import must not start a section of its own."""
     return " ".join((text or "").split())
 
 
-def _context(spec: BriefCreate, owner: str) -> str:
+def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool) -> str:
     limits = spec.constraints
     who = _line(spec.target.name) or "the person who answers"
     lines = [
@@ -86,12 +106,15 @@ def _context(spec: BriefCreate, owner: str) -> str:
     if limits.tone:
         lines.append(f"Tone: {_line(limits.tone)}")
     if limits.escalate_when:
-        lines.append("Escalate when: " + "; ".join(map(_line, limits.escalate_when)))
+        how = "transfer the call" if can_transfer else "take a message and promise a call back"
+        lines.append(f"Escalate ({how}) when: " + "; ".join(map(_line, limits.escalate_when)))
     if spec.success_criteria:
         lines.append(f"Success means: {_line(spec.success_criteria.description)}")
     if spec.capture.fields:
         wanted = "; ".join(f"{f.name} ({f.type}) {_line(f.description)}".strip() for f in spec.capture.fields)
         lines.append(f"Capture: {wanted}")
+    if not to_self:
+        lines.append(_OPT_OUT)
     return "\n".join(lines)
 
 
@@ -104,6 +127,30 @@ def _with_persona(config: AgentConfig, persona: PersonaOverride | None, language
     changes: dict[str, Any] = {"name": persona.name, "speaking_style": persona.speaking_style}
     data = {**config.model_dump(), **{k: v for k, v in changes.items() if v}}
     return AgentConfig.model_validate(data)
+
+
+def _transfer_labels(
+    spec: BriefCreate, config: AgentConfig, workspace: Workspace, caller_id: PhoneNumber | None, *, to_self: bool
+) -> list[str]:
+    """Where this call may be transferred to, by label (§6.6)."""
+    if spec.kind in PERSONAL_KINDS:
+        return []
+    labels = ["owner"] if spec.constraints.escalation_phone_id else []
+    registered = caller_id is not None and caller_id.registered_at is not None
+    if config.transfer_number and registered and workspace.trust_level == TrustLevel.APPROVED:
+        labels.append("front_desk")
+    return [*labels, "helpline"] if to_self else labels
+
+
+def _with_tools(config: AgentConfig, *, can_transfer: bool) -> AgentConfig:
+    """The agent's tools, as far as this call may use them, and those every call needs.
+
+    The owner's connector tools are added by :func:`plan_for`.
+    """
+    tools = [t for t in config.tools if can_transfer or not (t.kind == "builtin" and t.name == _TRANSFER)]
+    present = {tool.name for tool in tools}
+    tools += [BUILTIN_TOOL_CONFIGS[name] for name in _ALWAYS if name not in present]
+    return config.model_copy(update={"tools": tools})
 
 
 def compile_call_plan(
@@ -132,13 +179,15 @@ def compile_call_plan(
         **config.variables, **{k: v for k, v in contact_facts.items() if v}, **spec.context.facts,
     }
     spec.target.name = contact_facts["name"] or None
+    labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self)
+    config = _with_tools(config, can_transfer=bool(labels))
+    can_transfer = any(tool.name == _TRANSFER for tool in config.tools)
 
     first_message = None
     if limits.disclose_ai or not to_self:
-        tongue = "hi" if config.language.output_language.startswith("hi") else "en"
-        first_message = _DISCLOSURE[tongue].format(name=config.name, owner=owner)
-        if limits.recording_notice:
-            first_message += _RECORDING[tongue]
+        first_message = disclosure(
+            config.language.output_language, name=config.name, owner=owner, recording=limits.recording_notice
+        )
         if config.first_message:
             first_message += f" {config.first_message}"
 
@@ -163,9 +212,13 @@ def compile_call_plan(
         variables=config.variables,
         first_message=first_message,
         max_duration_s=max(
-            min(limits.max_duration_s, config.max_call_duration_s, max_call_seconds, MAX_PLAN_S), 30
+            min(
+                limits.max_duration_s, config.max_call_duration_s, max_call_seconds,
+                MAX_PLAN_S if workspace.trust_level == TrustLevel.APPROVED else UNAPPROVED_MAX_S,
+            ),
+            30,
         ),
-        extra_context=_context(spec, owner),
+        extra_context=_context(spec, owner, to_self=to_self, can_transfer=can_transfer),
         # A worker refuses a guard it cannot enforce, so the price line fails closed.
         guards=CallGuards(price=limits.price.model_dump(mode="json") if limits.price else None),
         metadata={
@@ -178,6 +231,7 @@ def compile_call_plan(
             "purpose": effective_purpose,
             "principal": str(principal),
             "timezone": timezone,
+            "transfer_policy": {"labels": labels, "escalate_when": limits.escalate_when},
         },
     )
 
@@ -241,8 +295,8 @@ async def plan_for(
                 max_call_seconds=get_settings().max_call_seconds,
             )
         config = AgentConfig.model_validate(plan.agent_config)
-    except ValueError as exc:  # pydantic's ValidationError is one
-        raise CannotCompile("INVALID_BRIEF", f"the brief cannot be read: {exc}") from exc
+    except ValueError as exc:  # pydantic's ValidationError is one, and quotes its input
+        raise CannotCompile("INVALID_BRIEF", f"the brief cannot be read: {unreadable(exc)}") from None
     # Checked when it dials: the owner may have stopped being an admin since.
     config = await runnable_config(session, workspace, config)
     if not stored:  # launch() has added them
@@ -252,4 +306,4 @@ async def plan_for(
     return plan
 
 
-__all__ = ["CannotCompile", "caller_id_for", "compile_call_plan", "plan_for"]
+__all__ = ["CannotCompile", "caller_id_for", "compile_call_plan", "plan_for", "unreadable"]

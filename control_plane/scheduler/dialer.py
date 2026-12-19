@@ -31,7 +31,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
-from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for
+from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for, unreadable
 from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.db.listen import listen
@@ -150,13 +150,14 @@ async def claim_brief(
         return Claim("full", brief_id)
     except (CannotCompile, ValidationError) as exc:
         code = exc.code if isinstance(exc, CannotCompile) else "INVALID_BRIEF"
-        logger.error("brief %s: %s: %s", brief_id, code, exc)
+        detail = str(exc) if isinstance(exc, CannotCompile) else unreadable(exc)
+        logger.error("brief %s: %s: %s", brief_id, code, detail)
         async with session_scope() as session:
             call = await _waiting_call(session, brief_id)
             brief = await get_scoped(session, CallBrief, brief_id, for_update=True)
             if brief is None or brief.status != BriefStatus.SCHEDULED:
                 return Claim("skipped", brief_id)
-            return await _fail(session, brief, call, code, f"not dialled: {exc}"[:500], now=clock.now())
+            return await _fail(session, brief, call, code, f"not dialled: {detail}"[:500], now=clock.now())
 
 
 async def _waiting_call(session: AsyncSession, brief_id: str) -> Call | None:
