@@ -18,6 +18,6 @@ merged (to `integration`), blocked.
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | merged | approved; W0-4 removes the engine-gap xfails and wires answer handling |
 | W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
 | F1 public access | `feat/f1-public-access` | in review | all blockers fixed, 725 tests; waiting for the container test on GitHub and re-review; deploy needs domain + Clerk keys |
-| F4 connectors | `feat/f4-connector-framework` | in review | 7 wave 1 adapters; Google Calendar, Gmail and Contacts are wave 2; no real provider contacted yet |
+| F4 connectors | `feat/f4-connector-framework` | changes required | 3 blockers in spoken confirmation (double send, refusals read as yes, unheard read-back); Calendar, Gmail and Contacts are wave 2 |
 | F6 dashboard shell | `feat/f6-dashboard-shell` | in review | Next.js upgraded, npm audit clean; Personal pages marked coming soon |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
