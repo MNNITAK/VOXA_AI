@@ -683,3 +683,16 @@ def test_typed_variables_are_stringified_on_assignment():
         "tags": '["a", "b"]',
     }
     assert RuntimeOverrides(variables={"n": 7}).variables == {"n": "7"}
+
+
+def test_variable_sources_are_coerced_separately_before_merging():
+    from core.config.schemas import merge_variables
+
+    merged = merge_variables(
+        {"name": "Asha", "age": 1},
+        None,
+        ["not", "a", "mapping"],  # a malformed source costs itself, not the merge
+        {"age": 42, "name": None},  # None means "unknown", not "erase"
+        {"vip": True},
+    )
+    assert merged == {"name": "Asha", "age": "42", "vip": "true"}

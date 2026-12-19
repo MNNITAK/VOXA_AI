@@ -312,23 +312,21 @@ def _func_aliases(tree: ast.AST) -> set[str]:
     }
 
 
-def _legacy_calls_aliases(tree: ast.AST) -> set[str]:
+def _legacy_calls_aliases(tree: ast.AST, path: str) -> set[str]:
     """Names the module ``services.calls`` goes by in this file."""
-    aliases = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "services":
-            aliases |= {a.asname or a.name for a in node.names if a.name == "calls"}
-        elif isinstance(node, ast.Import):
-            aliases |= {a.asname or "calls" for a in node.names if a.name.endswith("services.calls")}
-    return aliases
+    return {
+        alias.asname or "calls"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias, module in zip(node.names, _imported(node, path), strict=True)
+        if module.endswith("services.calls")
+    }
 
 
-def _is_private_dispatch(node: ast.AST, legacy_modules: set[str]) -> bool:
+def _is_private_dispatch(node: ast.AST, path: str, legacy_modules: set[str]) -> bool:
     """``_dispatch`` of services.calls. Other classes may have a method of that name."""
     if isinstance(node, ast.ImportFrom):
-        return (node.module or "").endswith("services.calls") and any(
-            alias.name == "_dispatch" for alias in node.names
-        )
+        return any(name.endswith("services.calls._dispatch") for name in _imported(node, path))
     return (
         isinstance(node, ast.Attribute)
         and node.attr == "_dispatch"
@@ -386,7 +384,7 @@ def check_source(source: str, path: str, tables: set[str]) -> list[Violation]:
     docstrings = _docstrings(tree)
     sql_functions, sql_modules = _sql_text_names(tree)
     func_names = _func_aliases(tree)
-    legacy_modules = _legacy_calls_aliases(tree)
+    legacy_modules = _legacy_calls_aliases(tree, path)
     constants = _string_constants(tree)
     table = "|".join(map(re.escape, sorted(tables))) or r"(?!)"
     mentions_tenant_table = re.compile(rf"\b({table})\b", re.IGNORECASE)
@@ -416,7 +414,7 @@ def check_source(source: str, path: str, tables: set[str]) -> list[Violation]:
             for name in sorted(names & ban.names):
                 report(ban.rule, f"`{name}`: {ban.why}")
 
-        if path != LEGACY_CALLS and _is_private_dispatch(node, legacy_modules):
+        if path != LEGACY_CALLS and _is_private_dispatch(node, path, legacy_modules):
             report("legacy-dial", "`_dispatch` is private to services/calls.py and dials (§5)")
 
         if isinstance(node, ast.Call):

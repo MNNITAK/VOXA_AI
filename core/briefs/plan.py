@@ -13,12 +13,16 @@ parses it. Frozen in W0-1: add optional fields only.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from core.briefs.contract import BriefKind, Purpose
 from core.config.enums import Principal
+
+logger = logging.getLogger(__name__)
 
 PLAN_VERSION = 3
 
@@ -26,7 +30,7 @@ PLAN_VERSION = 3
 class TransferTarget(BaseModel):
     """A transfer destination the LLM may name by ``label`` only (§6.6)."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     label: str
     #: Resolved server-side at runtime by ``can_transfer``; never shown to the LLM.
@@ -34,7 +38,14 @@ class TransferTarget(BaseModel):
 
 
 class CallGuards(BaseModel):
-    """Engine guarantees enforced in code (A12)."""
+    """Engine guarantees enforced in code (A12).
+
+    Dumps contain only the guards that differ from their default, so adding a
+    guard does not make an older worker reject the calls that do not use it. A
+    worker still rejects a plan with a guard it does not know, because that
+    guard was asked for. Two rules follow: a new guard's default must mean "not
+    requested", and a default must never change.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -44,13 +55,17 @@ class CallGuards(BaseModel):
     opt_out_confirmation: bool = True
     pin_required: bool = False
 
+    @model_serializer(mode="wrap")
+    def _only_requested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        defaults = type(self)()
+        return {k: v for k, v in data.items() if getattr(self, k) != getattr(defaults, k)}
+
 
 class CallPlan(BaseModel):
-    #: The control plane deploys before the worker, so a running worker may be
-    #: handed a plan with fields it does not know. It ignores them rather than
-    #: dropping the call. :class:`CallGuards` still forbids extras on purpose: a
-    #: worker must not run a call whose guard it cannot enforce.
-    model_config = ConfigDict(extra="ignore")
+    #: Strict, so a misspelt field in the control plane fails where it is
+    #: written. The worker parses with :meth:`from_wire` instead.
+    model_config = ConfigDict(extra="forbid")
 
     v: int = PLAN_VERSION
     call_id: str
@@ -99,3 +114,26 @@ class CallPlan(BaseModel):
     #: in the LiveKit job metadata. Never serialised, so it reaches neither the
     #: stored plan nor the plan endpoint.
     call_token: str | None = Field(None, exclude=True, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Mapping[str, Any]) -> CallPlan:
+        """Parse a plan written by a possibly newer control plane.
+
+        For the worker only. The control plane deploys first, so a running
+        worker may be handed fields it does not know: they are dropped with a
+        warning rather than costing the call. :class:`CallGuards` stays strict,
+        because a worker must not run a call whose guard it cannot enforce.
+        """
+        known = _known_fields(cls, data, "plan")
+        if isinstance(targets := known.get("transfer_targets"), list):
+            known["transfer_targets"] = [
+                _known_fields(TransferTarget, t, "transfer target") if isinstance(t, Mapping) else t
+                for t in targets
+            ]
+        return cls.model_validate(known)
+
+
+def _known_fields(model: type[BaseModel], data: Mapping[str, Any], what: str) -> dict[str, Any]:
+    if unknown := sorted(data.keys() - model.model_fields.keys()):
+        logger.warning("ignoring unknown %s fields: %s", what, ", ".join(unknown))
+    return {k: v for k, v in data.items() if k in model.model_fields}

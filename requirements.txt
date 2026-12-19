@@ -7,7 +7,7 @@
 # ---------------------------------------------------------------------------
 
 # --- shared: config contract, HTTP, crypto ---------------------------------
-pydantic>=2.9,<3
+pydantic>=2.12,<3
 pydantic-settings>=2.6
 aiohttp>=3.10
 cryptography>=43.0

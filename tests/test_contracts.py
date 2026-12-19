@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -451,16 +452,63 @@ async def test_connector_tools_never_reach_a_builtin():
     assert (await registry.execute(call)).content == "get_current_time:1:c1"
 
 
-def test_worker_ignores_unknown_plan_fields_but_not_unknown_guards():
+PLAN = {
+    "call_id": "c", "workspace_id": "w", "purpose": "service",
+    "timezone": "UTC", "phone": "+919800000001",
+}
+
+
+def test_plan_construction_rejects_unknown_fields():
     from pydantic import ValidationError
 
-    base = {
-        "call_id": "c", "workspace_id": "w", "purpose": "service",
-        "timezone": "UTC", "phone": "+919800000001",
-    }
-    assert CallPlan.model_validate({**base, "added_later": 1}).call_id == "c"
+    target = {"label": "owner", "kind": "own_phone", "typo": 1}
+    for extra in ({"max_duration": 60}, {"transfer_targets": [target]}):
+        with pytest.raises(ValidationError):
+            CallPlan(**PLAN, **extra)
+
+
+def test_worker_ignores_unknown_plan_fields_but_not_unknown_guards(caplog):
+    from pydantic import ValidationError
+
+    target = {"label": "owner", "kind": "own_phone", "added_later": 1}
+    plan = CallPlan.from_wire({**PLAN, "added_later": 1, "transfer_targets": [target]})
+    assert plan.call_id == "c" and plan.transfer_targets[0].label == "owner"
+    assert "added_later" in caplog.text
+
     with pytest.raises(ValidationError):
-        CallPlan.model_validate({**base, "guards": {"added_later": True}})
+        CallPlan.from_wire({**PLAN, "guards": {"added_later": True}})
+    with pytest.raises(ValidationError):  # leniency is about extra fields, not bad values
+        CallPlan.from_wire({**PLAN, "mode": "added_later"})
+
+
+def test_only_requested_guards_are_serialised():
+    from core.briefs.plan import CallGuards
+
+    # Changing a default changes what an omitted guard means to older workers.
+    assert {k: f.default for k, f in CallGuards.model_fields.items()} == {
+        "price": None, "must_not_say": [], "confirm_actions": True,
+        "opt_out_confirmation": True, "pin_required": False,
+    }
+    assert CallPlan(**PLAN).model_dump(mode="json")["guards"] == {}
+
+    guards = {"confirm_actions": False, "pin_required": True, "must_not_say": ["x"], "price": {"max": 5}}
+    plan = CallPlan(**PLAN, guards=guards)
+    assert plan.model_dump(mode="json")["guards"] == guards
+    assert CallPlan.from_wire(json.loads(plan.model_dump_json())) == plan
+
+
+def test_a_new_guard_reaches_older_workers_only_when_it_is_requested():
+    from pydantic import ValidationError
+
+    from core.briefs.plan import CallGuards
+
+    class NewerGuards(CallGuards):
+        added_later: bool = False
+
+    unused = NewerGuards().model_dump(mode="json")
+    assert CallPlan.from_wire({**PLAN, "guards": unused}).guards == CallGuards()
+    with pytest.raises(ValidationError):
+        CallPlan.from_wire({**PLAN, "guards": NewerGuards(added_later=True).model_dump(mode="json")})
 
 
 async def test_check_call_reads_finished_calls_from_the_database(db, capsys):

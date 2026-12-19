@@ -90,6 +90,8 @@ class LiveKitTransport:
         self.approve_transfer: Callable[[str], Awaitable[dict[str, Any]]] | None = None
         #: Reports an approved transfer that failed: the audit id and the error.
         self.transfer_failed: Callable[[int, str], Awaitable[None]] | None = None
+        #: The last ``sip.callStatus`` seen, for the log when nobody answers.
+        self.sip_status: str | None = None
 
     # ------------------------------------------------------------------ #
     #  Setup
@@ -116,14 +118,48 @@ class LiveKitTransport:
 
         self.room.on("track_subscribed", self._on_track_subscribed)
         self.room.on("participant_disconnected", self._on_participant_disconnected)
+        self.room.on("participant_connected", self._check_answered)
+        self.room.on(
+            "participant_attributes_changed",
+            lambda _changed, participant: self._check_answered(participant),
+        )
 
-        # A caller may already be in the room before we subscribed.
+        self.room.on("sip_dtmf_received", self._on_dtmf)
+
+        # A caller may already be in the room, or even have answered, before we
+        # subscribed. Nothing is awaited between subscribing and this loop, so
+        # no change can fall between the two.
         for participant in self.room.remote_participants.values():
+            self._check_answered(participant)
             for publication in participant.track_publications.values():
                 if publication.track and publication.kind == rtc.TrackKind.KIND_AUDIO:
                     self._start_input(publication.track, participant)
 
         self._tasks.append(asyncio.create_task(self._output_pump(), name="lk-output"))
+
+    def _check_answered(self, participant: rtc.RemoteParticipant) -> None:
+        """Start the conversation once the SIP leg is answered.
+
+        LiveKit adds the callee to the room while the phone still rings, and
+        moves ``sip.callStatus`` from ``dialing`` to ``active``. Audio is no
+        sign of an answer: the ringback tone arrives as audio too. (On calls we
+        did not dial, the session takes the first audio as the answer itself.)
+        """
+        status = participant.attributes.get("sip.callStatus")
+        if status:
+            self.sip_status = status
+            # Known from here on, so that a callee who declines, and never sends
+            # audio, is still noticed leaving.
+            if self.participant_identity is None:
+                self.participant_identity = participant.identity
+        if status == "active":
+            self.session.mark_answered()
+
+    def _on_dtmf(self, event: rtc.SipDTMF) -> None:
+        """Any key shows that the caller is there. Which one is not our business."""
+        sender = event.participant.identity if event.participant else None
+        if sender is None or sender == self.participant_identity:
+            self.session.note_keypress()
 
     # ------------------------------------------------------------------ #
     #  Input: caller → engine
@@ -275,6 +311,7 @@ class LiveKitTransport:
     def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity == self.participant_identity:
             logger.info("call %s: caller hung up", self.session.call_id)
+            self.session.mark_caller_gone()
             self._caller_left.set()
 
     async def wait_for_caller_hangup(self) -> None:

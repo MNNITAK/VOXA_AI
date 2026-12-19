@@ -540,7 +540,7 @@ async def test_web_call_metadata_is_call_id_and_token_only(client, livekit):
         )
     ).json()
     assert (plan["direction"], plan["phone"]) == ("web", "")
-    assert plan["metadata"] == {"channel": "web"}
+    assert plan["metadata"] == {"channel": "web", "timezone": plan["timezone"]}
 
     again = await client.post(f"{API}/calls/web/{call_id}/connect")
     assert again.status_code == 400
@@ -740,10 +740,12 @@ def test_worker_refuses_a_plan_it_cannot_honour():
 
     base = dict(call_id="c", workspace_id="w", purpose="service", timezone="UTC", phone="")
     _check_supported(CallPlan(**base))
+    _check_supported(CallPlan(**base, first_message="Hello.", extra_context="# This call"))
     for extra in (
         {"mode": "scripted_tts"},
         {"guards": CallGuards(pin_required=True)},
-        {"extra_context": "# This call"},
+        {"tools": [{"name": "x"}]},
+        {"transfer_targets": [{"label": "Asha", "kind": "other"}]},
     ):
         with pytest.raises(CannotRun):
             _check_supported(CallPlan(**base, **extra))

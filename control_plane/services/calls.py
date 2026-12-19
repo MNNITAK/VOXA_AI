@@ -40,7 +40,7 @@ from core.briefs.contract import (
     derive_purpose,
 )
 from core.config.enums import CallDirection, CallStatus, FinalSource
-from core.config.schemas import AgentConfig, RuntimeOverrides, coerce_variables
+from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -103,18 +103,12 @@ async def launch(
     config = AgentConfig.model_validate(agent.config)
     # A contact's known details are available to the prompt as {{name}} etc.,
     # so a returning caller is greeted by name without the operator wiring
-    # anything up. Explicit per-call variables still win.
-    # Captured fields are JSON-typed; prompt variables are strings.
-    merged_variables = coerce_variables(
-        {
-            **config.variables,
-            **_contact_variables(contact),
-            **(variables or {}),
-        }
+    # anything up. Precedence: agent, contact, per-call, override.
+    config.variables = merge_variables(
+        config.variables, contact_service.prompt_variables(contact), variables
     )
     if overrides:
         config = RuntimeOverrides.model_validate(overrides).apply(config)
-    config.variables = merged_variables
 
     call = Call(
         id=call_id,
@@ -124,8 +118,11 @@ async def launch(
         contact_id=contact.id,
         direction=CallDirection.OUTBOUND,
         phone_number=number,
-        variables=merged_variables,
-        call_metadata=metadata or {},
+        variables=dict(config.variables),
+        call_metadata={
+            **await contact_service.call_timezone(session, agent.workspace_id, contact),
+            **(metadata or {}),
+        },
         attempt=attempt,
         scheduled_at=scheduled_at,
         status=CallStatus.SCHEDULED if scheduled_at else CallStatus.QUEUED,
@@ -266,7 +263,7 @@ async def start_web_call(
     call_id = new_call_id()
     room_name = build_room_name(call_id)
     config = AgentConfig.model_validate(agent.config)
-    merged_variables = coerce_variables({**config.variables, **(variables or {})})
+    merged_variables = merge_variables(config.variables, variables)
 
     admission = await costguard.admit(
         session,
@@ -289,7 +286,11 @@ async def start_web_call(
         phone_number=None,
         room_name=room_name,
         variables=merged_variables,
-        call_metadata={**(metadata or {}), "channel": "web"},
+        call_metadata={
+            **await contact_service.call_timezone(session, agent.workspace_id),
+            **(metadata or {}),
+            "channel": "web",
+        },
         status=CallStatus.QUEUED,
     )
     session.add(call)
@@ -338,7 +339,7 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         raise ValueError("the agent for this call no longer exists")
 
     config = AgentConfig.model_validate(agent.config)
-    config.variables = {**config.variables, **(call.variables or {})}
+    config.variables = merge_variables(config.variables, call.variables)
 
     granted = await costguard.granted_seconds(session, call.id)
     if granted < 30:
@@ -418,21 +419,6 @@ def _implicit_variables(contact: dict[str, Any]) -> dict[str, Any]:
         for key, value in contact.items()
         if key not in {"phone_number", "phone", "variables"} and value not in (None, "")
     }
-
-
-def _contact_variables(contact: Contact) -> dict[str, Any]:
-    """What the CRM knows about this person, as prompt variables."""
-    known: dict[str, Any] = {
-        key: value
-        for key, value in (
-            ("name", contact.name),
-            ("email", contact.email),
-            ("company", contact.company),
-        )
-        if value
-    }
-    known.update({k: v for k, v in (contact.fields or {}).items() if v not in (None, "")})
-    return known
 
 
 async def hang_up(session: AsyncSession, call_id: str) -> Call:

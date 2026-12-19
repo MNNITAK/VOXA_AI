@@ -44,9 +44,11 @@ from control_plane.sim import (  # noqa: E402
 )
 from core.briefs.contract import AttemptState  # noqa: E402
 from core.briefs.plan import CallPlan  # noqa: E402
+from core.engine.events import EventType  # noqa: E402
 from core.sim import (  # noqa: E402
     PERSONAS,
     HangUp,
+    Interrupt,
     LoopClock,
     ScriptedAgent,
     ScriptedCaller,
@@ -226,10 +228,17 @@ async def test_whichever_report_comes_first_wins(report, state):
         await place_call(permit, plan, journal, clock=clock)
     assert (journal.state, journal.call_status) == (state, report)
 
+    with pytest.raises(JournalViolation, match="twice"):  # the worker excuses one late report
+        await dialer_records(answered=False, sip_call_id=None, call_status="busy", sip_status_code=486)
+
     # And the other way round: the dialer was first.
     plan, permit, journal = attempt(clock)
     with fake_telephony(clock=clock):
         await place_call(permit, plan, journal, clock=clock)
+    with pytest.raises(JournalViolation, match="twice"):
+        await journal.record_sip_outcome(
+            answered=True, sip_call_id=None, call_status="answered", sip_status_code=200
+        )
     journal.worker_report("answered")
     assert (journal.state, journal.sip_status_code) == (AttemptState.ANSWERED, 200)
     journal.worker_report("completed")
@@ -443,15 +452,9 @@ async def headless(dial, brain, steps, call_kwargs=None, *, verdict="allow", **p
     return plan, result, row
 
 
-#: Today's engine greets 2.5 s after dispatch, answered or not, so conversations
-#: are tested with a quick pick-up. ``test_nothing_is_said_while_the_phone_rings``
-#: covers the rest.
-QUICK = Dial(ring_s=2)
-
-
 async def test_a_full_headless_call_from_gate_to_stored_record():
     plan, result, row = await headless(
-        QUICK,
+        Dial(),
         ScriptedAgent(
             ["Thursday at four is free."],
             analysis={"summary": "Offered Thursday.", "outcome": "goal_achieved"},
@@ -465,7 +468,7 @@ async def test_a_full_headless_call_from_gate_to_stored_record():
     assert result.conversation.while_ringing == []
     # Every stored time is on the simulated clock.
     assert row.started_at == DEFAULT_START
-    assert (row.answered_at - row.started_at).total_seconds() == pytest.approx(2, abs=0.01)
+    assert (row.answered_at - row.started_at).total_seconds() == pytest.approx(6, abs=0.01)
     assert row.started_at + timedelta(seconds=row.duration_s) == pytest.approx(
         row.ended_at, abs=timedelta(seconds=1)
     )
@@ -486,15 +489,37 @@ async def test_headless_unanswered_call_is_recorded_without_a_conversation():
     assert row.answered_at is None and row.duration_s == pytest.approx(6, abs=0.01)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the engine greets and re-prompts before the phone is answered (E1, W0-4)"
-)
 async def test_nothing_is_said_while_the_phone_rings():
     """The session exists from dispatch, as in ``worker/agent.py``; the phone rings for 25 s."""
     _, result, _ = await headless(Dial(ring_s=25), ScriptedAgent(), ["Haan ji?", HangUp()])
     assert result.conversation is not None
     assert [str(e.type) for e in result.conversation.while_ringing] == []
     assert result.conversation.lines("agent")[0] == "Hello, this is the Voxa assistant."
+
+
+@pytest.mark.parametrize("outcome", [Outcome.BUSY, Outcome.ANSWERED])
+async def test_a_worker_that_breaks_while_the_phone_rings_fails_the_test(outcome):
+    def broken(_session, _line):
+        raise LookupError("broken worker")
+
+    with pytest.raises(LookupError, match="broken worker"):
+        await headless(outcome, ScriptedAgent(), [], {"on_session": broken})
+
+
+async def test_the_sim_worker_honours_the_plan_like_the_real_one():
+    disclosure = "This is an AI assistant calling for Asha, and this call is recorded for her."
+    _, result, _ = await headless(
+        Dial(),
+        ScriptedAgent(),
+        [Interrupt("Wait, stop talking.", after_s=1.0), HangUp()],
+        first_message=disclosure,
+        extra_context="# This call (authoritative)",
+    )
+    session = result.conversation.session
+    assert result.conversation.lines("agent")[0] == disclosure
+    assert not result.conversation.of_type(EventType.USER_INTERRUPTED_AGENT)
+    assert "# This call (authoritative)" in session.context.system_prompt
+    assert session.metadata["timezone"]
 
 
 async def test_the_gate_is_told_the_truth_about_the_call(monkeypatch):
@@ -537,7 +562,7 @@ async def test_headless_refuses_a_backend_that_is_not_registered():
 
 
 async def test_headless_voicemail():
-    _, result, row = await headless(Dial(Outcome.VOICEMAIL, ring_s=2), ScriptedAgent(), parse_steps(PERSONAS["voicemail"]))
+    _, result, row = await headless(Outcome.VOICEMAIL, ScriptedAgent(), parse_steps(PERSONAS["voicemail"]))
     assert "leave a message" in row.transcript[1]["text"]
     assert result.conversation.ended_by == "agent"
 

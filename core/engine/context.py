@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.config.enums import Speaker
+from core.config.prompt import append_to_prompt
 from core.providers.base import Message, ToolCall, Usage
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ class ConversationContext:
         self.keep_recent_turns = keep_recent_turns
 
         self._messages: list[Message] = []
+        self._system_notes: list[str] = []
         self.transcript: list[TranscriptEntry] = []
         self.usage = Usage()
         self.started_at = time.time()
@@ -155,8 +157,14 @@ class ConversationContext:
         )
 
     def add_system_note(self, text: str) -> None:
-        """Inject mid-call context (e.g. a detected language switch)."""
-        self._messages.append(Message(role="user", content=f"[system] {text}"))
+        """Add trusted context mid-call (e.g. personal facts after PIN verification).
+
+        Notes go into the system message, not the history: they are never
+        windowed out, never appear in the transcript, and a caller cannot forge
+        one by saying "[system] ...".
+        """
+        if text.strip():
+            self._system_notes.append(text.strip())
 
     def record_usage(self, usage: Usage) -> None:
         self.usage = self.usage + usage
@@ -166,8 +174,11 @@ class ConversationContext:
     def messages_for_llm(self, *, extra_system: str | None = None) -> list[Message]:
         """The full prompt: system message followed by windowed history."""
         system = self.system_prompt
-        if extra_system:
-            system = f"{system}\n\n{extra_system}"
+        if self._system_notes or extra_system:
+            notes = "\n\n".join(self._system_notes)
+            system = append_to_prompt(
+                system, f"# Added during the call\n{notes}" if notes else None, extra_system
+            )
         return [Message(role="system", content=system), *self._window()]
 
     def _window(self) -> list[Message]:

@@ -36,12 +36,13 @@ from core.config import languages
 from core.config.enums import CallStatus, Modality
 from core.config.prompt import build_first_message, build_system_prompt
 from core.config.schemas import AgentConfig
+from core.engine.answers import STT_LAG_S, Question, Reply, Verdict, closing_question, judge
 from core.engine.audio import PlaybackBuffer, convert
 from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
 from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
-from core.engine.turn import BargeInGate, TurnDetector
+from core.engine.turn import BargeInGate, TurnDecision, TurnDetector
 from core.engine import silero
 from core.engine.vad import EnergyVAD, VADProtocol
 from core.telemetry.vad_trace import VADTraceRecorder
@@ -50,6 +51,7 @@ from core.providers.base import (
     ENGINE_FORMAT,
     AudioFormat,
     LLMDelta,
+    Pricing,
     ProviderError,
     STTStream,
     ToolCall,
@@ -88,6 +90,33 @@ ECHO_TAIL_MS = 800.0
 #: line is not left wondering whether anyone picked up.
 MEDIA_READY_TIMEOUT_S = 2.5
 
+#: Audio the media transport may still hold after our playback buffer drains
+#: (``worker.transport.TARGET_QUEUE_MS``, rounded up). A line counts as delivered
+#: only once this has passed with the caller still connected.
+TRANSPORT_QUEUE_S = 0.35
+
+#: Caller audio kept while no STT stream is open (connecting, or reconnecting
+#: after a drop) and sent once one is, so the first words are not lost.
+STT_BACKLOG_S = 10.0
+#: The backlog goes out in pieces of this size (250 ms).
+STT_BACKLOG_CHUNK = 8_000
+#: A stream that ends sooner than this after opening was not merely idle: the
+#: next provider in the chain is tried, and reconnecting backs off.
+STT_MIN_LIFE_S = 5.0
+STT_MAX_RETRY_S = 15.0
+
+#: PIN capture ends by itself this long after it began or after the last key.
+#: Only a backstop against a caller left unheard: the keypad collector gives up
+#: sooner (ARCHITECTURE §7.3).
+PIN_CAPTURE_LIMIT_S = 45.0
+
+#: How long after the agent finishes a question a "haan" said during it is taken
+#: as the answer, unless the caller says more.
+HELD_ANSWER_MS = 700.0
+#: How often in a row the agent repeats its question because it cannot tell
+#: whether the caller's "haan" was the answer. Then the silence prompts take over.
+MAX_REPEATS = 2
+
 
 class SessionState(str, Enum):
     IDLE = "idle"
@@ -112,7 +141,17 @@ class VoiceSession:
         output_format: AudioFormat | None = None,
         metadata: dict[str, Any] | None = None,
         direction: str | None = None,
+        extra_context: str | None = None,
+        first_message_interruptible: bool = True,
+        await_answer: bool = False,
     ) -> None:
+        """``await_answer`` is for dialled calls, whose session exists while the
+        phone rings: nothing is spoken, heard or timed until
+        :meth:`mark_answered`. Without it the first caller audio is the answer.
+
+        ``first_message_interruptible=False`` is for a mandatory disclosure; see
+        :meth:`say`.
+        """
         self.call_id = call_id
         #: ``outbound``/``inbound``/``web`` when known; shapes the prompt.
         self.direction = direction
@@ -125,6 +164,13 @@ class VoiceSession:
         #: Set once caller audio arrives, proving the media path is up. The
         #: greeting waits on this - see :meth:`_greet_when_audible`.
         self._media_ready = False
+        self._await_answer = await_answer
+        self.first_message_interruptible = first_message_interruptible
+        #: Epoch seconds at which the call was answered; ``None`` while ringing.
+        self.answered_at: float | None = None
+        self._answered = asyncio.Event()
+        #: The caller disconnected, so nothing played from here on is heard.
+        self._caller_gone = False
         self.events = EventBus(session_id=call_id)
         self.metrics = CallMetrics(call_id)
 
@@ -151,8 +197,10 @@ class VoiceSession:
             sample_rate=self.input_format.sample_rate,
             frame_ms=FRAME_MS,
         )
-        self.turn_detector = TurnDetector(config.turn_detection)
         self.barge_in = BargeInGate(config.barge_in)
+        self.turn_detector = TurnDetector(
+            config.turn_detection, is_backchannel=self.barge_in.is_backchannel
+        )
 
         # Per-frame VAD diagnostics. A buffer, not a client: it never awaits,
         # never opens a socket and never touches the database, so the audio
@@ -167,7 +215,9 @@ class VoiceSession:
         )
 
         # -- conversation --------------------------------------------------
-        self.context = ConversationContext(build_system_prompt(config, direction=direction))
+        self.context = ConversationContext(
+            build_system_prompt(config, direction=direction, extra_context=extra_context)
+        )
         self.context.active_language = config.language.output_language
 
         self.tools = ToolRegistry(
@@ -193,8 +243,52 @@ class VoiceSession:
         # -- runtime state -------------------------------------------------
         self._stt_stream: STTStream | None = None
         self._stt_reader: asyncio.Task[None] | None = None
+        #: The first connection, or a reconnection, in progress.
+        self._stt_task: asyncio.Task[None] | None = None
+        self._stt_backlog = bytearray()
+        #: False until the first connection has been attempted; from then on
+        #: caller audio with no stream to go to causes a reconnection.
+        self._stt_started = False
+        self._stt_opened_at = 0.0
+        #: When the last backlog had been sent, and how far back its audio went.
+        self._stt_caught_up_at = 0.0
+        self._stt_backlog_from = 0.0
+        self._stt_retry_at = 0.0
+        #: Connections in a row that failed or did not last.
+        self._stt_failures = 0
+        #: Dead streams being closed, off the audio path.
+        self._stt_closing: set[asyncio.Task[None]] = set()
         self._response_task: asyncio.Task[None] | None = None
         self._monitor_task: asyncio.Task[None] | None = None
+        self._opening_task: asyncio.Task[None] | None = None
+        self._floor_task: asyncio.Task[None] | None = None
+        #: The agent is speaking a line that must be heard in full: barge-in is
+        #: not evaluated and no caller turn is committed. What the caller says
+        #: meanwhile is transcribed as usual and answered afterwards.
+        self._floor_held = False
+        #: Part of the current utterance could not be synthesised.
+        self._synthesis_failed = False
+        self._pin_capture = False
+        #: When capture began or a key was last pressed.
+        self._pin_active_at = 0.0
+        #: The call was handed to somebody else, who is still on the line.
+        self.transferred = False
+        #: Every stretch of voice since the last turn: ``[start, end]``.
+        self._voice: list[list[float]] = []
+        #: A backchannel set aside while the agent was asking something.
+        self._held_answer: Reply | None = None
+        #: The question being repeated, as it was first asked.
+        self._repeated: Question | None = None
+        self._repeat_next: Question | None = None
+        self._repeats = 0
+        self._repeat_task: asyncio.Task[None] | None = None
+        #: The line being spoken is a read-back that asks to confirm an action.
+        self._reading_back = False
+        #: Since when the caller is owed a reaction: they said something that was
+        #: not taken as a turn.
+        self._owed_since: float | None = None
+        #: What one input frame costs on the STT provider currently serving.
+        self._stt_pricing = Pricing()
         #: Incremented on every new response; stale tasks compare against it.
         self._generation = 0
         #: Segments of the utterance currently playing, each paired with the
@@ -222,7 +316,6 @@ class VoiceSession:
             self.input_format.bytes_per_second * FRAME_MS / 1000
         )
         self._input_residue = bytearray()
-        self._speech_ended_at: float | None = None
         #: When the agent was last audible to the caller, and what it was
         #: saying. Together these are what an incoming transcript is tested
         #: against to decide whether it is the caller or the agent's own echo.
@@ -280,15 +373,45 @@ class VoiceSession:
         # anyway.
         greeting = build_first_message(self.config)
         greet_task: asyncio.Task[None] | None = None
-        if not self.config.wait_for_greeting and greeting:
+        # A non-interruptible first message is a mandatory disclosure, so it is
+        # spoken even by an agent that otherwise lets the caller talk first.
+        if greeting and not (self.config.wait_for_greeting and self.first_message_interruptible):
             greet_task = asyncio.create_task(
                 self._greet_when_audible(greeting), name=f"greeting-{self.call_id}"
             )
 
+        if self._await_answer:
+            # The STT socket waits for the answer: providers close one that gets
+            # no audio (Deepgram after 10 s), and a phone may ring for longer.
+            # Not awaited, because the phone may ring out, and the caller of
+            # start() has to be free to notice that.
+            self._start_monitor()
+            self._opening_task = asyncio.create_task(
+                self._open_when_answered(greet_task), name=f"opening-{self.call_id}"
+            )
+            return
+
+        if await self._open_first_stt(greet_task):
+            self._start_monitor()
+            await self._open_conversation(greet_task)
+
+    def _start_monitor(self) -> None:
+        self._monitor_task = asyncio.create_task(self._monitor_loop(), name=f"monitor-{self.call_id}")
+        self.events.emit(EventType.SESSION_READY)
+
+    async def _open_when_answered(self, greet_task: asyncio.Task[None] | None) -> None:
+        await self._answered.wait()
+        # In parallel with the greeting; caller audio is kept until it is open.
+        self._stt_task = asyncio.create_task(
+            self._open_first_stt(greet_task), name=f"stt-open-{self.call_id}"
+        )
+        await self._open_conversation(greet_task)
+
+    async def _open_first_stt(self, greet_task: asyncio.Task[None] | None) -> bool:
+        """Open transcription. Without it there is no conversation: end the call."""
         try:
             await self._open_stt()
         except AllProvidersFailed as exc:
-            # Without STT there is no conversation - fail fast and loudly.
             if greet_task:
                 greet_task.cancel()
                 await asyncio.gather(greet_task, return_exceptions=True)
@@ -296,11 +419,13 @@ class VoiceSession:
             self.events.emit(EventType.SESSION_ERROR, error=str(exc), fatal=True)
             self.status = CallStatus.FAILED
             await self.aclose()
-            return
+            return False
+        finally:
+            self._stt_started = True
+        return True
 
-        self._monitor_task = asyncio.create_task(self._monitor_loop(), name=f"monitor-{self.call_id}")
-        self.events.emit(EventType.SESSION_READY)
-
+    async def _open_conversation(self, greet_task: asyncio.Task[None] | None) -> None:
+        """See the greeting through, or let the model improvise one."""
         if greet_task:
             try:
                 await greet_task
@@ -324,10 +449,74 @@ class VoiceSession:
                 self.state = SessionState.LISTENING
         elif not self.config.wait_for_greeting:
             # No scripted greeting: let the model improvise from the prompt.
+            if self._await_answer:
+                await self._answered.wait()
+            else:
+                self.mark_answered()
             self.state = SessionState.LISTENING
             await self._respond(user_text=None, reason="greeting")
         else:
             self.state = SessionState.LISTENING
+
+    def mark_answered(self) -> None:
+        """The call was answered: the conversation and its clocks start now.
+
+        The worker calls this when the SIP leg becomes active. Idempotent.
+        """
+        if self._closed or self.answered_at is not None:
+            return
+        self.answered_at = time.time()
+        self.turn_detector.mark_agent_active()
+        self._answered.set()
+        self.events.emit(EventType.CALL_ANSWERED)
+
+    async def wait_answered(self) -> None:
+        await self._answered.wait()
+
+    def mark_caller_gone(self) -> None:
+        """The caller hung up; audio still playing out is no longer heard."""
+        self._caller_gone = True
+
+    def add_system_note(self, text: str) -> None:
+        """Give the model trusted context from its next reply on.
+
+        Used after PIN verification. The text reaches neither the transcript nor
+        the event stream, and stays above the non-negotiable rules.
+        """
+        self.context.add_system_note(text)
+
+    @property
+    def pin_capture(self) -> bool:
+        return self._pin_capture
+
+    def set_pin_capture(self, enabled: bool) -> None:
+        """Keep a spoken PIN out of everything while digits are keyed in.
+
+        Caller audio is replaced by silence before it reaches the STT provider
+        (silence, so the socket stays open), and any transcript that still
+        arrives is dropped before the transcript, the LLM and the monitor. An
+        unfinished caller turn is discarded: it may already hold digits.
+
+        Silence prompts are off meanwhile. Whoever turned capture on has its own,
+        shorter time limit; the engine ends it after ``PIN_CAPTURE_LIMIT_S``
+        without a key press, so that the caller is never left unheard.
+        """
+        if enabled == self._pin_capture:
+            return
+        self._pin_capture = enabled
+        self._pin_active_at = time.monotonic()
+        self._stt_backlog.clear()
+        self._held_answer = None
+        self.turn_detector.reset()
+
+    def note_keypress(self) -> None:
+        """The caller pressed a key, which is as good as speaking for the idle clock.
+
+        Takes no digit: the engine must not know which.
+        """
+        self._pin_active_at = time.monotonic()
+        self._silence_prompts_sent = 0
+        self.turn_detector.mark_agent_active()
 
     async def _greet_when_audible(self, greeting: str) -> None:
         """Speak the greeting, but not before the caller can hear it.
@@ -343,6 +532,8 @@ class VoiceSession:
         least one direction, which in practice means both. The timeout is a
         backstop: a caller on a perfectly silent line still gets greeted.
         """
+        if self._await_answer:
+            await self._answered.wait()
         deadline = time.monotonic() + MEDIA_READY_TIMEOUT_S
         while not self._media_ready and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
@@ -353,7 +544,14 @@ class VoiceSession:
                 self.call_id,
                 MEDIA_READY_TIMEOUT_S,
             )
-        await self.say(greeting, interruptible=True)
+        if not self._await_answer:
+            self.mark_answered()
+        if self.first_message_interruptible:
+            await self.say(greeting)
+        else:
+            await self.say(
+                greeting, interruptible=False, delivered_event=EventType.DISCLOSURE_COMPLETED
+            )
 
     def _unconfigured_modalities(self) -> dict[str, list[str]]:
         """Modalities where *no* link in the chain has a usable credential.
@@ -384,12 +582,23 @@ class VoiceSession:
 
         await self._cancel_response()
 
-        for task in (self._monitor_task, self._stt_reader):
-            if task and not task.done():
+        background = (
+            self._monitor_task, self._stt_reader, self._stt_task, self._opening_task, self._floor_task,
+            self._repeat_task,
+            *self._stt_closing,
+        )
+        # Not the current task: the monitor loop closes the session itself on
+        # silence or maximum duration, and cancelling it here would stop this
+        # teardown halfway, leaving the STT socket open.
+        pending = [t for t in background if t and t is not asyncio.current_task()]
+        for task in pending:
+            if not task.done():
                 task.cancel()
-        pending = [t for t in (self._monitor_task, self._stt_reader) if t]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        # A line cut off above says "listening" as it unwinds, and whoever waits
+        # for the end of the call waits for this state.
+        self.state = SessionState.ENDED
 
         if self._stt_stream:
             with contextlib.suppress(Exception):
@@ -428,6 +637,11 @@ class VoiceSession:
         if self._closed or not data:
             return
 
+        if self.answered_at is None:
+            if self._await_answer:
+                # Early media: ringback tone or a carrier announcement.
+                return
+            self.mark_answered()
         self._media_ready = True
 
         if sample_rate and sample_rate != self.input_format.sample_rate:
@@ -462,8 +676,13 @@ class VoiceSession:
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
             self._silence_prompts_sent = 0
+            now = time.monotonic()
+            self._voice.append([now - vad_result.speech_duration_ms / 1000, now])
+            # A noisy line starts one every second; only the recent ones matter.
+            del self._voice[:-20]
+        elif vad_result.is_speech and self._voice:
+            self._voice[-1][1] = time.monotonic()
         elif vad_result.speech_ended:
-            self._speech_ended_at = time.perf_counter()
             self.events.emit(EventType.USER_SPEECH_ENDED)
 
         # Barge-in is evaluated before anything else: the whole point is to
@@ -477,10 +696,11 @@ class VoiceSession:
         # A live call deadlocked exactly this way: the caller said "hello?"
         # three times and every response was killed at played_ms=0.
         # There is nothing to interrupt until the caller has heard something.
-        if agent_audible:
+        if agent_audible and not self._floor_held:
             decision = self.barge_in.evaluate(
                 vad_result,
                 self.turn_detector.current_text,
+                interim=self.turn_detector.has_interim,
                 played_ms=self.playback.played_ms,
                 agent_text=self._attempted_text,
             )
@@ -489,17 +709,114 @@ class VoiceSession:
 
         self.turn_detector.on_vad(vad_result)
 
-        if self._stt_stream is not None:
+        heard = bytes(len(frame)) if self._pin_capture else frame
+        if (stream := self._stt_stream) is None:
+            self._hold_for_stt(heard)
+        else:
             try:
-                await self._stt_stream.push_audio(frame)
+                await self._send_to_stt(stream, heard)
             except ProviderError as exc:
-                logger.warning("call %s: STT push failed: %s", self.call_id, exc)
-                # Reopen on the next available provider rather than going deaf.
-                asyncio.create_task(self._reopen_stt())
+                self._on_stt_lost(stream, str(exc))
+                self._hold_for_stt(heard)
 
+        if self._floor_held:
+            return
         decision = self.turn_detector.evaluate()
         if decision.should_commit:
-            await self._on_turn_committed(decision.text, decision.reason, decision.language)
+            if decision.stt_lag_ms is not None:
+                # To check STT_LAG_S against real calls. No words here.
+                logger.info(
+                    "call %s: stt lag %.0f ms (%s, %s)",
+                    self.call_id, decision.stt_lag_ms, self.stt_chain.active_provider, decision.reason,
+                )
+            backchannel = self.barge_in.is_backchannel(decision.text)
+            if backchannel and self._agent_audible:
+                # "Haan" while the agent talks means "go on", so it is not a
+                # turn: committing it would cut the agent off. Once the agent
+                # has finished, the same word is an answer.
+                self.turn_detector.reset()
+                self._held_answer = self._as_reply(decision)
+                return
+            if backchannel:
+                await self._on_backchannel(self._as_reply(decision), decision)
+                return
+            await self._on_turn_committed(
+                decision.text, decision.reason, decision.language, decision.endpoint_ms
+            )
+        elif self._held_answer is not None:
+            await self._settle_held_answer()
+
+    def _as_reply(self, decision: TurnDecision) -> Reply:
+        # What was heard so far belongs to these words, not to the next ones. A
+        # voice that goes on counts for neither: it began before either.
+        voice, self._voice = tuple((start, end) for start, end in self._voice), []
+        return Reply(
+            decision.text, decision.language, decision.first_word_at, decision.last_word_at, voice,
+            caught_up_at=self._stt_caught_up_at, backlog_from=self._stt_backlog_from,
+        )
+
+    async def _settle_held_answer(self) -> None:
+        """Decide about a "haan" said during a question, once nothing else has followed it."""
+        if self.state is not SessionState.LISTENING or self.playback.is_draining:
+            return
+        held = self._held_answer
+        if held is None or self.turn_detector.has_pending_text:
+            self._held_answer = None
+            return
+        wait_until = self.playback.drained_at + HELD_ANSWER_MS / 1000
+        if self._voice:
+            # The caller may be going on. If no words come of it, it was noise.
+            wait_until = max(wait_until, self._voice[0][0] + STT_LAG_S)
+        if time.monotonic() < wait_until:
+            return
+        self._held_answer = None
+        await self._on_backchannel(held)
+
+    async def _on_backchannel(self, reply: Reply, decision: TurnDecision | None = None) -> None:
+        """A "haan" and nothing else, and the agent has finished speaking.
+
+        ``decision`` is None if it was said while the agent still spoke.
+        """
+        question = self._question()
+        if question is None:
+            # About a statement: "go on" if said over it, otherwise a turn.
+            verdict = Verdict.ACCEPT if decision else Verdict.TOO_EARLY
+        else:
+            verdict = judge(question, reply, lag_s=STT_LAG_S)
+            logger.info("call %s: %r to a question: %s", self.call_id, reply.text, verdict.value)
+
+        if verdict is Verdict.UNSURE and self._reading_back and (
+            reply.first_word_at >= reply.caught_up_at + STT_LAG_S
+        ):
+            # The tool bridge judges replies to a read-back itself, by a stricter
+            # rule, and reads it out again when in doubt.
+            verdict = Verdict.ACCEPT
+
+        if verdict is Verdict.ACCEPT:
+            reason, endpoint_ms = (
+                (decision.reason, decision.endpoint_ms) if decision else ("held_backchannel", 0.0)
+            )
+            await self._on_turn_committed(reply.text, reason, reply.language, endpoint_ms)
+            return
+
+        self.turn_detector.reset()
+        if self.state is not SessionState.LISTENING:
+            return  # a reply to what they said before is on its way
+        if verdict is Verdict.UNSURE and not self._reading_back and self._repeats < MAX_REPEATS:
+            self._repeats += 1
+            self._repeat_next = question
+            self._repeat_task = asyncio.create_task(
+                self._say_unless_superseded(question.text), name=f"repeat-{self.call_id}"
+            )
+        else:
+            self._owed_since = time.monotonic()
+
+    def _question(self) -> Question | None:
+        """What the agent's last line asked, and when the caller heard it."""
+        # They heard all of a repeated question the first time.
+        if self._repeated is not None and self._segments:
+            return self._repeated
+        return closing_question(self._segments, self.playback.drained_at + TRANSPORT_QUEUE_S)
 
     # ------------------------------------------------------------------ #
     #  Audio output
@@ -526,33 +843,122 @@ class VoiceSession:
                 candidates=lang.detect_candidates,
             )
         )
-        self._stt_stream = result.value
+        stream = result.value
+        # Streaming STT is billed by the audio sent, speech or not.
+        with contextlib.suppress(LookupError):
+            info = registry.get_class(Modality.STT, result.provider).info
+            self._stt_pricing = info.pricing_for(result.model)
+
+        # Everything said while there was no stream goes first. Frames arriving
+        # meanwhile join the end of the backlog, so the order holds.
+        self._stt_opened_at = time.monotonic()
+        if self._stt_backlog:
+            held_s = self.input_format.duration_ms(len(self._stt_backlog)) / 1000
+            self._stt_backlog_from = self._stt_opened_at - held_s
+            self._stt_caught_up_at = self._stt_opened_at
+        while self._stt_backlog:
+            chunk = bytes(self._stt_backlog[:STT_BACKLOG_CHUNK])
+            del self._stt_backlog[: len(chunk)]
+            try:
+                await self._send_to_stt(stream, chunk)
+            except ProviderError as exc:
+                self._stt_backlog[:0] = chunk
+                self._stt_stream = stream
+                self._on_stt_lost(stream, str(exc))
+                return
+            except asyncio.CancelledError:
+                self._stt_stream = stream  # for aclose() to close
+                raise
+
+        if self._stt_caught_up_at == self._stt_opened_at:
+            self._stt_caught_up_at = time.monotonic()
+        self._stt_stream = stream
+        self.turn_detector.on_stt_stream()
         self._stt_reader = asyncio.create_task(
-            self._stt_read_loop(self._stt_stream), name=f"stt-{self.call_id}"
+            self._stt_read_loop(stream), name=f"stt-{self.call_id}"
         )
         logger.info("call %s: STT open on %s", self.call_id, result.provider)
 
+    async def _send_to_stt(self, stream: STTStream, data: bytes) -> None:
+        await stream.push_audio(data)
+        self.metrics.add_stt_cost(self.input_format.duration_ms(len(data)) / 1000, self._stt_pricing)
+
+    def _hold_for_stt(self, frame: bytes) -> None:
+        """Keep a frame that has no stream to go to, and get one if need be.
+
+        Reconnecting waits for audio, so a line that carries none (on hold, or a
+        microphone not yet allowed) does not reopen a socket every few seconds
+        only to have it closed for idleness again.
+        """
+        self._stt_backlog.extend(frame)
+        limit = int(STT_BACKLOG_S * self.input_format.bytes_per_second)
+        if len(self._stt_backlog) > limit:
+            del self._stt_backlog[: len(self._stt_backlog) - limit]
+        if (
+            self._stt_started
+            and (self._stt_task is None or self._stt_task.done())
+            and time.monotonic() >= self._stt_retry_at
+        ):
+            self._stt_task = asyncio.create_task(
+                self._reopen_stt(), name=f"stt-reopen-{self.call_id}"
+            )
+
     async def _reopen_stt(self) -> None:
-        """Rebuild the STT stream after a failure, without dropping the call."""
+        """Replace the STT stream after a failure, without dropping the call."""
         async with self._lock:
             if self._closed:
                 return
-            old_stream, old_reader = self._stt_stream, self._stt_reader
-            self._stt_stream = None
-
-            if old_reader and not old_reader.done():
-                old_reader.cancel()
-            if old_stream:
-                with contextlib.suppress(Exception):
-                    await old_stream.stop_stream()
-
+            if self._stt_stream is not None:
+                self._discard_stt(self._stt_stream)
             try:
                 await self._open_stt()
             except AllProvidersFailed as exc:
                 logger.error("call %s: STT recovery failed: %s", self.call_id, exc)
-                self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                if not self._stt_failures:
+                    self.events.emit(EventType.SESSION_ERROR, error=f"STT unavailable: {exc}")
+                self._back_off_stt()
+
+    def _back_off_stt(self) -> None:
+        self._stt_failures += 1
+        delay = min(STT_MAX_RETRY_S, 0.5 * 2 ** (self._stt_failures - 1))
+        self._stt_retry_at = time.monotonic() + delay
+
+    def _discard_stt(self, stream: STTStream) -> None:
+        self._stt_stream = None
+
+        async def close() -> None:
+            with contextlib.suppress(Exception):
+                await stream.stop_stream()
+
+        task = asyncio.create_task(close(), name=f"stt-close-{self.call_id}")
+        self._stt_closing.add(task)
+        task.add_done_callback(self._stt_closing.discard)
+
+    def _on_stt_lost(self, stream: STTStream, why: str) -> None:
+        """The provider dropped a stream we did not close: get another one.
+
+        The next caller frame reconnects (:meth:`_hold_for_stt`). Safe from any
+        task, the stream's own reader included: nothing is awaited or cancelled.
+        """
+        if self._closed or stream is not self._stt_stream:
+            return
+        provider = self.stt_chain.active_provider
+        lived_s = time.monotonic() - self._stt_opened_at
+        logger.warning(
+            "call %s: STT stream on %s ended after %.1fs: %s", self.call_id, provider, lived_s, why
+        )
+        self.events.emit(
+            EventType.PROVIDER_STREAM_BROKEN, modality=str(Modality.STT), provider=provider, error=why
+        )
+        self._discard_stt(stream)
+        if lived_s >= STT_MIN_LIFE_S:
+            self._stt_failures = 0
+        else:
+            self.stt_chain.advance()
+            self._back_off_stt()
 
     async def _stt_read_loop(self, stream: STTStream) -> None:
+        why = "closed by the provider"
         try:
             async for transcript in stream:
                 if self._closed or stream is not self._stt_stream:
@@ -560,12 +966,16 @@ class VoiceSession:
                 self._on_transcript(transcript)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except ProviderError as exc:
+            why = str(exc)
+        except Exception as exc:  # noqa: BLE001
             logger.exception("call %s: STT reader crashed", self.call_id)
-            if not self._closed:
-                await self._reopen_stt()
+            why = repr(exc)
+        self._on_stt_lost(stream, why)
 
     def _on_transcript(self, transcript: Transcript) -> None:
+        if self._pin_capture:
+            return
         if transcript.is_empty:
             # Pass a bare endpoint marker through to the turn detector, but do
             # not publish it as a transcript event - there is nothing to show.
@@ -677,17 +1087,12 @@ class VoiceSession:
     #  Turn handling
     # ------------------------------------------------------------------ #
 
-    async def _on_turn_committed(self, text: str, reason: str, language: str | None) -> None:
+    async def _on_turn_committed(
+        self, text: str, reason: str, language: str | None, endpoint_ms: float = 0.0
+    ) -> None:
         if not text.strip():
             self.turn_detector.reset()
             return
-
-        endpoint_ms = (
-            (time.perf_counter() - self._speech_ended_at) * 1000
-            if self._speech_ended_at
-            else 0.0
-        )
-        self._speech_ended_at = None
 
         self.events.emit(
             EventType.TURN_COMPLETED,
@@ -713,6 +1118,9 @@ class VoiceSession:
         )
         self.turn_detector.reset()
         self._silence_prompts_sent = 0
+        self._voice.clear()
+        self._repeats = 0
+        self._owed_since = None
 
         await self._respond(user_text=text, reason=reason, endpoint_ms=endpoint_ms)
 
@@ -726,6 +1134,8 @@ class VoiceSession:
 
         self._generation += 1
         generation = self._generation
+        self._floor_held = False
+        self._reading_back = False
         self.state = SessionState.THINKING
         self.events.emit(EventType.AGENT_THINKING, reason=reason)
 
@@ -1050,6 +1460,9 @@ class VoiceSession:
         self._segments = []
         self._pushed_audio_ms = 0.0
         self._utterance_recorded = False
+        self._synthesis_failed = False
+        self._held_answer = None
+        self._repeated, self._repeat_next = self._repeat_next, None
         self.playback.reset()
         self.barge_in.arm()
         self.events.emit(EventType.AGENT_SPEECH_STARTED)
@@ -1117,6 +1530,7 @@ class VoiceSession:
                 raise
             except Exception as exc:  # noqa: BLE001
                 # One failed sentence should cost that sentence, not the call.
+                self._synthesis_failed = True
                 logger.warning("call %s: synthesis failed: %s", self.call_id, exc)
                 self.events.emit(EventType.PROVIDER_ERROR, modality="tts", error=str(exc))
             finally:
@@ -1229,22 +1643,24 @@ class VoiceSession:
             if generation != self._generation or self._closed:
                 return
 
+            tool_name = self.tools.configured_name(call.name)
             self.events.emit(
-                EventType.TOOL_CALL_STARTED, tool=call.name, arguments=call.arguments
+                EventType.TOOL_CALL_STARTED, tool=tool_name, arguments=call.arguments
             )
             result = await self.tools.execute(call)
 
             self.events.emit(
                 EventType.TOOL_CALL_COMPLETED if result.ok else EventType.TOOL_CALL_FAILED,
-                tool=call.name,
+                tool=tool_name,
                 duration_ms=round(result.duration_ms, 1),
                 ok=result.ok,
                 error=result.error,
             )
-            self.context.add_tool_result(call.id, call.name, result.content)
+            self.context.add_tool_result(call.id, tool_name, result.content)
 
             if result.transfers_call:
                 self.status = CallStatus.TRANSFERRED
+                self.transferred = True
                 self.events.emit(EventType.CALL_TRANSFERRED, destination=call.arguments)
             if result.ends_call:
                 # Deferred: the closing sentence must finish playing first.
@@ -1258,7 +1674,12 @@ class VoiceSession:
 
     async def _handle_barge_in(self, reason: str) -> None:
         """Stop the agent immediately and record what the caller actually heard."""
-        if self.state not in (SessionState.SPEAKING, SessionState.THINKING):
+        # A reply is usually generated faster than it plays, so the state is back
+        # to LISTENING while the caller still hears it.
+        if (
+            self.state not in (SessionState.SPEAKING, SessionState.THINKING)
+            and not self.playback.is_draining
+        ):
             return
 
         dropped = self.playback.clear()
@@ -1267,8 +1688,11 @@ class VoiceSession:
         # Grab the turn *before* cancelling. The response task's finally block
         # calls end_turn(), so after cancellation current_turn is already None
         # and the interruption would never be recorded - the transcript showed
-        # interrupted turns while the metrics reported zero.
-        interrupted_turn = self.metrics.current_turn
+        # interrupted turns while the metrics reported zero. A reply that is only
+        # playing out has ended its turn already; it is the latest one.
+        interrupted_turn = self.metrics.current_turn or (
+            self.metrics.turns[-1] if self.metrics.turns else None
+        )
 
         await self._cancel_response()
 
@@ -1278,7 +1702,9 @@ class VoiceSession:
         heard = self._heard_text(played_ms)
         fraction = (played_ms / self._pushed_audio_ms) if self._pushed_audio_ms else 0.0
 
-        if self._segments:
+        if self._segments and self._utterance_recorded:
+            self.context.truncate_last_agent_turn(heard)
+        elif self._segments:
             self.context.add_agent(heard, interrupted=True)
             self._utterance_recorded = True
 
@@ -1304,8 +1730,20 @@ class VoiceSession:
     #  Public speech API
     # ------------------------------------------------------------------ #
 
-    async def say(self, text: str, *, interruptible: bool = True) -> None:
-        """Speak a fixed line (greeting, silence prompt, closing message)."""
+    async def say(
+        self,
+        text: str,
+        *,
+        interruptible: bool = True,
+        delivered_event: EventType | None = None,
+    ) -> None:
+        """Speak a fixed line (greeting, silence prompt, closing message).
+
+        With ``interruptible=False`` the caller can neither cut the line short
+        nor start a new turn until it has *played*; what they say meanwhile is
+        answered afterwards. ``delivered_event`` is emitted once such a line has
+        been played in full, and never if any of it was lost.
+        """
         if self._closed or not text.strip():
             return
 
@@ -1314,15 +1752,21 @@ class VoiceSession:
         generation = self._generation
         turn = self.metrics.begin_turn()
 
-        if not interruptible:
-            self.barge_in.disarm()
+        self._floor_held = not interruptible
+        self._reading_back = delivered_event is EventType.READBACK_DELIVERED
 
         async def _run() -> None:
+            spoken = False
             try:
                 await self._speak_text(text, generation, turn)
                 if generation == self._generation:
                     self.context.add_agent(text, provider=self.tts_chain.active_provider)
                     self._utterance_recorded = True
+                    spoken = (
+                        bool(self._segments)
+                        and not self._synthesis_failed
+                        and all(s["audio_ms"] > 0 for s in self._segments)
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -1333,11 +1777,30 @@ class VoiceSession:
                     self.metrics.end_turn()
                     self.state = SessionState.LISTENING
                     self.barge_in.arm()
+                    if not interruptible:
+                        self._floor_task = asyncio.create_task(
+                            self._release_floor(generation, delivered_event if spoken else None),
+                            name=f"floor-{self.call_id}",
+                        )
                     if self._pending_hangup:
                         await self._finish_hangup()
 
         self._response_task = asyncio.create_task(_run(), name=f"say-{self.call_id}-{generation}")
         await asyncio.shield(self._response_task)
+
+    async def _release_floor(self, generation: int, delivered_event: EventType | None) -> None:
+        """Let the caller back in once a non-interruptible line has played."""
+        # Bounded, so a transport that stopped reading cannot mute the caller.
+        await self._drain_playback()
+        if generation != self._generation:
+            return
+        played = not self.playback.is_draining
+        self._floor_held = False
+
+        if delivered_event and played:
+            await asyncio.sleep(TRANSPORT_QUEUE_S)
+            if not self._caller_gone:
+                self.events.emit(delivered_event)
 
     async def _speak_fallback_apology(self, generation: int) -> None:
         """Last resort when every provider in a chain is down.
@@ -1360,61 +1823,99 @@ class VoiceSession:
 
     async def _monitor_loop(self) -> None:
         """Watch for a silent caller and for the maximum call duration."""
+        while not self._closed:
+            await asyncio.sleep(0.5)
+            try:
+                if await self._monitor_tick():
+                    return
+            except Exception:  # noqa: BLE001
+                # Keep watching: this loop is also what ends an endless call.
+                logger.exception("call %s: monitor tick failed", self.call_id)
+
+    async def _monitor_tick(self) -> bool:
+        """One look at the clocks. True once the call has been ended."""
         cfg = self.config.turn_detection
+
+        # The limit applies to the conversation; while the phone rings it is
+        # only a backstop.
+        ringing_s = (self.answered_at or 0.0) - self.metrics.started_at
+        if self.metrics.duration_s - max(0.0, ringing_s) >= self.config.max_call_duration_s:
+            logger.info("call %s: max duration reached", self.call_id)
+            await self.end_call("max_duration")
+            return True
+
+        if self.answered_at is None:
+            return False
+
+        if self._pin_capture:
+            if time.monotonic() - self._pin_active_at >= PIN_CAPTURE_LIMIT_S:
+                logger.warning("call %s: PIN capture was never ended; ending it", self.call_id)
+                self.set_pin_capture(False)
+                self.events.emit(EventType.PIN_CAPTURE_EXPIRED)
+            self.turn_detector.mark_agent_active()
+            return False
+
+        # Caller silence counts from when the agent stopped talking, not from
+        # session creation: outbound sessions start while the phone rings, and a
+        # long greeting can outlast the window.
+        if self.state is not SessionState.LISTENING or self.playback.is_draining:
+            self.turn_detector.mark_agent_active()
+            return False
+        self.turn_detector.mark_agent_active(self.playback.drained_at)
+        if self.turn_detector.has_pending_text:
+            return False
+
+        idle_ms = self.turn_detector.idle_ms()
+        if self._owed_since is not None:
+            # Noise keeps the idle clock at zero, but they did say something and
+            # are waiting for the agent.
+            since = max(self._owed_since, self.playback.drained_at)
+            idle_ms = max(idle_ms, (time.monotonic() - since) * 1000)
+        if idle_ms < cfg.silence_timeout_ms:
+            return False
+        self._owed_since = None
+
+        if self._silence_prompts_sent >= cfg.max_silence_prompts:
+            logger.info("call %s: caller unresponsive, hanging up", self.call_id)
+            self.events.emit(EventType.SILENCE_TIMEOUT, action="hangup")
+            await self.end_call("silence_timeout")
+            return True
+
+        prompts = cfg.silence_prompts or ["Are you still there?"]
+        prompt = prompts[self._silence_prompts_sent % len(prompts)]
+        self._silence_prompts_sent += 1
+        self.events.emit(
+            EventType.SILENCE_TIMEOUT, action="prompt", attempt=self._silence_prompts_sent
+        )
+        # Reset the idle clock so the next prompt is a full window away.
+        self.turn_detector.reset()
+        await self._say_unless_superseded(prompt)
+        return False
+
+    async def _say_unless_superseded(self, text: str, *, interruptible: bool = True) -> None:
+        """:meth:`say`, for a caller that must outlive the line.
+
+        The caller speaking cancels the line, and ``say()`` passes that on as a
+        ``CancelledError`` that looks like our own cancellation but is not.
+        """
         try:
-            while not self._closed:
-                await asyncio.sleep(0.5)
-
-                if self.metrics.duration_s >= self.config.max_call_duration_s:
-                    logger.info("call %s: max duration reached", self.call_id)
-                    self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason="max_duration")
-                    await self.end_call("max_duration")
-                    return
-
-                # Caller silence counts from when the agent stopped talking,
-                # not from session creation: outbound sessions start while the
-                # phone rings, and a long greeting can outlast the window.
-                if self.state is not SessionState.LISTENING or self.playback.is_draining:
-                    self.turn_detector.mark_agent_active()
-                    continue
-                self.turn_detector.mark_agent_active(self.playback.drained_at)
-                if self.turn_detector.has_pending_text:
-                    continue
-
-                if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:
-                    continue
-
-                if self._silence_prompts_sent >= cfg.max_silence_prompts:
-                    logger.info("call %s: caller unresponsive, hanging up", self.call_id)
-                    self.events.emit(EventType.SILENCE_TIMEOUT, action="hangup")
-                    await self.end_call("silence_timeout")
-                    return
-
-                prompts = cfg.silence_prompts or ["Are you still there?"]
-                prompt = prompts[self._silence_prompts_sent % len(prompts)]
-                self._silence_prompts_sent += 1
-                self.events.emit(
-                    EventType.SILENCE_TIMEOUT, action="prompt", attempt=self._silence_prompts_sent
-                )
-                # Reset the idle clock so the next prompt is a full window away.
-                self.turn_detector.reset()
-                await self.say(prompt)
-
+            await self.say(text, interruptible=interruptible)
         except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("call %s: monitor loop crashed", self.call_id)
+            task = asyncio.current_task()
+            if self._closed or (task is not None and task.cancelling()):
+                raise
 
     async def end_call(self, reason: str = "completed") -> None:
         """Speak the closing message (if any), then hang up."""
         if self.state is SessionState.ENDING or self._closed:
             return
         self.state = SessionState.ENDING
-        self.status = CallStatus.COMPLETED
+        if not self.transferred:
+            self.status = CallStatus.COMPLETED
 
         if self.config.end_call_message:
             with contextlib.suppress(Exception):
-                await self.say(self.config.end_call_message, interruptible=False)
+                await self._say_unless_superseded(self.config.end_call_message, interruptible=False)
                 await self._drain_playback()
 
         self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason=reason)
@@ -1426,9 +1927,9 @@ class VoiceSession:
         await self._drain_playback()
         await self.end_call("agent_requested")
 
-    async def _drain_playback(self, *, max_wait_s: float = 15.0) -> None:
+    async def _drain_playback(self) -> None:
         """Wait for queued audio to finish so the last sentence is not clipped."""
-        deadline = time.monotonic() + max_wait_s
+        deadline = time.monotonic() + self.playback.pending_ms / 1000 + 5.0
         while self.playback.is_draining and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
 
@@ -1450,6 +1951,9 @@ class VoiceSession:
             self.events.emit(event_type, **payload)
         if event == "provider.failover":
             self.metrics.record_failover(payload.get("modality", "unknown"))
+        if event == "provider.stream_broken" and payload.get("modality") == str(Modality.TTS):
+            # The chain ends a broken stream quietly; the sentence was cut short.
+            self._synthesis_failed = True
 
     def snapshot(self) -> dict[str, Any]:
         """Live state for the monitoring dashboard."""

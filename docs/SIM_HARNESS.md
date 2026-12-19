@@ -14,6 +14,7 @@ about 0.2 s. No phone is dialled, and Python sockets are blocked (see Limits).
 ## A call
 
 ```python
+from core.engine.events import EventType
 from core.sim import HangUp, Interrupt, Press, Rule, Say, ScriptedAgent, ScriptedCaller
 from core.sim import SimCall, in_virtual_time, sim_agent_config
 
@@ -22,13 +23,19 @@ async def test_fee_question():
     caller = ScriptedCaller([Say("फीस कितनी है?", "hi-IN"), Interrupt("wait"), Press("1234#"), HangUp()])
     sim = SimCall(sim_agent_config(tools=[FEE_TOOL]), brain, caller, tools={"fee_lookup": handler})
     result = await in_virtual_time(sim.run)
-    assert result.agent_said("five hundred") and result.tools == ["fee_lookup"]
+    assert result.tools == ["fee_lookup"] and result.dtmf == "1234#"
+    assert result.of_type(EventType.USER_INTERRUPTED_AGENT)  # "wait" cut the answer off
+    assert not result.agent_said("five hundred")
 ```
 
 - `run_virtual(sim.run)` is the same for synchronous tests. A `SimCall` runs once.
 - `say` waits for the agent to finish. `Interrupt` talks over it. `Do(fn)` runs a hook mid-call.
 - DTMF: `on_session=lambda session, line: line.on("sip_dtmf_received", handler)` receives the same
   event shape as `livekit.rtc.Room`. Connector tools: `connector_dispatcher=`.
+- Simulated STT transcribes only the audio it received and closes a socket that gets none for 10 s.
+  `ring_s=25` (also in scenarios) makes the phone ring first; `stt_connect_s` delays the socket.
+- `line.background = True` adds a voice that only the voice detector hears; `line.faint = True` makes the
+  caller too quiet for it, though not for STT.
 - `Latency(...)` models providers; `line.down.add("sim_llm")` is an outage.
 - In virtual time wrap database access in `with real_io():`. It covers the current task only; other
   connections raise `NetworkBlocked`.
@@ -96,4 +103,4 @@ fi
   are on the simulated clock. These still call `datetime.now()` or SQL `now()`: `created_at`/`updated_at`
   on every table, `services/calls.py` (`finalise`, campaign retries), `services/contacts.py` (last contact).
 - **Sound.** One recorded voice: no test of STT accuracy or TTS quality, and no line echo.
-- A plan's guards, `extra_context` and non-interruptible first message apply once the engine supports them.
+- A plan's guards apply once the engine supports them.

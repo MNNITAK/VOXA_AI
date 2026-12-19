@@ -29,7 +29,7 @@ from control_plane.services.telephony import TelephonyError, new_call_id, normal
 from control_plane.tenancy import with_scope
 from control_plane.tenancy.queries import get_scoped
 from core.config.enums import CallDirection, CallStatus
-from core.config.schemas import AgentConfig
+from core.config.schemas import AgentConfig, merge_variables
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -128,25 +128,12 @@ async def _answer(
             source="inbound",
         )
 
+    # A returning caller is greeted by name with no configuration, which is
+    # the single most convincing thing a small business sees in a demo.
+    config.variables = merge_variables(
+        config.variables, contact_service.prompt_variables(contact) if contact else None
+    )
     variables = dict(config.variables)
-    if contact is not None:
-        # A returning caller is greeted by name with no configuration, which is
-        # the single most convincing thing a small business sees in a demo.
-        variables.update(
-            {
-                key: value
-                for key, value in (
-                    ("name", contact.name),
-                    ("email", contact.email),
-                    ("company", contact.company),
-                )
-                if value
-            }
-        )
-        variables.update(
-            {k: v for k, v in (contact.fields or {}).items() if v not in (None, "")}
-        )
-    config.variables = variables
 
     call = Call(
         id=call_id,
@@ -160,6 +147,7 @@ async def _answer(
         started_at=datetime.now(timezone.utc),
         variables=variables,
         call_metadata={
+            **await contact_service.call_timezone(session, row.workspace_id, contact),
             "dialled_number": number,
             "sip_call_id": sip_call_id,
             "phone_number_id": row.id,

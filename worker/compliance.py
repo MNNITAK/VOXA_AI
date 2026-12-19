@@ -20,8 +20,6 @@ from worker.transport import LiveKitTransport
 
 logger = logging.getLogger(__name__)
 
-#: TEMPORARY(W0-4): the engine's ``EventType.DISCLOSURE_COMPLETED`` arrives with it.
-DISCLOSURE_COMPLETED = "disclosure.completed"
 
 
 class OptOutDesk:
@@ -42,12 +40,10 @@ class OptOutDesk:
         if self._noted or not optout.asks_to_stop(str(event.data.get("text") or "")):
             return
         self._noted = True
-        # TEMPORARY(W0-4): without it, the model has only the tool's description.
-        if note := getattr(self._session, "add_system_note", None):
-            note(
-                "The caller may be asking not to be called again. Ask them, word for word: "
-                f'"{self._question()}" Then call {opt_out.NAME}.'
-            )
+        self._session.add_system_note(
+            "The caller may be asking not to be called again. Ask them, word for word: "
+            f'"{self._question()}" Then call {opt_out.NAME}.'
+        )
 
     async def handle(self, arguments: dict[str, Any], context: Any) -> str:  # noqa: ARG002
         done = "It is recorded. Tell the caller that Voxa will not call this number again, then say goodbye."
@@ -122,7 +118,7 @@ def install(
     session.events.subscribe(EventType.TURN_COMPLETED, desk.on_turn)
 
     async def on_event(event: Event) -> None:
-        if str(event.type) == DISCLOSURE_COMPLETED:
+        if event.type == EventType.DISCLOSURE_COMPLETED:
             await _report_disclosure(client, plan.call_id, call_token)
 
     session.events.subscribe(None, on_event)

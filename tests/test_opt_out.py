@@ -533,9 +533,8 @@ async def test_a_finished_disclosure_is_reported(monkeypatch, statuses, requests
     plane = ControlPlane({"status": "recorded"}, status=list(statuses))
     session = wire(plane)
     session.events.emit(EventType.AGENT_TRANSCRIPT, text="not this one")
-    # TEMPORARY(W0-4): by name until the engine has the event.
     for handler in session.events._handlers[None]:
-        await handler(Event(type="disclosure.completed", data={}, session_id="c1"))
+        await handler(Event(type=EventType.DISCLOSURE_COMPLETED, data={}, session_id="c1"))
     paths = [path for path, _, __ in plane.requests]
     assert paths == ["/internal/v1/calls/c1/disclosure-completed"] * requests
 

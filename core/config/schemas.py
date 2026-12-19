@@ -8,6 +8,7 @@ engine consumes them - one definition, no drift.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -24,6 +25,8 @@ from core.config.enums import (
     TranslationMode,
     TTSProviderId,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _Base(BaseModel):
@@ -52,6 +55,25 @@ def coerce_variables(values: Any) -> Any:
         else:
             out[str(key)] = str(value)
     return out
+
+
+def merge_variables(*sources: Any) -> dict[str, str]:
+    """Merge prompt-variable sources, later ones winning.
+
+    Each source is coerced on its own *before* merging: a ``None`` in a later
+    source does not erase an earlier value, and a source that is not a mapping
+    (a malformed contact record) is skipped instead of failing the call.
+    """
+    merged: dict[str, str] = {}
+    for source in sources:
+        if not source:
+            continue
+        coerced = coerce_variables(source)
+        if not isinstance(coerced, dict):
+            logger.warning("ignoring prompt variables of type %s", type(source).__name__)
+            continue
+        merged.update(coerced)
+    return merged
 
 
 # --------------------------------------------------------------------------- #
@@ -287,6 +309,13 @@ class BargeInConfig(_Base):
             "houdu", "ಹೌದು", "ಸರಿ",
             "athe", "sheri", "അതെ", "ശരി",
             "haa", "હા", "સારું",
+            # Other spellings of the same sounds, as STT writes them.
+            "yep", "yup", "mm hmm", "mhmm", "alright", "bilkul", "बिल्कुल", "बिलकुल",
+            "theek", "thik", "thik ache", "han", "haan jee",
+            "ठीक", "हां जी", "हाँजी", "हांजी", "हूँ", "हूं", "ठीक आहे",
+            "aama", "aamaam", "aamam", "seri", "ஆமாம்", "ஆம்", "ம்ம்", "சரிங்க",
+            "avunandi", "అవునండి", "ఆ", "howdu", "ಹೌದ್ರಿ", "athey", "ആ", "ഉം",
+            "hyan", "accha thik ache", "ঠিক", "barabar", "બરાબર", "ਠੀਕ", "ਅੱਛਾ",
             "ਹਾਂ", "ਹਾਂ ਜੀ", "ਠੀਕ ਹੈ",
         ]
     )
@@ -368,15 +397,47 @@ class ToolConfig(_Base):
     #: Spoken while the tool runs so the line does not go dead.
     filler_phrase: str | None = "One moment while I check that."
     enabled: bool = True
+    #: Full JSON Schema of the arguments; takes precedence over ``parameters``,
+    #: which is flat and cannot express arrays or nested objects. Omitted from
+    #: dumps when unset, so a worker that predates the field still accepts them.
+    json_schema: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: Catalog name of the connector tool this runs (``calendar.create_event``).
+    #: Unset means ``name``. Omitted from dumps when unset, as above.
+    connector_tool: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @field_validator("json_schema")
+    @classmethod
+    def _schema_is_an_object(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is not None and v.get("type") != "object":
+            raise ValueError("a tool's json_schema must have type 'object'")
+        return v
 
     @model_validator(mode="after")
-    def _webhook_needs_url(self) -> "ToolConfig":
+    def _kind_matches_target(self) -> "ToolConfig":
         if self.kind == "webhook" and not self.url:
             raise ValueError(f"tool '{self.name}' is a webhook but has no url")
+        if self.connector_tool and self.kind != "connector":
+            raise ValueError(f"tool '{self.name}' names a connector tool but is a {self.kind}")
         return self
 
-    def to_json_schema(self) -> dict[str, Any]:
-        """Render as an OpenAI/Anthropic-style function schema."""
+    @property
+    def connector_target(self) -> str:
+        """The connector tool to execute, as the connector catalog spells it."""
+        return self.connector_tool or self.name
+
+    def to_json_schema(self, *, llm_name: str | None = None) -> dict[str, Any]:
+        """Render as an OpenAI/Anthropic-style function schema.
+
+        ``llm_name`` replaces ``name`` when that is not a valid function name
+        for the providers (see :class:`core.config.tool_names.ToolNameMap`).
+        """
+        if self.json_schema is not None:
+            return {
+                "name": llm_name or self.name,
+                "description": self.description,
+                "parameters": {"properties": {}, **self.json_schema},
+            }
+
         props: dict[str, Any] = {}
         required: list[str] = []
         for p in self.parameters:
@@ -387,7 +448,7 @@ class ToolConfig(_Base):
             if p.required:
                 required.append(p.name)
         return {
-            "name": self.name,
+            "name": llm_name or self.name,
             "description": self.description,
             "parameters": {"type": "object", "properties": props, "required": required},
         }
