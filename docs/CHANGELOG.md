@@ -4,6 +4,21 @@ Newest first.
 
 ## Unreleased
 
+### Added (P1, P3 personal assistant)
+- Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
+  English and Hindi. Notes and tasks are found by word. A number that another
+  account has verified can be claimed; its owner has 72 hours to object.
+- Reminder and wake-up calls: `/personal/reminders`, a page, and the assistant's own
+  tools in a call for notes, tasks and reminders. A reminder is a brief to the user's
+  own verified phone, so the scheduler and the compliance gate handle it like any other.
+- Times in the caller's own words, in Hindi, English and Hinglish. The assistant reads
+  the full date and time back, and sets the call only after a yes.
+- In a browser call with their own assistant, a signed-in user is known as its owner.
+
+### Not yet (P1, P3)
+- The call that speaks the verification code is P1b's. Until it exists, asking for one
+  answers 503, so no new phone can be verified and no reminder set for it.
+
 ### Added (C2 contracts for wave 2)
 - Migrations 0017–0019: leads with score history, follow-up runs and policies;
   knowledge sources, passages and fact sheets; quality-check runs. Contacts that
