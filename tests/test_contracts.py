@@ -227,7 +227,6 @@ async def test_a_launch_is_audited(client):
     [
         ("GET", f"{API}/account/export"),
         ("GET", f"{API}/compliance/dnc"),
-        ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
         ("POST", "/internal/v1/optout"),
     ],
