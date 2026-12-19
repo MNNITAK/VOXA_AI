@@ -4,6 +4,32 @@ Newest first.
 
 ## Unreleased
 
+### Added (B7 actions for business agents)
+- agents: a section where the owner chooses what an agent may do for callers, in English
+  and Hindi. **Changed:** weather, flights and payment links are now off for callers until
+  switched on there; `calendar.free_busy` and `calendar.create_event` are the owner's alone.
+- `appointment.find_times` and `appointment.book`: offer free times from the owner's Google
+  Calendar, read one back, book it once. The owner is told (`appointment.booked`).
+- Payment links for callers go to their own number, up to the owner's limit, in the owner's
+  words. One person gets at most 2 a day from a workspace and 3 from the platform.
+- People other than the owner are always asked before anything is changed or sent.
+- `AgentConfig.caller_actions`: deploy the control plane and the worker together.
+
+### Added (P2 Connectors page)
+- dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
+  disconnect services, choose per tool whether the assistant asks first, and see what it
+  did. Signing in to a service now returns there.
+- api: tools in `GET /connectors` carry `agent_opt_in`.
+
+### Fixed (connectors)
+- `contact.resolve` says when only an address matched the name, instead of giving that
+  person as the answer.
+- A confirmation lasts 3 minutes from the end of the read-back, not from its start.
+  `/internal/v1/tools/confirm` takes an optional `waited_s`; deploy the control plane
+  before the worker.
+- A failed look at the calendar, or a failed song search, no longer "may have gone
+  through".
+
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
   ready the caller is to buy; fixed weights turn that into a score of 0 to 100

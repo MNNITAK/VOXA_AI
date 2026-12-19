@@ -1,6 +1,6 @@
 """Tools of a business agent that need no outside service (ARCHITECTURE §7.4, §11.2). B1's file.
 
-B7 adds ``appointment.book`` and the payment link here.
+Appointments are in ``gcal``, payment links in ``razorpay``: both need an account.
 """
 
 from __future__ import annotations
