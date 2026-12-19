@@ -104,10 +104,21 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
         `{"registered": true, "registration_ref": "<operator or DLT reference>", "outbound_trunk_id": "ST_..."}`,
         then `PATCH /api/v1/admin/workspaces/<id>` with `{"trust_level": "approved"}`.
         Only mark a number as registered when the operator has confirmed it.
-- [ ] **Lower the daily budgets to your balance.** Rs 475 is about $5.50, but the default
-      pools allow $25 a day. For example
-      `PUT /api/v1/admin/pools` with `{"self": 1, "sandbox": 1, "approved": 1, "platform": 0.5}`,
-      or `POOL_*_USD` in `.env`. Check `CALL_COST_PER_MINUTE_USD` (0.03) against a Vobiz bill.
+- [ ] **Budgets.** The defaults fit Rs 475: $1.10 a day and $4.50 ever, then everything stops.
+      - If `~/voxa_ai/.env` was copied from an older `.env.example`, delete these lines there,
+        or the old, larger limits stay: `POOL_*_USD`, `GLOBAL_DAILY_CALLS`,
+        `GLOBAL_HOURLY_SPIKE_USD`, `SELF_DAILY_USD`, `MAX_CALL_SECONDS`, `MAX_CONCURRENT_CALLS`.
+      - **After every top-up**, raise the lifetime cap by at most what you added:
+        `PUT /api/v1/admin/pools` with `{"lifetime": 9}`. You are warned at 50 % and 80 %.
+      - The budget for calls to other people is 0. Open it with `{"approved": 0.5}` there.
+        Calls *to* an approved workspace's number draw from it too.
+      - Check `CALL_COST_PER_MINUTE_USD` (0.03) against a Vobiz bill: if a minute costs more,
+        the real spend is higher than what is counted.
+- [ ] **Leave `TRANSFERS_ENABLED` off.** After a transfer nothing of ours can end the call, so
+      one could drain the balance. It also covers the helpline (14416); the agent can only say
+      that number.
+- [ ] **Opt-out phrases and questions** (`core/nlp/optout.py`) in Tamil, Telugu, Bengali, Marathi,
+      Gujarati, Kannada, Malayalam, Punjabi and Odia: have a native speaker of each read them.
 - [ ] **Campaigns, recalls and surveys stay off** until all of this is done: DLT registration;
       the DND register from TRAI (NCPR) as a CSV, imported with
       `curl -X POST ".../api/v1/admin/dnd/import?file_date=YYYY-MM-DD" --data-binary @ncpr.csv`

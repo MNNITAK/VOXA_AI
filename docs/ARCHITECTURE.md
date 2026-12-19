@@ -514,13 +514,14 @@ class Decision: verdict; reasons; effective_purpose; exempt; retry_at; audit_id;
     max_duration_s; caller_id_number_id; caller_id_e164; outbound_trunk_id   # allow on a dial: the plan must use them
 async def can_dial(session, req) -> Decision          # takes global/ws/phone advisory locks
 async def can_transfer(session, call, destination, *, now) -> Decision   # §6.6
+async def costguard.admit(session, *, call_id, direction, seconds, now, caller=None) -> Admission   # browser and inbound calls
 async def preview_dial(session, req) -> Decision      # POST /compliance/check: no permit, audit row or booking
 ```
 The attempt row must exist before `can_dial` and be committed with its decision: a second decision counts it as a line
-in use. Locks are always taken global → `ws:` → `phone:`. On `allow` the call is booked in the ledger at its full
+in use. Locks (`db/locks.py`) are always taken global → workspace → phone, before any row. On `allow` the call is booked in the ledger at its full
 length (§6.7). **Fail closed:** whatever goes wrong in a check is `GATE_ERROR`, and the audit row is still written.
 
-`DialPermit(attempt_id, call_id, phone, nonce, exp, sig)`:
+`DialPermit(attempt_id, call_id, phone, caller_id, nonce, exp, sig)`, for one number to call and one to call from:
 - `sig` is an HMAC with `HKDF(MASTER_KEY, "dial-permit")`.
 - Signature and expiry (≤ 120 s) are checked by `place_call`.
 - **Single use** is enforced by the journal's atomic consume (§5.2 step 1).
@@ -542,7 +543,7 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 | 10 | DNC: `platform_dnc` (P) + workspace `dnc_entries` + `contacts.do_not_call`. Self is exempt only for its own workspace's entries; platform DNC still applies | block | `ON_DNC` |
 | 11 | DND: `dnd_registry` (P). Applies to `promotional`. For `service`, applies when there is no consent record or prior inbound call from that number | block | `DND_REGISTERED` |
 | 12 | Hours in the recipient's tz (09:00–21:00, wrap-around supported). For `+91` that is India, always; a zone typed into a contact and the brief's window only narrow it. Self is exempt. Verification is **not** exempt | defer | `OUTSIDE_HOURS` |
-| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Verification: 2 per target per day platform-wide | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
+| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Approved transfers count as calls. Verification: 2 per target per day and 3 per week platform-wide; 3 per day and 5 per week per account | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
 | 14 | Distinct third-party targets per workspace per day ≤ 30 | defer | `USER_CAP_TARGETS` |
 | 15 | Agent ready | block | `AGENT_NOT_READY` |
 | 16 | Disclosure required unless self | block | `DISCLOSURE_REQUIRED` |
@@ -551,13 +552,13 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 
 ### 6.3 Opt-out (finding 21)
 1. **Lexicon hit** (`turn_hooks`) → flag only. The engine injects a system note: ask the confirmation question.
-2. The agent asks: "Kya aap chahte hain ki is number par Voxa se dobara call na aaye?" / "Should we stop all calls to this number?"
+2. The agent asks in the language of the call (`optout.QUESTIONS`), e.g. "Kya aap chahte hain ki is number par Voxa se dobara call na aaye?" / "Should we stop all calls to this number?"
 3. `opt_out` takes no arguments: whether they confirmed is read from the transcript (`core/nlp/optout.py`) by the worker, and again by the control plane. Only a caller turn right **after** that question that is affirmative counts. The stored transcript is judged once more when the call ends, in case the tool was never called. Then:
    - write `platform_dnc(opt_out_confirmed)`;
    - cancel this number's non-terminal briefs in every workspace (system scope, audited);
    - write `consent_records(marketing, withdrawn)`;
    - speak the confirmation line.
-4. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. The user can clear their own entry, and the analysis flags it for review.
+4. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. A later "no" does not take the request back. The user can undo it only with fresh consent (`POST /compliance/dnc/{id}/consent`), which is kept as evidence.
 5. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
 
 ### 6.4 Disclosure (finding 14)
@@ -568,12 +569,14 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 Already covered by A4 and checks 5, 6 and 13. Verification calls are scripted (§11.1).
 
 ### 6.6 Transfer (finding 5)
-The allowed destination set is computed at compile time and checked again at runtime:
-- **Always allowed:** the user's own verified phones (not in cooling-off) and `HELPLINE_NUMBER` (14416, explicit).
+**Off by default (`TRANSFERS_ENABLED=false`).** After the SIP REFER the call has left LiveKit, so nothing can end it or say how long it lasted. While off, the model has no transfer tool and `can_transfer` refuses. To switch it on for good, replace REFER: bridge a second SIP participant into our room with `max_call_duration`.
+
+Every transfer obeys the kill switch and is booked at 10 minutes, which must fit whole. The allowed destination set:
+- **From any workspace:** the user's own verified phones (not in cooling-off), within the `self` budget, and `HELPLINE_NUMBER` (14416), which skips the budgets but is limited to one per call and `HELPLINE_DAILY_TRANSFERS` per workspace and day.
 - **Approved workspaces with a registered DID:** the agent's `transfer_number` and other numbers, each of which must pass `can_transfer` (purpose `service`, the full gate including DNC, hours and caps, the workspace's DID as caller ID).
 - `escalation_phone_id` must reference a verified phone of the same user (validator).
 - Runtime: the worker's `transfer` builtin calls `POST /internal/v1/calls/{id}/transfer {destination}`. The control plane runs `can_transfer(session, call, destination, now=clock.now())` (`now` is for the calling-hours check), writes the audit row and returns `{allowed, audit_id, destination_e164}`. `destination_e164` is `Decision.destination_e164`: the number the label resolved to, present only when allowed. The worker passes it to SIP and never to the LLM.
-- `transfer_sip_participant` is executed only when allowed.
+- `transfer_sip_participant` is executed only when allowed. If the carrier refuses, the worker reports it (`/calls/{id}/transfer-failed`) and it is audited.
 - AST test: `transfer_sip_participant` appears only in `worker/transport.py` and is called only from `transfer_with_approval()`.
 - The LLM's destination argument is a label (`"owner"`, `"helpline"`, `"front_desk"`) mapped server-side to a number, never a raw number.
 
@@ -583,22 +586,22 @@ The allowed destination set is computed at compile time and checked again at run
 
 | Pool | Daily budget | Env |
 |---|---|---|
-| self | $6 | `POOL_SELF_USD=6` |
-| sandbox | $3 | `POOL_SANDBOX_USD=3` |
-| approved | $14 | `POOL_APPROVED_USD=14` |
-| platform (verification, admin) | $2 | `POOL_PLATFORM_USD=2` |
+| self | $0.60 | `POOL_SELF_USD` |
+| sandbox | $0.30 | `POOL_SANDBOX_USD` |
+| approved | $0, until an admin opens it | `POOL_APPROVED_USD` |
+| platform (verification, admin, provider tests) | $0.20 | `POOL_PLATFORM_USD` |
 
-Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in any 60 minutes → `dialing_paused` and an admin alert.
+Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 over everything ever booked (`LIFETIME_CAP_USD`); only an admin raises it, after a top-up (`PUT /admin/pools {"lifetime": …}`). `system.budget_warning` at 50 % and 80 %. The global call cap is 40 per day, inbound included. Spike breaker: more than $0.75 in any 60 minutes → `dialing_paused` and an admin alert; it counts before the next booking, so an hour costs at most $0.75 and one call ($0.15) more. The kill switch and the breaker (`metering/brakes.py`) stop phone, browser and inbound calls, transfers, LLM requests and provider tests.
 
 **Per-user caps:**
 
 | Class | Calls/day | Minutes/day | USD/day | Notes |
 |---|---|---|---|---|
-| Self (`personal_self`) | 20 | 40 | 0.40 | |
+| Self (`personal_self`) | 20 | 40 | 0.15 | |
 | Sandbox: other LLM use (web calls, sims, builder, ingest) | — | — | 0.25 | web calls ≤ 10/day; builder drafts ≤ 5/day |
 | Approved: third-party | 50 | 120 | 3.00 | |
 
-**Reserve first** (`metering/pools.py`). Whoever spends takes the global and the workspace lock, checks what is left and books its estimate in the same transaction; the actual cost replaces it. A call is booked at its full length × `CALL_COST_PER_MINUTE_USD`, and gets less time when less is left, but never under a minute. An admin changes limits at run time: flag `pools`, and `caps:{workspace_id}` per workspace.
+**Reserve first** (`metering/pools.py`). Whoever spends takes the global lock, checks what is left and books its estimate in the same transaction; the actual cost replaces it. A call is booked at its full length × `CALL_COST_PER_MINUTE_USD`, and gets less time when less is left, but never under a minute. A booking is given back only for a call that certainly did not happen or was not answered; when nobody knows, it stands. An admin changes limits at run time: flag `pools`, and `caps:{workspace_id}` per workspace.
 
 **Metered LLM client** (`metering/llm.py`):
 - Every control-plane LLM call goes through `MeteredLLM(scope, purpose_class).generate(...)`: analysis, scoring, builder draft, fact sheet, deferred planner, timeparse fallback, ingest summarisation, sims, LLM personas.
@@ -608,6 +611,8 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 - Embeddings are local and counted in units, not USD.
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
+
+**Browser and inbound calls** are admitted by `costguard.admit`: kill switch, workspace, lines, budgets, booking, audit row (`web`, `inbound`). They use the `sandbox` or `approved` pool. F8 adds what depends on the caller.
 
 **Spoofed inbound.** Unverified inbound minutes (before PIN) are charged to the platform pool, capped at 2 minutes per call and 5 calls per day per caller number.
 
@@ -1101,10 +1106,10 @@ New or changed variables are in bold.
 | Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
 | Domain | **DOMAIN, ACME_EMAIL**, PUBLIC_BASE_URL (derived from DOMAIN in production) |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |
-| Compliance defaults | **DEFAULT_TIMEZONE, ALLOWED_DIAL_PREFIXES=+91, CALLING_WINDOW** |
-| Pools | **POOL_SELF_USD=6, POOL_SANDBOX_USD=3, POOL_APPROVED_USD=14, POOL_PLATFORM_USD=2, GLOBAL_DAILY_CALLS=400, GLOBAL_HOURLY_SPIKE_USD=6** |
-| Per-user caps | **SELF_DAILY_CALLS=20, SELF_DAILY_MINUTES=40, SELF_DAILY_USD=0.40, SANDBOX_DAILY_USD=0.25, APPROVED_DAILY_CALLS=50, APPROVED_DAILY_MINUTES=120, APPROVED_DAILY_USD=3, WS_DAILY_UNIQUE_TARGETS=30, MAX_CONCURRENT_CALLS, PERSONAL_RESERVE_PCT=50, MAX_CALL_SECONDS, MAX_NEW_WORKSPACES_PER_DAY** |
-| Verification | **VERIFY_PER_TARGET_DAILY=2, VERIFY_PER_WS_DAILY=3, CLAIM_COOLING_OFF_H=72** |
+| Compliance defaults | **DEFAULT_TIMEZONE, ALLOWED_DIAL_PREFIXES=+91, CALLING_WINDOW, TRANSFERS_ENABLED=false, HELPLINE_DAILY_TRANSFERS=2** |
+| Pools | **POOL_SELF_USD=0.60, POOL_SANDBOX_USD=0.30, POOL_APPROVED_USD=0, POOL_PLATFORM_USD=0.20, LIFETIME_CAP_USD=4.50, GLOBAL_DAILY_CALLS=40, GLOBAL_HOURLY_SPIKE_USD=0.75** |
+| Per-user caps | **SELF_DAILY_CALLS=20, SELF_DAILY_MINUTES=40, SELF_DAILY_USD=0.15, SANDBOX_DAILY_USD=0.25, APPROVED_DAILY_CALLS=50, APPROVED_DAILY_MINUTES=120, APPROVED_DAILY_USD=3, WS_DAILY_UNIQUE_TARGETS=30, MAX_CONCURRENT_CALLS, PERSONAL_RESERVE_PCT=50, MAX_CALL_SECONDS, MAX_NEW_WORKSPACES_PER_DAY** |
+| Verification | **VERIFY_PER_TARGET_DAILY=2, VERIFY_PER_WS_DAILY=3, VERIFY_PER_TARGET_WEEKLY=3, VERIFY_PER_WS_WEEKLY=5, CLAIM_COOLING_OFF_H=72** |
 | PIN | **PIN_MIN_DIGITS=6, PIN_DAILY_MAX_FAILS=20** |
 | LLM / embeddings | **ANALYSIS_LLM=groq:openai/gpt-oss-20b, EMBEDDER_URL=http://embedder:8100** |
 | Connectors (app-level) | **TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_USERNAME, GOOGLE_OAUTH_CLIENT_ID/SECRET, SPOTIFY_CLIENT_ID/SECRET, PLATFORM_RAPIDAPI_KEY, PLATFORM_RAZORPAY_KEY_ID/SECRET/WEBHOOK_SECRET** (test mode) |

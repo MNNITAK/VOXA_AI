@@ -14,6 +14,18 @@ Newest first.
   browser calls and LLM use; kill switch and hourly spike breaker.
 - opt-out: every phone call has `opt_out`. A clear yes to one fixed question stops all
   calls to that number; anything less stops the workspace that called.
+- opt-out: requests are heard, and the question asked, in eleven languages. A "no" after a
+  request does not take it back; undoing one needs fresh consent
+  (`POST /compliance/dnc/{id}/consent`).
+- **Budgets fit Rs 475:** $1.10 a day, $4.50 ever (`LIFETIME_CAP_USD`), 40 calls a day, 300 s a
+  call, 5 at once, and $0 for calls to other people until an admin opens that pool. Values
+  in an existing `.env` still win.
+- inbound and browser calls are admitted, booked and audited like dialled ones; the kill
+  switch and the breaker also stop LLM use and provider tests.
+- a call nobody can account for keeps its booking instead of costing $0.
+- permits name the number to call from, which is sent to the carrier.
+- verification: at most 3 calls a week to one phone, 5 by one account.
+- **transfers are off** (`TRANSFERS_ENABLED`): nothing can end a transferred call.
 - transfers: the model names `owner`, `front_desk` or `helpline`; the control plane
   decides, and only the carrier sees the number.
 - consent: `ai_disclosure` and `recording` are "notified" only once the disclosure played.
@@ -21,9 +33,9 @@ Newest first.
   `/compliance/check`, `/usage`; admin: `/admin/pools`, `/admin/dialing/pause|resume`,
   `/admin/platform-dnc`, `/admin/dnd/import`, `PATCH /admin/workspaces/{id}`,
   `PATCH /admin/numbers/{id}`; worker: `/optout`, `/calls/{id}/transfer`,
-  `/calls/{id}/disclosure-completed`.
+  `/calls/{id}/transfer-failed`, `/calls/{id}/disclosure-completed`.
 - settings: `FREQ_CAP_24H`, `FREQ_CAP_7D`, `SELF_PHONE_DAILY_CALLS`, `WEB_DAILY_CALLS`,
-  `CALL_COST_PER_MINUTE_USD`.
+  `CALL_COST_PER_MINUTE_USD`, `HELPLINE_DAILY_TRANSFERS`, `VERIFY_PER_*_WEEKLY`.
 
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
