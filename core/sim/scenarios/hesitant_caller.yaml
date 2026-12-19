@@ -1,0 +1,6 @@
+name: hesitant_caller
+description: A sentence split by a pause stays one caller turn.
+caller: hesitant
+expect:
+  ended_by: caller
+  caller_lines: ["Um, I was thinking about the appointment on Friday.", "I am not sure."]
