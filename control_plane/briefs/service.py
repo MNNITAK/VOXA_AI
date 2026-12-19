@@ -70,6 +70,10 @@ LATE_OK = timedelta(minutes=2)
 #: How far from now any time of a brief may be.
 MAX_AWAY = timedelta(days=5 * 366)
 MAX_ACTIONS = 10
+#: With those inside the templates of follow-ups. Each takes about a millisecond
+#: to check, while the request holds a database connection.
+MAX_TOTAL_ACTIONS = 20
+MAX_BULK_ACTIONS = 1_000
 MAX_CAPTURE_FIELDS = 50
 #: The facts go into every prompt of the call.
 MAX_FACTS = 50
@@ -157,8 +161,25 @@ async def lock_keys(session: AsyncSession, keys: Iterable[Any]) -> None:
         await _lock_key(session, key)
 
 
+def count_actions(on_complete: Any) -> int:
+    """All actions, those inside templates too. Takes unchecked input of any shape."""
+    total, waiting = 0, [on_complete]
+    while waiting:
+        actions = waiting.pop()
+        if not isinstance(actions, list):
+            continue
+        total += len(actions)
+        for action in actions:
+            template = action.get("template") if isinstance(action, dict) else getattr(action, "template", None)
+            if isinstance(template, dict):
+                waiting.append(template.get("on_complete"))
+    return total
+
+
 def _check_content(spec: BriefCreate) -> None:
     """Limits of the database and of a prompt, which the contract does not state."""
+    if count_actions(spec.on_complete) > MAX_TOTAL_ACTIONS:
+        raise Invalid(f"a brief may have at most {MAX_TOTAL_ACTIONS} actions, follow-ups included")
     try:
         body = spec.model_dump(mode="json")
         length = len(json.dumps(body))
