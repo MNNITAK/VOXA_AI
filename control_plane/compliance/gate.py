@@ -783,7 +783,10 @@ async def _check_frequency(
     no_channel = func.coalesce(
         and_(
             BriefAttempt.sip_status_code.in_(CONGESTION_CODES),
-            BriefAttempt.ended_at - BriefAttempt.sip_requested_at <= REFUSED_WITHIN,
+            (BriefAttempt.ended_at - BriefAttempt.sip_requested_at).between(timedelta(0), REFUSED_WITHIN),
+            BriefAttempt.answered_at.is_(None),
+            Call.answered_at.is_(None),
+            func.coalesce(Call.call_metadata["rang"].as_boolean(), False).is_(False),
         ),
         False,
     )

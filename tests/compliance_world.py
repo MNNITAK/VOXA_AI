@@ -138,13 +138,13 @@ class World:
 
     async def rang(
         self, phone: str, *, ago: timedelta, purpose: str = "service", at: datetime = NOW,
-        sip: int | None = None, after_s: float = 0,
+        sip: int | None = None, after_s: float = 0, ringing: bool = False,
     ) -> None:
         """An earlier call that is over, ``after_s`` seconds after it was dialled."""
         async with system_session() as session:
             call = Call(
                 workspace_id=self.workspace_id, agent_id=self.agent_id, direction="outbound", phone_number=phone,
-                status="completed", ended_at=at - ago,
+                status="completed", ended_at=at - ago, call_metadata={"rang": True} if ringing else {},
             )
             brief = CallBrief(
                 workspace_id=self.workspace_id, user_id=self.user_id, created_by="dashboard",

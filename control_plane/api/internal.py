@@ -100,6 +100,8 @@ class CallNotAnswered(BaseModel):
     reason: str = Field(default="", max_length=64)
     error: str | None = Field(default=None, max_length=2000)
     ended_at: float | None = None
+    #: The worker saw the phone ring.
+    rang: bool = False
 
 
 class Acknowledged(BaseModel):
@@ -141,6 +143,7 @@ async def call_not_answered(call: WorkerCall, report: CallNotAnswered) -> dict[s
             "ended_reason": outcome,
             "error": report.error,
             "ended_at": report.ended_at,
+            "rang": report.rang,
         },
     )
 
@@ -295,6 +298,7 @@ async def _find_call(call_id: str) -> Call | None:
 
 #: What a worker may put in its report, and the type it has to have.
 _REPORT_FIELDS: dict[str, type] = {
+    "rang": bool,
     "transcript": list,
     "events": list,
     "metrics": dict,

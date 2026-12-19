@@ -727,6 +727,29 @@ async def live_call(**values) -> str:
     return call.id
 
 
+async def test_when_the_carrier_answered_is_told_by_our_own_clock(client):
+    """It decides whether a 503 can have rung; the worker's clock may be slow."""
+    call_id = await launch()
+    with fake_telephony():
+        await dial(call_id)
+    asked = now() - timedelta(seconds=25)
+    async with system_session() as session:
+        call = await session.get(Call, call_id)
+        call.status, call.answered_at = "dialing", None
+        attempt = await session.get(BriefAttempt, call.attempt_id)
+        attempt.state, attempt.sip_requested_at, attempt.answered_at = "sip_requested", asked, None
+        call.sip_status_code = attempt.sip_status_code = None
+    body = {"reason": "SIP_TRUNK_FAILURE", "ended_at": asked.timestamp() + 1, "rang": True}
+    answer = await client.post(
+        f"{INTERNAL}/calls/{call_id}/not-answered", json=body, headers=await with_token(call_id)
+    )
+    assert answer.status_code == 200
+    await finalise(call_id, source=FinalSource.RECONCILED, status="failed", sip_status_code=503)
+    call, attempt, _ = await rows(call_id)
+    assert attempt.sip_status_code == 503 and call.call_metadata["rang"] is True
+    assert (attempt.ended_at - attempt.sip_requested_at).total_seconds() >= 25
+
+
 async def test_a_lost_worker_is_noticed_by_its_heartbeat():
     call_id = await live_call(last_heartbeat_at=now() - timedelta(seconds=60))
     await reconcile_once(rooms=Rooms(exists=False))

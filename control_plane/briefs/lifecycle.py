@@ -205,6 +205,7 @@ async def finalise(
     ended_reason: str | None = None,
     sip_status_code: int | None = None,
     sip_call_id: str | None = None,
+    rang: bool = False,
     now: datetime | None = None,
 ) -> Call | None:
     """Write the durable record of a call that ended. Safe to repeat.
@@ -220,10 +221,12 @@ async def finalise(
         logger.warning("finalise: no call record for %s", call_id)
         return None
 
+    if rang:
+        call.call_metadata = {**(call.call_metadata or {}), "rang": True}
     first = call.final_source == FinalSource.NONE
     if not first and (source == FinalSource.RECONCILED or call.final_source == FinalSource.REPORTED):
         if sip_status_code is not None:
-            await _correct_unanswered(session, call, attempt, status, sip_status_code, sip_call_id)
+            await _correct_unanswered(session, call, attempt, status, sip_status_code, sip_call_id, now=now)
         return call
 
     # The worker can only report an answer it saw; a SIP code of 300 and up on
@@ -356,6 +359,8 @@ async def _correct_unanswered(
     status: str,
     sip_status_code: int,
     sip_call_id: str | None,
+    *,
+    now: datetime,
 ) -> None:
     """The SIP response came after the worker's "the line closed"."""
     if call.answered_at is not None or call.sip_status_code is not None:
@@ -367,7 +372,10 @@ async def _correct_unanswered(
         attempt.sip_status_code, attempt.sip_call_id = sip_status_code, sip_call_id or attempt.sip_call_id
         attempt.call_status = status
         if can_advance_attempt(attempt.state, AttemptState.ENDED):
-            attempt.state, attempt.ended_at = AttemptState.ENDED, call.ended_at
+            attempt.state = AttemptState.ENDED
+        # Our own clock, which also timed the request: how long the carrier took says
+        # whether it can have rung (the gate's REFUSED_WITHIN).
+        attempt.ended_at = now
     if call.status in (status, CallStatus.CANCELED):
         return
     logger.info("call %s: %s corrected to %s (SIP %d)", call.id, call.status, status, sip_status_code)
@@ -448,12 +456,13 @@ async def _record_usage(
         await pools.release(session, call.id, kinds=(UsageSourceKind.CALL, UsageSourceKind.WEB_CALL))
         return
     talked = answered or call.direction != CallDirection.OUTBOUND
+    seconds = (call.duration_s or 0.0) if talked or unresolved else 0.0
+    # The worker knows neither what the carrier charges nor every provider's price,
+    # so its figure can only raise the cost.
+    cost = max(call.cost_total or 0.0, pools.call_cost(seconds))
     unknown = not call.metrics and (talked or unresolved)
-    if unknown and await pools.is_booked(session, call.id):
+    if unknown and await pools.booked(session, call.id) >= cost:
         return  # nobody measured it, so what was booked stands
-    seconds = call.duration_s if talked or unresolved else 0.0
-    # The worker's own figure, or the estimate where it has none.
-    cost = call.cost_total or (pools.call_cost(seconds) if seconds else 0.0)
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (

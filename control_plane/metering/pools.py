@@ -243,17 +243,16 @@ async def reserve_call(
         )
 
 
-async def is_booked(session: AsyncSession, source_id: str) -> bool:
-    """Does the ledger hold money for this call already?"""
+async def booked(session: AsyncSession, source_id: str) -> float:
+    """What the ledger holds for this call, in USD."""
     found = await session.execute(
-        select(UsageLedger.id).where(
+        select(func.coalesce(func.sum(UsageLedger.amount), 0)).where(
             UsageLedger.source_id == source_id,
             UsageLedger.source_kind.in_([UsageSourceKind.CALL, UsageSourceKind.WEB_CALL]),
             UsageLedger.category == UsageCategory.USD,
-            UsageLedger.amount > 0,
         )
     )
-    return found.first() is not None
+    return float(found.scalar_one())
 
 
 async def release(session: AsyncSession, source_id: str, *, kinds: tuple[UsageSourceKind, ...]) -> None:
@@ -283,6 +282,7 @@ def affordable_seconds(usd: float) -> float:
 
 
 __all__ = [
+    "booked",
     "CAPS_FLAG",
     "LIFETIME_FLAG",
     "POOLS_FLAG",
@@ -292,7 +292,6 @@ __all__ = [
     "affordable_seconds",
     "call_cost",
     "flag",
-    "is_booked",
     "lifetime_cap",
     "lifetime_spent",
     "limit",

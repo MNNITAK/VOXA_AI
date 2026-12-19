@@ -670,9 +670,18 @@ async def test_a_call_the_carrier_had_no_line_for_rang_nobody(approved, monkeypa
     assert not (await approved.ask(phone, **ended, **request)).allowed, "a storm of refusals"
     monkeypatch.setattr(gate, "REFUSED_DAILY", 1_000)
     assert (await approved.ask(phone, **ended, **request)).allowed
-    # After this long it may have rung, whatever the code says.
-    await before(1, sip=503, after_s=20)
-    assert not (await approved.ask(phone, **ended, **request)).allowed
+
+
+@pytest.mark.parametrize("how,allowed", [
+    ({"after_s": 1}, True), ({"after_s": 20}, False), ({"after_s": -2}, False), ({"after_s": 1, "ringing": True}, False),
+])
+async def test_a_refused_call_that_may_have_rung_counts(approved, how, allowed):
+    """Whatever the code says: the carrier took long, a clock is wrong, or the worker saw it ring."""
+    phone = number()
+    for n in range(2):
+        await approved.rang(phone, ago=timedelta(minutes=30 + n), sip=486)
+    await approved.rang(phone, ago=timedelta(minutes=10), sip=503, **how)
+    assert (await approved.ask(phone)).allowed is allowed
 
 
 async def test_a_transferred_call_rings_the_person_like_any_other(approved):

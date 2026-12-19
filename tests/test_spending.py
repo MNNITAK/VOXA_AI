@@ -27,7 +27,9 @@ from control_plane.db.session import session_scope  # noqa: E402
 from control_plane.metering import brakes, pools, probes  # noqa: E402
 from control_plane.metering.llm import MeteredLLM  # noqa: E402
 from control_plane.metering.pools import BudgetExceeded  # noqa: E402
+from control_plane.scheduler import loop, reconciler  # noqa: E402
 from control_plane.scheduler.journal import DatabaseJournal  # noqa: E402
+from control_plane.scheduler.reconciler import reconcile_once  # noqa: E402
 from control_plane.services import calls as call_service  # noqa: E402
 from control_plane.services import inbound  # noqa: E402
 from control_plane.services.telephony import DialAborted, place_call, telephony  # noqa: E402
@@ -442,11 +444,11 @@ LOST = {"source": FinalSource.RECONCILED, "status": "failed", "ended_reason": "w
 async def test_a_lost_browser_call_keeps_its_booking(sandbox, livekit):
     call_id = (await start_web(sandbox))["call_id"]
     await edit_call(call_id, status="in_progress", started_at=NOW, answered_at=NOW)
-    await finalise(sandbox, call_id, **LOST)
+    await finalise(sandbox, call_id, ended_at=NOW + timedelta(minutes=2), **LOST)
     assert await ledger(usd_of=call_id) == pytest.approx(0.15)
     # Its report arrives after all.
     await finalise(sandbox, call_id, status="completed", metrics={"duration_s": 60, "cost": {"total": 0.02}})
-    assert await ledger(usd_of=call_id) == pytest.approx(0.02)
+    assert await ledger(usd_of=call_id) == pytest.approx(0.03)
 
 
 @pytest.mark.parametrize("state,answered", [(AttemptState.ANSWERED, True), (AttemptState.SIP_REQUESTED, False)])
@@ -457,9 +459,38 @@ async def test_a_cancelled_call_that_may_have_gone_on_keeps_its_booking(sandbox,
         call_id, status="canceled", ended_reason="operator_hangup", started_at=NOW,
         answered_at=NOW if answered else None,
     )
-    await finalise(sandbox, call_id, **{**LOST, "ended_reason": "unknown_outcome"})
+    end = NOW + timedelta(minutes=2)
+    await finalise(sandbox, call_id, ended_at=end, **{**LOST, "ended_reason": "unknown_outcome"})
     assert await ledger(usd_of=call_id) == pytest.approx(0.15)
     assert await ledger(category="seconds") == 300
+
+
+@pytest.mark.parametrize("rate", [0.03, 0.10])
+@pytest.mark.parametrize("worker_says,late", [(0.07, False), (0.07, True), (0.9, False), (0.9, True)])
+async def test_a_call_costs_at_least_the_configured_rate(sandbox, monkeypatch, rate, worker_says, late):
+    """The worker guesses what the line costs. Believing it would hide money from every limit."""
+    for name in ("self_daily_usd", "pool_self_usd", "global_hourly_spike_usd", "lifetime_cap_usd"):
+        monkeypatch.setattr(get_settings(), name, 100)
+    monkeypatch.setattr(get_settings(), "call_cost_per_minute_usd", rate)
+    await sandbox.ask(sandbox.own_phone, state=AttemptState.ANSWERED)
+    (call_id,) = sandbox.asked
+    assert await ledger(usd_of=call_id) == pytest.approx(rate * 5)
+    await edit_call(call_id, started_at=NOW, answered_at=NOW, last_heartbeat_at=NOW + timedelta(seconds=60))
+    if late:
+        await finalise(sandbox, call_id, ended_at=NOW + timedelta(seconds=60), **LOST)
+        assert await ledger(usd_of=call_id) == pytest.approx(rate * 5), "nobody measured it yet"
+    metrics = {"duration_s": 300, "cost": {"total": worker_says}}
+    for _ in range(2):
+        await finalise(sandbox, call_id, status="completed", metrics=metrics, ended_at=NOW + timedelta(minutes=5))
+    assert await ledger(usd_of=call_id) == pytest.approx(max(rate * 5, worker_says))
+
+
+async def test_a_lost_call_that_ran_on_costs_more_than_its_booking(sandbox):
+    await sandbox.ask(sandbox.own_phone, state=AttemptState.ANSWERED)
+    (call_id,) = sandbox.asked
+    await edit_call(call_id, started_at=NOW, answered_at=NOW)
+    await finalise(sandbox, call_id, ended_at=NOW + timedelta(minutes=6), **LOST)
+    assert await ledger(usd_of=call_id) == pytest.approx(0.18)
 
 
 async def test_a_report_without_a_price_is_charged_by_the_minute(sandbox):
@@ -475,6 +506,58 @@ async def test_a_call_nobody_answered_costs_nothing(sandbox):
     (call_id,) = sandbox.asked
     await finalise(sandbox, call_id, status="no_answer", ended_reason="no_answer", sip_status_code=480)
     assert await ledger(usd_of=call_id) == 0 and await ledger(category="calls") == 1
+
+
+class Rooms:
+    """Every room is still there, says LiveKit, or it cannot say."""
+
+    def __init__(self, exists: bool | None) -> None:
+        self.exists, self.deleted = exists, []
+
+    async def room_exists(self, _room):
+        return self.exists
+
+    async def hangup(self, room):
+        self.deleted.append(room)
+
+
+@pytest.mark.parametrize("exists", [True, None])
+@pytest.mark.parametrize("beating", [False, True])
+@pytest.mark.parametrize("direction", ["inbound", "web"])
+async def test_a_call_whose_worker_died_ends_a_minute_after_its_budget(sandbox, direction, beating, exists):
+    """Nothing but the reconciler ends it: these calls have no limit at the carrier."""
+    started = NOW + timedelta(days=200)  # long after everything other tests left
+    async with system_session() as session:
+        call = Call(
+            workspace_id=sandbox.workspace_id, direction=direction, status="in_progress", room_name=f"r-{uuid.uuid4()}",
+            started_at=started, last_heartbeat_at=started + timedelta(seconds=20),
+            call_metadata={"plan": {"max_duration_s": 200}},
+        )
+        session.add(call)
+    rooms = Rooms(exists)
+
+    async def look(seconds: float) -> str:
+        now = started + timedelta(seconds=seconds)
+        if beating:
+            await edit_call(call.id, last_heartbeat_at=now)
+        await reconcile_once(rooms=rooms, clock=FakeClock(now))
+        async with system_session() as session:
+            return (await session.get(Call, call.id)).ended_reason
+
+    assert await look(215) is None and call.room_name not in rooms.deleted
+    assert await look(231) == "worker_lost" and call.room_name in rooms.deleted
+    assert await ledger(usd_of=call.id) == pytest.approx(231 / 60 * 0.03, abs=1e-3)
+    assert reconciler.OVERDUE_GRACE_S + loop.RECONCILE_EVERY_S <= 60
+
+
+async def test_a_long_outage_does_not_use_up_the_budget(sandbox):
+    """Nobody knows when the call ended, and its room is gone: it had its time, no more."""
+    started = NOW + timedelta(days=300)
+    async with system_session() as session:
+        call = Call(workspace_id=sandbox.workspace_id, direction="inbound", status="in_progress", started_at=started)
+        session.add(call)
+    await reconcile_once(rooms=Rooms(False), clock=FakeClock(started + timedelta(hours=9)))
+    assert await ledger(usd_of=call.id) == pytest.approx(330 / 60 * 0.03)
 
 
 # --------------------------------------------------------------------------- #
