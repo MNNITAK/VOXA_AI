@@ -82,6 +82,8 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
     #: Since when the attempt that is due now has been put off by the gate. The
     #: grace period of a wake-up counts from here, not from ``next_attempt_at``.
     deferred_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Since when every try to decide it has ended in an error of ours.
+    failing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: Lower is dialled first among due briefs: 50 for a call somebody just asked
     #: for, 100 for the rest. ``personal_self`` goes before all of them.
     priority: Mapped[int] = mapped_column(Integer, default=100, server_default="100")

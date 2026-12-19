@@ -490,6 +490,46 @@ async def test_a_wake_up_waits_for_a_line_in_short_steps_until_its_grace_ends(mo
     assert await status_of(brief_id) == ("failed", "MISSED")
 
 
+async def test_one_error_does_not_end_a_brief_the_gate_put_off(monkeypatch, clock):
+    place = await make_workspace()
+    brief_id = await make_brief(place, kind="followup")
+
+    async def broken(session, request):
+        raise RuntimeError("the database is away")
+
+    tomorrow = NOON + timedelta(hours=12)
+    gate(monkeypatch, Decision("defer", (ReasonCode.OUTSIDE_HOURS,), retry_at=tomorrow), broken, broken, real_gate)
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        clock.set(tomorrow)
+        for _ in range(2):
+            await Dialer(clock=clock).drain()
+            assert await status_of(brief_id) == ("scheduled", None)
+            clock.advance(61)
+        await Dialer(clock=clock).drain()
+        assert len(fake.sip_requests) == 1
+    brief = await brief_of(brief_id)
+    assert brief.failing_since is None and brief.deferred_since is None
+
+
+@pytest.mark.parametrize("kind,hours", [("wakeup", 0.25), ("followup", 6)])
+async def test_errors_that_do_not_stop_end_the_brief(monkeypatch, clock, kind, hours):
+    place = await make_workspace()
+    brief_id = await make_brief(place, kind=kind)
+
+    async def broken(session, request):
+        raise RuntimeError("always")
+
+    gate(monkeypatch, broken)
+    await Dialer(clock=clock).drain()
+    clock.advance(hours * 3600 - 1)
+    await Dialer(clock=clock).drain()
+    assert await status_of(brief_id) == ("scheduled", None)
+    clock.advance(61)
+    await Dialer(clock=clock).drain()
+    assert await status_of(brief_id) == ("failed", "INTERNAL_ERROR" if kind == "followup" else "MISSED")
+
+
 async def test_a_refused_brief_fails_with_the_reason_and_a_record(monkeypatch, clock):
     place = await make_workspace()
     gate(monkeypatch, Decision("block", (ReasonCode.ON_DNC,)))

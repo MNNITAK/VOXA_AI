@@ -137,7 +137,7 @@ async def schedule(session: AsyncSession, brief: CallBrief, *, now: datetime) ->
     else:
         brief.next_attempt_at = brief.run_at or now
     _move(brief, BriefEvent.SCHEDULE)
-    brief.deferred_since = None
+    brief.deferred_since = brief.failing_since = None
 
 
 async def fail(
@@ -172,7 +172,7 @@ async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: 
             await fail(session, brief, "EXPIRED", now=now)
         return
     _move(brief, BriefEvent.RETRY)
-    brief.next_attempt_at, brief.deferred_since = at, None
+    brief.next_attempt_at, brief.deferred_since, brief.failing_since = at, None, None
     logger.info("brief %s: next attempt at %s", brief.id, at.isoformat())
     await announce(session, EventType.BRIEF_SCHEDULED, brief, now=now, next_attempt_at=at.isoformat())
 

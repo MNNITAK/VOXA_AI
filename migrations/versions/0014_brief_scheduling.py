@@ -1,4 +1,4 @@
-"""0014: brief priority and deferral start
+"""0014: brief priority, and since when it is put off or failing
 
 ARCHITECTURE §5.2, §5.3.
 
@@ -20,9 +20,11 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.add_column("call_briefs", sa.Column("deferred_since", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("call_briefs", sa.Column("failing_since", sa.DateTime(timezone=True), nullable=True))
     op.add_column("call_briefs", sa.Column("priority", sa.Integer(), server_default="100", nullable=False))
 
 
 def downgrade() -> None:
     op.drop_column("call_briefs", "priority")
+    op.drop_column("call_briefs", "failing_since")
     op.drop_column("call_briefs", "deferred_since")

@@ -220,6 +220,7 @@ async def _claim(
     personal = settle.is_personal(brief)
     lines = await free_lines(session)
     if not lines.free(personal=personal):
+        brief.failing_since = None
         return Claim("full", brief_id)
 
     contact = await get_scoped(session, Contact, brief.contact_id) if brief.contact_id else None
@@ -286,7 +287,7 @@ async def _claim(
     attempt.effective_purpose = purpose
     brief.status = next_brief_status(brief.status, BriefEvent.CLAIM_ALLOW)
     brief.attempts_made += 1
-    brief.next_attempt_at = brief.deferred_since = None
+    brief.next_attempt_at = brief.deferred_since = brief.failing_since = None
     await settle.announce(
         session, EventType.BRIEF_DIALING, brief, now=now, call_id=call.id, attempt=attempt.attempt_no
     )
@@ -436,7 +437,7 @@ async def _defer(
     if settle.has_lapsed(brief, until):
         return await _fail(session, brief, call, "EXPIRED", "not dialled: it expired", now=now)
     brief.status = next_brief_status(brief.status, BriefEvent.DEFER)
-    brief.next_attempt_at, brief.deferred_since = until, since
+    brief.next_attempt_at, brief.deferred_since, brief.failing_since = until, since, None
     logger.info("brief %s deferred to %s: %s", brief.id, until.isoformat(), ", ".join(reasons))
     return Claim("deferred", brief.id, reasons=reasons, retry_at=until)
 
@@ -637,8 +638,10 @@ class Dialer:
                 if row is None or row.status != BriefStatus.SCHEDULED or row.next_attempt_at is None:
                     return
                 now = self.clock.now()
-                row.deferred_since = row.deferred_since or row.next_attempt_at
-                if now - row.deferred_since > timedelta(seconds=GRACE_S):
+                if row.kind in PERSONAL_KINDS:  # its moment passes all the same
+                    row.deferred_since = row.deferred_since or row.next_attempt_at
+                row.failing_since = row.failing_since or now
+                if now - row.failing_since > timedelta(seconds=GRACE_S):
                     await settle.fail(session, row, "INTERNAL_ERROR", now=now)
                 else:
                     row.next_attempt_at = now + timedelta(seconds=ERROR_DELAY_S)
