@@ -1,18 +1,20 @@
 "use client";
 
-import { Bot, Copy, Plus, Trash2 } from "lucide-react";
+import { Bot, Copy, Mic, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Button, Card, EmptyState, Skeleton, useToast } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card, EmptyState, ErrorState, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import { relativeTime, titleCase } from "@/lib/format";
 import { useAsync } from "@/lib/hooks";
 
 export default function AgentsPage() {
+  const t = useTranslations("pages.agents");
   const toast = useToast();
-  const { data, loading, reload } = useAsync(() => api.agents.list(), []);
+  const { data, loading, error, reload } = useAsync(() => api.agents.list(), []);
   const [busy, setBusy] = useState<string | null>(null);
 
   const duplicate = async (id: string) => {
@@ -45,14 +47,12 @@ export default function AgentsPage() {
   return (
     <>
       <PageHeader
-        title="Agents"
-        description="Each agent is a complete configuration: persona, languages, voice, provider failover and tools."
+        title={t("title")}
+        description={t("description")}
         actions={
-          <Link href="/agents/new/wizard">
-            <Button variant="primary">
-              <Plus className="h-3.5 w-3.5" /> New agent
-            </Button>
-          </Link>
+          <ButtonLink href="/agents/new/wizard" variant="primary">
+            <Plus className="h-3.5 w-3.5" /> New agent
+          </ButtonLink>
         }
       />
 
@@ -62,6 +62,10 @@ export default function AgentsPage() {
             <Skeleton key={i} className="h-40" />
           ))}
         </div>
+      ) : error && !data ? (
+        <Card>
+          <ErrorState message={error} onRetry={reload} />
+        </Card>
       ) : !data?.length ? (
         <Card>
           <EmptyState
@@ -69,11 +73,9 @@ export default function AgentsPage() {
             title="No agents yet"
             description="Pick what your business does and answer a few questions. Your agent will be ready in about ten minutes."
             action={
-              <Link href="/agents/new/wizard">
-                <Button variant="primary">
-                  <Plus className="h-3.5 w-3.5" /> Create an agent
-                </Button>
-              </Link>
+              <ButtonLink href="/agents/new/wizard" variant="primary">
+                <Plus className="h-3.5 w-3.5" /> Create an agent
+              </ButtonLink>
             }
           />
         </Card>
@@ -136,11 +138,14 @@ export default function AgentsPage() {
                 </dl>
 
                 <div className="mt-3 flex items-center gap-1.5 border-t pt-3">
-                  <Link href={`/agents/${agent.id}`} className="flex-1">
-                    <Button size="sm" className="w-full">
-                      Configure
-                    </Button>
-                  </Link>
+                  <ButtonLink href={`/agents/${agent.id}`} size="sm" className="flex-1">
+                    Configure
+                  </ButtonLink>
+                  {agent.ready !== false && agent.is_active && (
+                    <ButtonLink href={`/try/${agent.id}`} size="sm" className="flex-1">
+                      <Mic className="h-3 w-3" /> Talk to it
+                    </ButtonLink>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"

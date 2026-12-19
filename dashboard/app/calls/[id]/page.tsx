@@ -1,7 +1,6 @@
 "use client";
 
 import { Activity, ArrowLeft, RotateCcw } from "lucide-react";
-import Link from "next/link";
 import { useParams } from "next/navigation";
 
 import { BarList, LatencyStages } from "@/components/charts";
@@ -10,9 +9,10 @@ import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   CardHeader,
-  EmptyState,
+  ErrorState,
   SectionTitle,
   Skeleton,
   useToast,
@@ -64,7 +64,7 @@ export default function CallDetailPage() {
     }
   };
 
-  if (loading) {
+  if (loading && !call) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-16" />
@@ -79,7 +79,7 @@ export default function CallDetailPage() {
   if (error || !call) {
     return (
       <Card>
-        <EmptyState title="Call not found" description={error ?? undefined} />
+        <ErrorState message={error ?? "Call not found."} onRetry={reload} />
       </Card>
     );
   }
@@ -107,7 +107,7 @@ export default function CallDetailPage() {
   return (
     <>
       <PageHeader
-        title={call.phone_number ?? "Call"}
+        title={call.phone_number ?? "Browser call"}
         description={call.summary ?? "No summary was generated for this call."}
         actions={
           <>
@@ -117,16 +117,12 @@ export default function CallDetailPage() {
                 <RotateCcw className="h-3.5 w-3.5" /> Retry
               </Button>
             )}
-            <Link href={`/calls/${params.id}/vad`}>
-              <Button>
-                <Activity className="h-3.5 w-3.5" /> VAD analysis
-              </Button>
-            </Link>
-            <Link href="/calls">
-              <Button variant="ghost">
-                <ArrowLeft className="h-3.5 w-3.5" /> Back
-              </Button>
-            </Link>
+            <ButtonLink href={`/calls/${params.id}/vad`}>
+              <Activity className="h-3.5 w-3.5" /> VAD analysis
+            </ButtonLink>
+            <ButtonLink href="/calls" variant="ghost">
+              <ArrowLeft className="h-3.5 w-3.5" /> Back
+            </ButtonLink>
           </>
         }
       />

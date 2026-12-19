@@ -1,7 +1,6 @@
 "use client";
 
 import { ArrowLeft, ArrowRight, Check, Sparkles } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
@@ -9,6 +8,7 @@ import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   CardHeader,
   Field,
@@ -68,9 +68,7 @@ export default function WizardPage() {
           title="Create your agent"
           description="Choose what your business does. We will set up the rest."
           actions={
-            <Link href="/agents/new">
-              <Button>Start from scratch instead</Button>
-            </Link>
+            <ButtonLink href="/agents/new">Start from scratch instead</ButtonLink>
           }
         />
 

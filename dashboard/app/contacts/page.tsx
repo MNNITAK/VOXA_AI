@@ -2,13 +2,14 @@
 
 import { PhoneOff, Search, Users } from "lucide-react";
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Card, EmptyState, Input, Select, Skeleton } from "@/components/ui";
+import { Badge, Card, EmptyState, ErrorState, Input, Select, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { relativeTime, titleCase } from "@/lib/format";
-import { useAsync } from "@/lib/hooks";
+import { useAsync, useDebounced } from "@/lib/hooks";
 
 /** Pipeline order, which is also the order the tiles are shown in. */
 const STAGES = ["new", "contacted", "qualified", "booked", "won", "lost"] as const;
@@ -24,19 +25,21 @@ const STAGE_TONE: Record<string, "accent" | "info" | "ok" | "warn" | "danger" | 
 };
 
 export default function ContactsPage() {
+  const t = useTranslations("pages.contacts");
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState("");
   const [followUp, setFollowUp] = useState(false);
 
-  const { data, loading } = useAsync(
+  const query = useDebounced(search);
+  const { data, loading, error, reload } = useAsync(
     () =>
       api.contacts.list({
-        search: search.trim() || undefined,
+        search: query.trim() || undefined,
         stage: stage || undefined,
         needs_follow_up: followUp || undefined,
         limit: 100,
       }),
-    [search, stage, followUp],
+    [query, stage, followUp],
   );
   const { data: pipeline } = useAsync(() => api.contacts.pipeline(), []);
 
@@ -45,8 +48,8 @@ export default function ContactsPage() {
   return (
     <>
       <PageHeader
-        title="Contacts"
-        description="Everyone who has called you or been called. Built automatically from your calls — nothing to import."
+        title={t("title")}
+        description={t("description")}
       />
 
       {/* Clicking a tile filters the list, so the pipeline doubles as
@@ -122,13 +125,17 @@ export default function ContactsPage() {
             <Skeleton key={i} className="h-14" />
           ))}
         </div>
+      ) : error && !data ? (
+        <Card>
+          <ErrorState message={error} onRetry={reload} />
+        </Card>
       ) : !contacts.length ? (
         <Card>
           <EmptyState
             icon={<Users className="h-8 w-8" />}
-            title={search || stage ? "Nothing matches that" : "No contacts yet"}
+            title={search || stage || followUp ? "Nothing matches that" : "No contacts yet"}
             description={
-              search || stage
+              search || stage || followUp
                 ? "Try a different search or clear the filters."
                 : "Contacts appear here automatically the first time someone calls you, or you call them."
             }

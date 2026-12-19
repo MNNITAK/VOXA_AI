@@ -23,7 +23,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Transcript } from "@/components/calls/Transcript";
@@ -31,6 +31,7 @@ import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
   Button,
+  ButtonLink,
   Card,
   CardHeader,
   Dot,
@@ -54,6 +55,7 @@ const STATE_TONE: Record<string, "ok" | "info" | "accent" | "neutral"> = {
 };
 
 export default function MonitorPage() {
+  const t = useTranslations("pages.monitor");
   const toast = useToast();
   const [calls, setCalls] = useState<Record<string, LiveCall>>({});
   const [selected, setSelected] = useState<string | null>(null);
@@ -214,8 +216,8 @@ export default function MonitorPage() {
   return (
     <>
       <PageHeader
-        title="Live monitor"
-        description="Calls in progress, streaming transcript, active providers and real-time latency."
+        title={t("title")}
+        description={t("description")}
         actions={
           <Badge
             tone={
@@ -247,9 +249,7 @@ export default function MonitorPage() {
             title="No calls in progress"
             description="Live calls appear here the moment a worker picks one up, with transcript and latency streaming in real time."
             action={
-              <Link href="/calls?launch=1">
-                <Button variant="primary">Launch a call</Button>
-              </Link>
+              <ButtonLink href="/calls?launch=1" variant="primary">Launch a call</ButtonLink>
             }
           />
         </Card>

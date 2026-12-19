@@ -3,12 +3,13 @@
 /** Voice catalogue browser — fetches live from whichever TTS provider is selected. */
 
 import { Search, Volume2, Waves } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
-  Button,
+  ButtonLink,
   Card,
   EmptyState,
   Input,
@@ -20,6 +21,7 @@ import { api } from "@/lib/api";
 import type { Language, ProviderInfo, Voice } from "@/lib/types";
 
 export default function VoicesPage() {
+  const t = useTranslations("pages.voices");
   const toast = useToast();
 
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -28,9 +30,15 @@ export default function VoicesPage() {
   const [language, setLanguage] = useState("");
   const [search, setSearch] = useState("");
 
-  const [voices, setVoices] = useState<Voice[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{
+    key: string;
+    voices: Voice[];
+    error: string | null;
+  } | null>(null);
+  const requested = `${provider}:${language}`;
+  const loading = Boolean(provider) && result?.key !== requested;
+  const voices = result?.voices ?? [];
+  const error = result?.error ?? null;
 
   useEffect(() => {
     api.providers
@@ -46,17 +54,18 @@ export default function VoicesPage() {
 
   useEffect(() => {
     if (!provider) return;
-    setLoading(true);
-    setError(null);
+    let cancelled = false;
+    const settle = (voices: Voice[], error: string | null) => {
+      if (!cancelled) setResult({ key: requested, voices, error });
+    };
     api.providers
       .voices(provider, language || undefined)
-      .then(setVoices)
-      .catch((err) => {
-        setVoices([]);
-        setError(err instanceof Error ? err.message : "Could not load voices");
-      })
-      .finally(() => setLoading(false));
-  }, [provider, language]);
+      .then((voices) => settle(voices, null))
+      .catch((err) => settle([], err instanceof Error ? err.message : "Could not load voices"));
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, language, requested]);
 
   const filtered = voices.filter((voice) =>
     !search
@@ -77,14 +86,15 @@ export default function VoicesPage() {
   return (
     <>
       <PageHeader
-        title="Voices"
-        description="Browse the live voice catalogue from each provider. Assign a voice to an agent from its Voice tab."
+        title={t("title")}
+        description={t("description")}
       />
 
       <Card className="mb-4" padded={false}>
         <div className="flex flex-wrap items-center gap-2 p-3">
           <div className="w-52">
             <Select
+              label="Provider"
               value={provider}
               onChange={setProvider}
               options={providers.map((p) => ({ value: p.id, label: p.name }))}
@@ -93,6 +103,7 @@ export default function VoicesPage() {
           </div>
           <div className="w-56">
             <Select
+              label="Language"
               value={language}
               onChange={setLanguage}
               options={[
@@ -122,9 +133,7 @@ export default function VoicesPage() {
             title="Could not load voices"
             description={`${error} — most providers need a credential before their catalogue is readable.`}
             action={
-              <Button onClick={() => (window.location.href = "/credentials")}>
-                Add a credential
-              </Button>
+<ButtonLink href="/credentials">Add a credential</ButtonLink>
             }
           />
         </Card>
@@ -149,6 +158,7 @@ export default function VoicesPage() {
                   <button
                     onClick={() => play(voice)}
                     title="Play preview"
+                    aria-label={`Play ${voice.name}`}
                     className="rounded-md p-1.5 text-[var(--text-dim)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--accent)]"
                   >
                     <Volume2 className="h-4 w-4" />

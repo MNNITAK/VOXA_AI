@@ -82,8 +82,7 @@ export function AgentEditor({
   const [enums, setEnums] = useState<Record<string, EnumOption[]>>({});
   const [languages, setLanguages] = useState<Language[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [voices, setVoices] = useState<Voice[]>([]);
-  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [voiceList, setVoiceList] = useState<{ key: string; voices: Voice[] } | null>(null);
 
   const [preview, setPreview] = useState<{
     prompt: string;
@@ -111,15 +110,23 @@ export function AgentEditor({
   // Reload the voice catalogue whenever the TTS primary or language changes -
   // voice ids are provider-specific, so a stale list would offer invalid ones.
   const ttsPrimary = config.tts.links[0]?.provider;
+  const voicesKey = `${ttsPrimary}:${outputLanguage}`;
+  const loadingVoices = Boolean(ttsPrimary) && voiceList?.key !== voicesKey;
+  const voices = voiceList?.key === voicesKey ? voiceList.voices : [];
   useEffect(() => {
     if (!ttsPrimary) return;
-    setLoadingVoices(true);
+    let cancelled = false;
+    const settle = (voices: Voice[]) => {
+      if (!cancelled) setVoiceList({ key: voicesKey, voices });
+    };
     api.providers
       .voices(ttsPrimary, outputLanguage)
-      .then(setVoices)
-      .catch(() => setVoices([]))
-      .finally(() => setLoadingVoices(false));
-  }, [ttsPrimary, outputLanguage]);
+      .then(settle)
+      .catch(() => settle([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [ttsPrimary, outputLanguage, voicesKey]);
 
   const openPreview = async () => {
     try {
@@ -880,7 +887,7 @@ function ToolsTab({
             <Input
               value={transferNumber ?? ""}
               onChange={(v) => onTransferNumber(v || null)}
-              placeholder="+14155550142"
+              placeholder="+918012345678"
             />
           </Field>
         </div>

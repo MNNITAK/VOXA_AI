@@ -1,13 +1,12 @@
 "use client";
 
 import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { AgentEditor } from "@/components/agents/AgentEditor";
 import { PageHeader } from "@/components/layout/Shell";
-import { Button, Skeleton, useToast } from "@/components/ui";
+import { ButtonLink, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { AgentConfig } from "@/lib/types";
 
@@ -44,11 +43,9 @@ export default function NewAgentPage() {
         title="New agent"
         description="Configure how this agent speaks, which languages it handles, and which providers it uses."
         actions={
-          <Link href="/agents">
-            <Button variant="ghost">
-              <ArrowLeft className="h-3.5 w-3.5" /> Back
-            </Button>
-          </Link>
+          <ButtonLink href="/agents" variant="ghost">
+            <ArrowLeft className="h-3.5 w-3.5" /> Back
+          </ButtonLink>
         }
       />
 
