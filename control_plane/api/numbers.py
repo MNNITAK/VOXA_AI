@@ -10,6 +10,7 @@ The worker's side of inbound answering is ``api/internal.py``.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from control_plane.api.deps import AdminScope
 from control_plane.api.schemas import (
     AdminPhoneNumberIn,
     AdminPhoneNumberOut,
+    AdminPhoneNumberUpdate,
     PhoneNumberOut,
     PhoneNumberUpdate,
 )
@@ -114,6 +116,28 @@ async def add_number(
         "registered number %s in workspace %s -> agent %s",
         e164, workspace_id, payload.agent_id or "(none)",
     )
+    return number
+
+
+@admin_router.patch("/{number_id}", response_model=AdminPhoneNumberOut)
+async def register_number(
+    number_id: str,
+    payload: AdminPhoneNumberUpdate,
+    admin: AdminScope,
+    session: AsyncSession = Depends(get_session),
+) -> PhoneNumber:
+    """Record a number's registration and outbound trunk. Without both the gate
+    refuses every call from it to anybody but the workspace's own user."""
+    number = await locate(session, PhoneNumber, number_id)
+    if number is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"number {number_id} not found")
+    if payload.outbound_trunk_id is not None:
+        number.outbound_trunk_id = payload.outbound_trunk_id.strip() or None
+    if payload.registration_ref is not None:
+        number.registration_ref = payload.registration_ref.strip() or None
+    if payload.registered is not None:
+        number.registered_at = datetime.now(timezone.utc) if payload.registered else None
+    logger.info("number %s: registration changed by %s", number.e164, admin.user_id or admin.source)
     return number
 
 

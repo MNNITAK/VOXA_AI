@@ -1,0 +1,306 @@
+"""Who must not be called: opt-outs, the platform list and the DND register (ARCHITECTURE §6.3).
+
+A phrase on a call proves little ("don't call now, I'm busy"), so only a clear
+yes to a direct question stops the whole platform. Everything else stops the
+workspace that called, which its user can undo.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from control_plane.briefs import lifecycle
+from control_plane.compliance.audit import record_decision
+from control_plane.compliance.gate import GATE_VERSION, ReasonCode
+from control_plane.compliance.signals import notify
+from control_plane.db.models import Call, CallBrief, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
+from control_plane.db.session import session_scope
+from control_plane.events.types import EventType
+from control_plane.metering import pools
+from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.tenancy.queries import get_scoped, require_scoped
+from control_plane.tenancy.scope import system_scope, with_scope
+from core.briefs.contract import TERMINAL_BRIEF_STATUSES, BriefStatus
+from core.config.enums import CallDirection, CallStatus, FinalSource
+from core.nlp import affirm, optout
+
+logger = logging.getLogger(__name__)
+
+#: ``calls.ended_reason`` and ``call_briefs.failure_reason`` of what an opt-out stopped.
+OPTED_OUT = "opted_out"
+_E164 = re.compile(r"\+[1-9][0-9]{6,14}")
+
+
+class NoNumber(ValueError):
+    """The call has no phone number to keep from being called."""
+
+
+async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, now: datetime) -> bool:
+    """Record what the person on this call wants. True when the whole platform stops calling.
+
+    ``reply`` is what they said right after ``question``. It is judged here: the
+    model saying ``confirmed`` is not enough. Runs in the call's scope.
+    """
+    sure = confirmed and bool(question.strip()) and optout.agrees(reply)
+    async with session_scope() as session:
+        call = await require_scoped(session, Call, call_id, for_update=True)
+        phone, workspace_id = call.phone_number or "", call.workspace_id
+        if call.direction == CallDirection.WEB or not _E164.fullmatch(phone):
+            raise NoNumber("this call has no phone number")
+        # A dial being decided at this moment is either before this or sees it.
+        await pools.advisory_lock(session, f"phone:{phone}")
+        if not sure:
+            await _stop_workspace(session, call, now)
+            return False
+        session.add(
+            ConsentRecord(
+                workspace_id=workspace_id, phone=phone, contact_id=call.contact_id, kind="marketing",
+                status="withdrawn", method="spoken", recorded_at=now,
+                evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
+            )
+        )
+        await block_platform(
+            session, phone, source="opt_out_confirmed", now=now, call_id=call.id, workspace_id=workspace_id
+        )
+        await notify(session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id)
+        own_brief = call.brief_id
+    logger.warning("call %s: opt-out confirmed, nobody calls this number again", call_id)
+    # Committed above: whatever happens now, the gate refuses the number.
+    await cancel_everywhere(phone, now=now, keep_brief_id=own_brief)
+    return True
+
+
+async def _stop_workspace(session: AsyncSession, call: Call, now: datetime) -> None:
+    added = await add_dnc(
+        session, workspace_id=call.workspace_id, phone=call.phone_number or "", source="opt_out_unconfirmed",
+        call_id=call.id, reason="asked on a call not to be called, without confirming it", now=now,
+    )
+    if added:
+        await notify(session, EventType.OPT_OUT_UNCONFIRMED, subject_type="call", subject_id=call.id)
+
+
+async def add_dnc(
+    session: AsyncSession, *, workspace_id: str, phone: str, source: str, now: datetime,
+    reason: str | None = None, call_id: str | None = None,
+) -> bool:
+    """Put a number on one workspace's list. False when it is there already."""
+    stmt = (
+        insert(DncEntry)
+        .values(
+            workspace_id=workspace_id, phone=phone, source=source, reason=reason, call_id=call_id,
+            created_at=now, updated_at=now,
+        )
+        .on_conflict_do_nothing(constraint="uq_dnc_workspace_phone")
+        .returning(DncEntry.id)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+# --------------------------------------------------------------------------- #
+#  The platform's list
+# --------------------------------------------------------------------------- #
+
+
+async def block_platform(
+    session: AsyncSession, phone: str, *, source: str, now: datetime, call_id: str | None = None,
+    workspace_id: str | None = None,
+) -> None:
+    values = {
+        "source": source, "call_id": call_id, "workspace_id_origin": workspace_id, "created_at": now,
+        "cleared_at": None, "cleared_reason": None,
+    }
+    stmt = insert(PlatformDnc).values(phone=phone, **values)
+    await session.flush()
+    with system_scope("compliance.platform_dnc"):
+        await session.execute(stmt.on_conflict_do_update(index_elements=["phone"], set_=values))
+
+
+async def clear_platform(session: AsyncSession, phone: str, *, reason: str, now: datetime) -> bool:
+    """False when the number was not on the list. The row stays, as a record."""
+    await session.flush()
+    with system_scope("compliance.platform_dnc"):
+        row = (
+            await session.execute(
+                select(PlatformDnc).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        row.cleared_at, row.cleared_reason = now, reason[:500]
+        await session.flush()
+    return True
+
+
+async def consent_again(call_id: str, *, question: str, reply: str, now: datetime) -> bool:
+    """The number's owner called us, was asked, and wants calls again (§6.3 step 5)."""
+    if not question.strip() or affirm.classify(reply) is not affirm.Answer.YES:
+        return False
+    async with session_scope() as session:
+        call = await require_scoped(session, Call, call_id, for_update=True)
+        phone = call.phone_number or ""
+        if call.direction != CallDirection.INBOUND or not _E164.fullmatch(phone):
+            raise NoNumber("only somebody who calls us can take an opt-out back")
+        await pools.advisory_lock(session, f"phone:{phone}")
+        session.add(
+            ConsentRecord(
+                workspace_id=call.workspace_id, phone=phone, contact_id=call.contact_id, kind="marketing",
+                status="granted", method="spoken", recorded_at=now,
+                evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
+            )
+        )
+        await clear_platform(session, phone, reason=f"asked for calls again on call {call.id}", now=now)
+    return True
+
+
+async def cancel_everywhere(phone: str, *, now: datetime, keep_brief_id: str | None = None) -> int:
+    """Cancel every planned call to ``phone``, whoever planned it. Returns how many.
+
+    ``keep_brief_id``: the call this was said on goes on, and ends by itself.
+    """
+    with system_scope("compliance.opt_out"):
+        async with session_scope() as session:
+            found = (
+                await session.execute(
+                    select(CallBrief.id, CallBrief.workspace_id).where(
+                        CallBrief.target_phone == phone,
+                        CallBrief.status.not_in([str(status) for status in TERMINAL_BRIEF_STATUSES]),
+                    )
+                )
+            ).all()
+    cancelled = 0
+    for brief_id, workspace_id in found:
+        if brief_id == keep_brief_id:
+            continue
+        try:
+            with with_scope(workspace_id):
+                cancelled += await _cancel(brief_id, phone, now)
+        except Exception:  # noqa: BLE001 - the gate refuses it anyway
+            logger.exception("brief %s was not cancelled after an opt-out", brief_id)
+    return cancelled
+
+
+async def _cancel(brief_id: str, phone: str, now: datetime) -> bool:
+    async with session_scope() as session:
+        live = (
+            await session.execute(
+                select(Call.id).where(Call.brief_id == brief_id, Call.final_source == FinalSource.NONE)
+            )
+        ).scalars().all()
+        calls = [(await lifecycle.lock_call(session, call_id))[0] for call_id in live]
+        brief = await get_scoped(session, CallBrief, brief_id, for_update=True)
+        if brief is None or BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES:
+            return False
+        brief.status, brief.cancelled_at, brief.completed_at = BriefStatus.CANCELLED, now, now
+        brief.failure_reason = OPTED_OUT.upper()
+        await session.flush()
+        for call in calls:
+            # One the dialer has taken sees the cancelled brief and stops by itself.
+            if call is not None and call.attempt_id is None:
+                await lifecycle.finalise(
+                    session, call.id, source=FinalSource.RECONCILED, status=CallStatus.CANCELED,
+                    ended_reason=OPTED_OUT, now=now,
+                )
+        await record_decision(
+            session, workspace_id=brief.workspace_id, kind="opt_out", verdict="block", phone=phone[:32],
+            purpose=None, reasons=[ReasonCode.ON_DNC], exempt=False,
+            checks=[{"check": "opt_out", "result": "block", "why": "the person asked for no more calls"}],
+            actor="system:opt_out", brief_id=brief_id, gate_version=GATE_VERSION, occurred_at=now,
+        )
+    return True
+
+
+# --------------------------------------------------------------------------- #
+#  DND register (NCPR)
+# --------------------------------------------------------------------------- #
+
+IMPORT_BATCH = 2_000
+
+
+@dataclass
+class DndImport:
+    imported: int = 0
+    invalid: int = 0
+    removed: int = 0
+
+
+def _register_number(raw: str) -> str | None:
+    """The register lists plain ten-digit Indian numbers."""
+    digits = re.sub(r"[\s-]", "", raw)
+    if re.fullmatch(r"[0-9]{10}", digits):
+        digits = f"+91{digits}"
+    elif re.fullmatch(r"91[0-9]{10}", digits):
+        digits = f"+{digits}"
+    try:
+        return normalise_number(digits)
+    except TelephonyError:
+        return None
+
+
+async def import_dnd(
+    session: AsyncSession, lines: AsyncIterator[str], *, source: str, replace: bool, now: datetime
+) -> DndImport:
+    """Load ``phone[,preference]`` lines. Needs a system scope; one transaction.
+
+    ``replace``: numbers of earlier NCPR files that are not in this one are
+    removed. Not done when nothing valid came in, or an empty file would open
+    the whole register.
+    """
+    done, batch = DndImport(), {}
+
+    async def store() -> None:
+        if not batch:
+            return
+        stmt = insert(DndRegistry).values(
+            [{"phone": p, "preference": pref, "source": source, "imported_at": now} for p, pref in batch.items()]
+        )
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["phone"],
+                set_={name: stmt.excluded[name] for name in ("preference", "source", "imported_at")},
+            )
+        )
+        done.imported += len(batch)
+        batch.clear()
+
+    async for line in lines:
+        raw, _, preference = line.strip().partition(",")
+        if not raw or raw.lower() in ("phone", "number", "phone_number"):
+            continue
+        phone = _register_number(raw)
+        if phone is None:
+            done.invalid += 1
+            continue
+        batch[phone] = preference.strip()[:64] or "fully_blocked"
+        if len(batch) >= IMPORT_BATCH:
+            await store()
+    await store()
+    if replace and done.imported:
+        removed = await session.execute(
+            delete(DndRegistry)
+            .where(DndRegistry.source.startswith("ncpr_file:"), DndRegistry.imported_at < now)
+            .execution_options(synchronize_session=False)
+        )
+        done.removed = removed.rowcount
+    return done
+
+
+__all__ = [
+    "OPTED_OUT",
+    "DndImport",
+    "NoNumber",
+    "add_dnc",
+    "block_platform",
+    "cancel_everywhere",
+    "clear_platform",
+    "consent_again",
+    "import_dnd",
+    "opt_out",
+]

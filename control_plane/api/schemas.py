@@ -110,6 +110,22 @@ class PhoneNumberOut(BaseModel):
 
 class AdminPhoneNumberOut(PhoneNumberOut):
     workspace_id: str
+    is_shared: bool
+    outbound_trunk_id: str | None
+    registered_at: datetime | None
+    registration_ref: str | None
+
+
+class AdminPhoneNumberUpdate(BaseModel):
+    """What lets a workspace call other people from its number (§6.2, check 5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: LiveKit outbound trunk that presents this number. Empty: none.
+    outbound_trunk_id: str | None = Field(default=None, max_length=64)
+    #: True once the number is registered with the operator (DLT/header); false takes it back.
+    registered: bool | None = None
+    registration_ref: str | None = Field(default=None, max_length=255)
 
 
 class InboundResolveRequest(BaseModel):

@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.compliance import disclosure
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -238,6 +239,7 @@ async def finalise(
     )
     _settle_journal(call, attempt, brief, sip_call_id=sip_call_id, answered=answered)
     await _record_usage(session, call, attempt, answered=answered, now=now)
+    await disclosure.settle(session, call, attempt, at=now)
     await _advance_campaign(session, call, first=first, now=now)
     await update_contact(session, call, count=first)
     return call

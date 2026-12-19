@@ -162,6 +162,16 @@ async def lines_in_use(session: AsyncSession, *, workspace_id: str, call_id: str
 # --------------------------------------------------------------------------- #
 
 
+def web_calls_per_day() -> int:
+    """For a sandbox workspace; an approved one is limited by its budget."""
+    return int(pools.limit(get_settings().web_daily_calls))
+
+
+def calls_per_day() -> int:
+    """Phone calls of the whole platform."""
+    return int(pools.limit(get_settings().global_daily_calls))
+
+
 async def admit_web_call(session: AsyncSession, *, call_id: str, seconds: int, now: datetime) -> int:
     """Book a browser call, or raise :class:`BudgetExceeded`. Returns how long it may last."""
     workspace_id = require_tenant_scope().workspace_id
@@ -178,9 +188,9 @@ async def admit_web_call(session: AsyncSession, *, call_id: str, seconds: int, n
     pool = UsagePool.APPROVED if approved else UsagePool.SANDBOX
     if not approved:
         # Every start counts, connected or not: each one opens a room.
-        daily = int(pools.limit(get_settings().web_daily_calls))
         if not await ratelimit.hit(
-            session, f"webcall:{workspace_id}", limit=daily, window_s=ratelimit.DAY_S, now=now
+            session, f"webcall:{workspace_id}", limit=web_calls_per_day(),
+            window_s=ratelimit.DAY_S, now=now,
         ):
             raise BudgetExceeded("USER_CAP_CALLS", "no browser calls are left for today")
     left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id)
@@ -222,6 +232,7 @@ __all__ = [
     "BudgetExceeded",
     "Lines",
     "admit_web_call",
+    "calls_per_day",
     "check_spike",
     "dialing_paused",
     "granted_seconds",
@@ -230,4 +241,5 @@ __all__ = [
     "pause_dialing",
     "resume_dialing",
     "set_flag",
+    "web_calls_per_day",
 ]
