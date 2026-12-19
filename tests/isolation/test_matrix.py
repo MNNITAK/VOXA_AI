@@ -50,6 +50,9 @@ TESTED_IN_REFERENCES = {
     ("POST", f"{API}/connectors/{{id}}/test"),
     ("POST", f"{API}/connectors/oauth/complete"),
     ("PUT", f"{API}/tool-policies"),
+    # tests/test_compliance_api.py
+    ("POST", f"{API}/compliance/dnc"),
+    ("POST", f"{API}/compliance/check"),
 }
 TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 

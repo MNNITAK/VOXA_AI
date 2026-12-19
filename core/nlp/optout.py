@@ -6,6 +6,10 @@ again, so no model's reading of the conversation is trusted with it.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Literal
+
 from core.nlp import affirm
 
 #: What the agent asks before anything is stored for the whole platform.
@@ -13,6 +17,12 @@ QUESTIONS = {
     "hi": "Kya aap chahte hain ki is number par Voxa se dobara call na aaye?",
     "en": "Should we stop all calls to this number?",
 }
+
+#: The same question as a transcript may spell it.
+_SPELLINGS = (*QUESTIONS.values(), "क्या आप चाहते हैं कि इस नंबर पर वोक्सा से दोबारा कॉल न आए")
+#: Share of the question's words that must have been spoken. A model drops or
+#: changes a word; one that was cut off halfway was not asked.
+_SPOKEN = 0.8
 
 #: Opens the question; never answers it. "Don't call me now, I'm busy" matches
 #: as well, which is why there is a question.
@@ -56,3 +66,52 @@ def agrees(reply: str) -> bool:
     if all(word in affirm._FILLER for word in rest):
         return True
     return affirm.classify(" ".join(rest)) is affirm.Answer.YES
+
+
+def is_question(spoken: str) -> bool:
+    """Did the agent ask :data:`QUESTIONS`, and not something like it?"""
+    said = set(affirm._tokens(spoken))
+    return any(
+        len(words & said) >= _SPOKEN * len(words) for words in (set(affirm._tokens(q)) for q in _SPELLINGS)
+    )
+
+
+@dataclass(frozen=True)
+class Heard:
+    """What a conversation says about calling this person again."""
+
+    #: ``confirmed``: a clear yes to the question. ``unconfirmed``: they asked
+    #: for no more calls, and the question got no clear answer. ``refused``: they
+    #: answered that calls may go on. ``nothing``: it never came up.
+    verdict: Literal["nothing", "refused", "unconfirmed", "confirmed"]
+    question: str = ""
+    reply: str = ""
+
+
+def read(turns: Iterable[tuple[str, str]]) -> Heard:
+    """Judge a transcript of ``(speaker, text)``: ``agent`` or ``user``.
+
+    A later request or question counts over an earlier one, but nothing undoes
+    a confirmed one.
+    """
+    heard = Heard("nothing")
+    question: str | None = None
+    replies: list[str] = []
+    for speaker, text in turns:
+        if speaker == "agent":
+            question, replies = (text, []) if is_question(text) else (None, [])
+            continue
+        if speaker != "user":
+            continue
+        if question is None:
+            if asks_to_stop(text):
+                heard = Heard("unconfirmed")
+            continue
+        # Said right after the question; one answer may come in pieces.
+        replies.append(text)
+        reply = " ".join(replies)
+        if agrees(reply):
+            return Heard("confirmed", question, reply)
+        refused = affirm.classify(reply) is affirm.Answer.NO and not asks_to_stop(reply)
+        heard = Heard("refused" if refused else "unconfirmed", question, reply)
+    return heard

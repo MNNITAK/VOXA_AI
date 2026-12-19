@@ -49,7 +49,7 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
     ``reply`` is what they said right after ``question``. It is judged here: the
     model saying ``confirmed`` is not enough. Runs in the call's scope.
     """
-    sure = confirmed and bool(question.strip()) and optout.agrees(reply)
+    sure = confirmed and optout.is_question(question) and optout.agrees(reply)
     async with session_scope() as session:
         call = await require_scoped(session, Call, call_id, for_update=True)
         phone, workspace_id = call.phone_number or "", call.workspace_id
@@ -57,6 +57,8 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
             raise NoNumber("this call has no phone number")
         # A dial being decided at this moment is either before this or sees it.
         await pools.advisory_lock(session, f"phone:{phone}")
+        if await _withdrawn_on(session, call_id):
+            return True
         if not sure:
             await _stop_workspace(session, call, now)
             return False
@@ -76,6 +78,35 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
     # Committed above: whatever happens now, the gate refuses the number.
     await cancel_everywhere(phone, now=now, keep_brief_id=own_brief)
     return True
+
+
+async def settle_transcript(call_id: str, *, now: datetime) -> None:
+    """Act on what a stored conversation says, if the call did not already.
+
+    The model may never have called the tool, or the call was cut off before the
+    question. Runs in the call's scope; repeating it changes nothing.
+    """
+    async with session_scope() as session:
+        call = await get_scoped(session, Call, call_id)
+        if call is None or call.direction == CallDirection.WEB or not _E164.fullmatch(call.phone_number or ""):
+            return
+        turns = [(str(t.get("speaker")), str(t.get("text") or "")) for t in call.transcript or []]
+    heard = optout.read(turns)
+    if heard.verdict in ("confirmed", "unconfirmed"):
+        await opt_out(
+            call_id, confirmed=heard.verdict == "confirmed", question=heard.question, reply=heard.reply, now=now
+        )
+
+
+async def _withdrawn_on(session: AsyncSession, call_id: str) -> bool:
+    found = await session.execute(
+        select(ConsentRecord.id).where(
+            ConsentRecord.kind == "marketing",
+            ConsentRecord.status == "withdrawn",
+            ConsentRecord.evidence["call_id"].astext == call_id,
+        )
+    )
+    return found.scalar_one_or_none() is not None
 
 
 async def _stop_workspace(session: AsyncSession, call: Call, now: datetime) -> None:
@@ -303,4 +334,5 @@ __all__ = [
     "consent_again",
     "import_dnd",
     "opt_out",
+    "settle_transcript",
 ]

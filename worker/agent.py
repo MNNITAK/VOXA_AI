@@ -41,7 +41,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import connector_tools
+from worker import compliance, connector_tools
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
 from worker.line import Line
@@ -249,6 +249,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
+    compliance.install(session, transport, client, plan, call_token)
 
     await reporter.attach(session)
 

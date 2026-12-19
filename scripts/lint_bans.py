@@ -188,8 +188,6 @@ EXCEPTIONS: dict[Key, str] = {
     ),
     **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "F2", "start_campaign"),
     **_exceptions("legacy-dial", "scripts/make_test_agent.py", "F2", "run"),
-    **_exceptions("provider-chain", "control_plane/api/providers.py", "F3", "list_voices", "test_chain"),
-    **_exceptions("provider-chain", "control_plane/services/credentials.py", "F3", "_probe"),
 }
 
 

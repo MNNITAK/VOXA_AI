@@ -757,6 +757,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/api/monitor.py": "whether a stream's account is still active",
     "control_plane/compliance/costguard.py": "the kill switch is a platform table",
     "control_plane/compliance/signals.py": "system events belong to no workspace",
+    "control_plane/compliance/suppression.py": "an opt-out stops every workspace's calls to a number",
     "control_plane/connectors/executor.py": "finding the call a tool request is about",
     "control_plane/jobs/queue.py": "claiming and updating jobs of every workspace",
     "control_plane/jobs/runner.py": "jobs that belong to no workspace",

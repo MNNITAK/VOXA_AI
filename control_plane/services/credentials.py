@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import decrypt, encrypt, mask
 from control_plane.db.models import Credential
+from control_plane.metering import probes
 from core.providers import registry
-from core.providers.base import ProviderError
 
 logger = logging.getLogger(__name__)
 
@@ -145,41 +145,12 @@ async def verify(session: AsyncSession, provider: str) -> tuple[bool, str | None
         row.last_verify_error = str(exc)
         return False, str(exc)
 
-    ok, error = await _probe(provider, secret, row.settings or {})
+    ok, error = await probes.check_credential(provider, secret, row.settings or {})
 
     row.last_verified_at = datetime.now(timezone.utc)
     row.last_verify_ok = ok
     row.last_verify_error = error
     return ok, error
-
-
-async def _probe(provider: str, secret: str, options: dict[str, Any]) -> tuple[bool, str | None]:
-    """Try every modality this provider serves; one success is enough."""
-    from core.config.enums import Modality
-
-    attempted = False
-    last_error: str | None = None
-
-    for modality in (Modality.STT, Modality.TTS, Modality.LLM):
-        if not registry.is_registered(modality, provider):
-            continue
-        attempted = True
-        cls = registry.get_class(modality, provider)
-        instance = cls(credential=secret, **options)
-        try:
-            if await instance.health_check():
-                return True, None
-            last_error = "provider rejected the credential"
-        except ProviderError as exc:
-            last_error = str(exc)
-        except Exception as exc:  # noqa: BLE001
-            last_error = repr(exc)
-        finally:
-            await instance.aclose()
-
-    if not attempted:
-        return False, f"'{provider}' is not a registered provider"
-    return False, last_error
 
 
 async def status(session: AsyncSession) -> list[dict[str, Any]]:

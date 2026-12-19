@@ -283,3 +283,51 @@ register(
         public_names={"connector_id": "weather"},
     ),
 )
+
+
+# --------------------------------------------------------------------------- #
+#  Compliance (F3)
+# --------------------------------------------------------------------------- #
+
+
+async def create_dnc_entry(client: AsyncClient) -> str:
+    """With the decision, the consent and the spending a call to this number leaves behind."""
+    from control_plane.db.models import ComplianceAudit, ConsentRecord, UsageLedger
+
+    number, now = phone(), datetime.now(UTC)
+    audit = ComplianceAudit(
+        phone=number, kind="dial", verdict="block", reason_codes=["ON_DNC"], actor=CANARY, gate_version="test"
+    )
+    consent = ConsentRecord(phone=number, kind="marketing", status="withdrawn", evidence={"reply": CANARY})
+    usage = UsageLedger(
+        day=now.date(), pool="self", category="usd", amount=9, source_kind="call", source_id=CANARY,
+    )
+    for row in (audit, consent, usage):
+        row.workspace_id = (await client.get(f"{API}/me")).json()["workspace"]["id"]
+        async with _system_session() as session:
+            session.add(row)
+    made = await client.post(f"{API}/compliance/dnc", json={"phone": number, "reason": CANARY})
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+def _system_session():
+    from tests.db import system_session
+
+    return system_session()
+
+
+register(
+    "dnc_entry",
+    Resource(
+        factory=create_dnc_entry,
+        routes=(("DELETE", f"{API}/compliance/dnc/{{id}}"),),
+        listings=(
+            f"{API}/compliance/dnc",
+            f"{API}/compliance/audit",
+            f"{API}/compliance/consents",
+            f"{API}/usage",
+        ),
+        path_params=("entry_id",),
+    ),
+)

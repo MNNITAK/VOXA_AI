@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.api.deps import WorkerCall, require_service_token
 from control_plane.api.schemas import InboundResolveRequest
 from control_plane.briefs import lifecycle
+from control_plane.compliance import suppression
 from control_plane.db.models import Call
 from control_plane.db.session import get_session, session_scope
 from control_plane.security.calltoken import call_token_matches
@@ -38,6 +39,7 @@ from control_plane.tenancy.queries import locate
 from core.briefs.outcome import call_status_for_disconnect
 from core.briefs.plan import CallPlan
 from core.config.enums import CallStatus, FinalSource
+from core.utils.clock import system_clock
 from core.utils.jsonsafe import json_safe
 
 logger = logging.getLogger(__name__)
@@ -343,6 +345,8 @@ async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
                 ended_at=_when(result.get("ended_at")),
                 **fields,
             )
+        if fields.get("transcript"):
+            await suppression.settle_transcript(call_id, now=system_clock.now())
     finally:
         await hub.end_call(
             call_id, fields.get("metrics"), workspace_id=require_tenant_scope().workspace_id

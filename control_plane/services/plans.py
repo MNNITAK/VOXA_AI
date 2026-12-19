@@ -20,6 +20,7 @@ from control_plane.tenancy import system_scope
 from core.briefs.plan import CallPlan
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
+from core.engine.tools.builtins import opt_out, transfer
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,24 @@ async def runnable_config(
     )
 
 
+def with_call_rules(config: AgentConfig) -> AgentConfig:
+    """``config`` with the tools a phone call must have in our form (§6.3, §6.6).
+
+    Every way of compiling a plan for a phone call must go through here: the
+    person called can always opt out, and a ``transfer_call`` saved before
+    destinations were labels does not ask the model for a number.
+    """
+    tools = []
+    for tool in config.tools:
+        if tool.name == opt_out.NAME:
+            continue
+        if tool.kind == "builtin" and tool.name == transfer.CONFIG.name:
+            fixed = {"parameters": transfer.CONFIG.parameters, "timeout_ms": transfer.CONFIG.timeout_ms}
+            tool = tool.model_copy(update=fixed)
+        tools.append(tool)
+    return config.model_copy(update={"tools": [*tools, opt_out.CONFIG]})
+
+
 async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) -> str:
     """Store the call's plan on its row and return a fresh call token.
 
@@ -70,6 +89,8 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     ).scalar_one_or_none()
     config = await runnable_config(session, workspace, config)
     metadata = without_plan(call.call_metadata)
+    if call.phone_number:
+        config = with_call_rules(config)
     config = await with_connector_tools(session, call, config)
 
     plan = CallPlan(

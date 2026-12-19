@@ -1,0 +1,118 @@
+"""What a live call must ask or tell the control plane: transfers, opt-outs, the disclosure (ARCHITECTURE §6).
+
+Nothing is decided here. If the control plane cannot be reached, a transfer does
+not happen, and an opt-out is read from the transcript when the call is stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from core.briefs.plan import CallPlan
+from core.engine.events import Event, EventType
+from core.engine.session import VoiceSession
+from core.engine.tools.builtins import opt_out
+from core.nlp import optout
+from worker.bridge import RETRY_DELAYS_S, ControlPlaneClient, ControlPlaneError
+from worker.transport import LiveKitTransport
+
+logger = logging.getLogger(__name__)
+
+#: TEMPORARY(W0-4): the engine's ``EventType.DISCLOSURE_COMPLETED`` arrives with it.
+DISCLOSURE_COMPLETED = "disclosure.completed"
+
+
+class OptOutDesk:
+    """Handler of the ``opt_out`` builtin for one call."""
+
+    def __init__(
+        self, session: VoiceSession, client: ControlPlaneClient, call_id: str, call_token: str
+    ) -> None:
+        self._session, self._client = session, client
+        self._call_id, self._call_token = call_id, call_token
+        self._noted = self._recorded = False
+
+    def _question(self) -> str:
+        hindi = (self._session.context.active_language or "").lower().startswith("hi")
+        return optout.QUESTIONS["hi" if hindi else "en"]
+
+    def on_turn(self, event: Event) -> None:
+        """A phrase only makes the agent ask; it stores nothing."""
+        if self._noted or not optout.asks_to_stop(str(event.data.get("text") or "")):
+            return
+        self._noted = True
+        # TEMPORARY(W0-4): without it, the model has only the tool's description.
+        if note := getattr(self._session, "add_system_note", None):
+            note(
+                "The caller may be asking not to be called again. Ask them, word for word: "
+                f'"{self._question()}" Then call {opt_out.NAME}.'
+            )
+
+    async def handle(self, arguments: dict[str, Any], context: Any) -> str:  # noqa: ARG002
+        done = "It is recorded. Tell the caller that Voxa will not call this number again, then say goodbye."
+        if self._recorded:
+            return done
+        heard = optout.read((str(e.speaker), e.text) for e in self._session.context.transcript)
+        if heard.verdict == "refused":
+            return "The caller does not want to stop all calls, so nothing was changed. Carry on."
+        if heard.verdict != "confirmed":
+            return (
+                f'Nothing is recorded yet. Ask the caller, word for word: "{self._question()}" '
+                f"After they answer, call {opt_out.NAME} again."
+            )
+        try:
+            answer = await self._client.post_private(
+                "/optout",
+                self._call_token,
+                {
+                    "call_id": self._call_id,
+                    "confirmed": True,
+                    "question": heard.question[:1_000],
+                    "reply": heard.reply[:2_000],
+                },
+            )
+        except ControlPlaneError as exc:
+            logger.error("call %s: opt-out not recorded yet: %s", self._call_id, exc)
+            return "Tell the caller their request is noted and will be recorded when this call ends."
+        self._recorded = answer.get("scope") == "platform"
+        return done if self._recorded else "Tell the caller we will not call them again from this account."
+
+
+async def _report_disclosure(client: ControlPlaneClient, call_id: str, call_token: str) -> None:
+    for delay in (*RETRY_DELAYS_S, None):
+        try:
+            await client.post_private(f"/calls/{call_id}/disclosure-completed", call_token, {})
+            return
+        except ControlPlaneError as exc:
+            if delay is None or (exc.status is not None and exc.status < 500):
+                # The record then says "not delivered", which errs on the safe side.
+                logger.error("call %s: disclosure not recorded: %s", call_id, exc)
+                return
+            await asyncio.sleep(delay)
+
+
+def install(
+    session: VoiceSession, transport: LiveKitTransport, client: ControlPlaneClient, plan: CallPlan, call_token: str
+) -> None:
+    """Wire one call. A browser call has no phone, so none of this applies to it."""
+    if not plan.phone:
+        return
+
+    async def approve(label: str) -> dict[str, Any]:
+        return await client.post_private(
+            f"/calls/{plan.call_id}/transfer", call_token, {"destination": label}
+        )
+
+    transport.approve_transfer = approve
+
+    desk = OptOutDesk(session, client, plan.call_id, call_token)
+    session.tools.register(opt_out.NAME, desk.handle)
+    session.events.subscribe(EventType.TURN_COMPLETED, desk.on_turn)
+
+    async def on_event(event: Event) -> None:
+        if str(event.type) == DISCLOSURE_COMPLETED:
+            await _report_disclosure(client, plan.call_id, call_token)
+
+    session.events.subscribe(None, on_event)
