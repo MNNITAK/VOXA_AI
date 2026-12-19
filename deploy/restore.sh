@@ -46,7 +46,7 @@ finished() {
     esac
   fi
   # In a subshell: without Postgres, psql_db would end this handler.
-  (psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null)
+  [ -n "${STUCK:-}" ] || (psql_db postgres -c "DROP DATABASE IF EXISTS \"$scratch\" WITH (FORCE)" </dev/null)
   [ "$status" != 0 ] && [ -z "$parent" ] || exit "$status"
   if [ "$stage" = preparing ]; then
     tell "Nothing was replaced and nothing was stopped."
