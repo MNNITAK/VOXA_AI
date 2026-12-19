@@ -32,7 +32,7 @@
       "today": "Today",
       "notes": "Notes",
       "tasks": "Tasks",
-      "reminders": "Reminders & wake-ups",
+      "reminders": "Reminders",
       "overnight": "Overnight",
       "connectors": "Connectors",
       "assistant": "Assistant settings",
@@ -54,7 +54,7 @@
       "delete": "Delete account",
       "users": "Users & approvals",
       "dids": "DIDs & registration",
-      "pools": "Global pools & kill switch",
+      "pools": "Pools & kill switch",
       "providers": "Providers & keys",
       "platform-dnc": "Platform DNC",
       "health": "Health",
@@ -241,12 +241,28 @@
   "auth": {
     "signInTitle": "Sign in to Voxa AI",
     "signInBody": "Use your Google account. New here? The same button creates your workspace.",
-    "about": "What is Voxa AI?"
+    "about": "What is Voxa AI?",
+    "legal": "Terms and privacy"
+  },
+  "legal": {
+    "title": "Terms and privacy",
+    "status": "Not published yet",
+    "intro": "Voxa AI does not have published terms of use or a privacy policy yet. They will appear on this page when they are ready.",
+    "meanwhile": "Until then, please know:",
+    "points": {
+      "a": "This is a beta for trying the product. Do not enter confidential information or real customer data.",
+      "b": "You talk to an AI. Speech and text are processed by outside speech and language services.",
+      "c": "Calls and their transcripts are saved in your workspace.",
+      "d": "Exporting your data and deleting your account yourself are not available yet."
+    },
+    "back": "Back to the start"
   },
   "errors": {
     "notFoundTitle": "Page not found",
     "notFoundBody": "The link may be old, or the address mistyped.",
     "crashTitle": "Something went wrong on this page",
-    "crashBody": "Try again, or go back to the home page."
+    "crashBody": "Try again, or go back to the home page.",
+    "adminTitle": "For administrators",
+    "adminBody": "This page is for the people who run Voxa. Nothing here is needed to use your workspace."
   }
 }

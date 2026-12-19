@@ -26,9 +26,6 @@ import { useEffect, useState } from "react";
 
 import { cx } from "@/components/ui";
 
-/** Planned price per minute. The beta itself is free. */
-const RATE = "$0.045";
-
 /** Where every "create an agent" button goes. The gate is the next step. */
 const SIGNUP = "/start/signup";
 
@@ -1327,7 +1324,7 @@ export function Landing() {
                 Free
               </div>
               <div className="mb-6 mt-3 text-[15px] text-[#b3ada3]">
-                No card needed. Daily limits apply. The planned price afterwards is {RATE} a minute.
+                No card needed. Daily limits apply.
               </div>
               <div className="mb-7 flex flex-col gap-2.5">
                 {INCLUDED.map((i) => (
@@ -1416,6 +1413,9 @@ export function Landing() {
                 {label}
               </a>
             ))}
+            <Link href="/legal" className="hover:text-black">
+              Terms and privacy
+            </Link>
             <Link href="/sign-in" className="hover:text-black">
               Sign in
             </Link>

@@ -15,9 +15,12 @@ export function AuthPage({ children }: { children: ReactNode }) {
         <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">{t("signInBody")}</p>
       </div>
       {children}
-      <div className="flex items-center gap-5 text-sm text-[var(--text-muted)]">
+      <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-3 text-sm text-[var(--text-muted)]">
         <Link href="/start" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
           {t("about")}
+        </Link>
+        <Link href="/legal" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
+          {t("legal")}
         </Link>
         <LanguageSwitch />
       </div>
