@@ -40,7 +40,7 @@ from control_plane.db.models import (  # noqa: E402
     UsageLedger,
     Workspace,
 )
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import session_scope  # noqa: E402
 from control_plane.metering import lines  # noqa: E402
 from control_plane.scheduler import claim, dialer, reconciler  # noqa: E402
 from control_plane.scheduler.dialer import Dialer, claim_brief, finish_dials, fire_now  # noqa: E402
@@ -70,7 +70,7 @@ from core.sim import HangUp, LoopClock, ScriptedAgent, ScriptedCaller, in_virtua
 from core.sim.vtime import DEFAULT_START, real_io  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
-from tests.compliance_world import roomy  # noqa: E402
+from tests.compliance_world import clean_slate, roomy  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from tests.gate import SHARED_DID  # noqa: E402
 from tests.gate import allow as open_gate  # noqa: E402
@@ -82,7 +82,7 @@ _numbers = itertools.count(919820000000)
 
 @pytest.fixture(autouse=True)
 async def _ready(monkeypatch):
-    await init_db()
+    await clean_slate()
     await park_other_dials()
     async with system_session() as session:  # lines that earlier tests left busy
         await session.execute(update(Call).where(Call.final_source == "none").values(final_source="reconciled"))

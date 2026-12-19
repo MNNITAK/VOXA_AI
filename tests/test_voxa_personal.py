@@ -16,6 +16,7 @@ from control_plane.scheduler.dialer import Dialer
 from control_plane.sim import fake_telephony
 from core.utils.clock import FakeClock
 from tests.calls import park_other_dials
+from tests.compliance_world import clean_slate, roomy
 from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
 from tests.db import system_session
 from tests.isolation.registry import phone
@@ -282,8 +283,10 @@ async def test_a_stranger_gets_none_of_it():
                 assert (await run(client, call, tool, args))["status"] == "denied"
 
 
-async def test_a_wakeup_asked_for_in_a_call_rings_the_phone():
+async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(monkeypatch):
     """P-6: from the caller's words to the scheduler's dial, on the simulated line."""
+    await clean_slate()
+    roomy(monkeypatch)
     person = await ready_person()
     async with http_client() as client:
         call = await call_of(person, HINDI)
