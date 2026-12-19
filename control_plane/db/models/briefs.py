@@ -79,6 +79,12 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
     spec: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Since when the attempt that is due now has been put off by the gate. The
+    #: grace period of a wake-up counts from here, not from ``next_attempt_at``.
+    deferred_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Lower is dialled first among due briefs: 50 for a call somebody just asked
+    #: for, 100 for the rest. ``personal_self`` goes before all of them.
+    priority: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
     tz: Mapped[str | None] = mapped_column(String(64))
     #: RRULE in ``tz`` for series briefs.
     recurrence: Mapped[str | None] = mapped_column(Text)
