@@ -90,6 +90,7 @@ def advance(det: TurnDetector, ms: float) -> None:
     """Rewind the detector's clocks, standing in for the passage of time."""
     seconds = ms / 1000
     det._last_speech_at -= seconds
+    det._last_word_at -= seconds
     det._turn_started_at -= seconds
     if det._endpoint_pending_since is not None:
         det._endpoint_pending_since -= seconds
