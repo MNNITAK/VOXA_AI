@@ -14,7 +14,7 @@ merged (to `integration`), blocked.
 | W0-2 secure access | `fix/w0-secure-access` | merged | 408 tests, re-review approved; must not deploy without W0-T; F1 pins ENVIRONMENT=production in server compose |
 | W0-T tenancy | `fix/w0-tenancy-followups` (on top of `feat/w0-tenancy`) | changes required | routes/identity approved; guard review: 3 blockers (raw OR fragments, unchecked references, SQL values in flush); also webhook SSRF and sign-up limits |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | planned | after W0-T |
-| W0-4 engine follow-ups | `fix/w0-engine-followups` | in review | 676 tests; needs one real call to confirm answer detection |
+| W0-4 engine follow-ups | `fix/w0-engine-followups` | changes required | blocker: speech recognition idles out during long rings; then needs one real call to confirm answer detection |
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | merged | approved; W0-4 removes the engine-gap xfails and wires answer handling |
 | W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
 | F1 public access | `feat/f1-public-access` | changes required | edge held; 5 blockers in the deploy and rollback scripts; deploy needs domain + Clerk keys |
