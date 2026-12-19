@@ -146,6 +146,7 @@ SCHEDULER_IMPORTS = tuple(
         "db",
         "events",
         "metering",
+        "notify",
         "security",
         "tenancy",
     )

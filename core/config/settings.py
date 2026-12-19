@@ -239,6 +239,12 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     smtp_from: str | None = None
     healthcheck_ping_url: str | None = None
+    #: Days to keep events and webhook deliveries, which hold phone numbers and
+    #: call summaries. 0 keeps them for good.
+    event_retention_days: int = Field(90, ge=0)
+    #: Receipts of provider webhooks. Shorter than a provider's retries would
+    #: let a repeat count twice.
+    webhook_receipt_retention_days: int = Field(180, ge=0)
     backup_gcs_bucket: str | None = None
     admin_telegram_chat_id: str | None = None
     sim_nightly_usd: float = 2.0

@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from control_plane.api import (
     agents,
     analytics,
+    briefs,
     calls,
     campaigns,
     connector_tools,
@@ -46,6 +47,7 @@ from control_plane.api import (
     providers,
     public,
     vad,
+    webhooks,
 )
 from control_plane.api.deps import require_platform_admin, require_service_token, resolve_scope
 
@@ -93,6 +95,10 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "admin_credentials": Mounted(credentials.router, auth="A", prefix=ADMIN_PREFIX),
     "admin_providers": Mounted(providers.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "admin_numbers": Mounted(numbers.admin_router, auth="A", prefix=ADMIN_PREFIX),
+    "admin_events": Mounted(webhooks.admin_router, auth="A", prefix=ADMIN_PREFIX),
+    "briefs": Mounted(briefs.router),
+    "webhooks": Mounted(webhooks.router),
+    "events": Mounted(webhooks.events_router),
     "public": Mounted(public.router, auth="public"),
     "connectors": Mounted(connectors.router),
     "hooks": Mounted(hooks.router, auth="H"),
@@ -117,9 +123,7 @@ class Planned:
 PLANNED_ROUTERS: dict[str, Planned] = {
     # GET /me exists; approval requests, export and deletion do not yet.
     "account": Planned(("/me", "/account"), owner="unassigned"),
-    "briefs": Planned(("/briefs",), owner="F5"),
     "compliance": Planned(("/compliance", "/usage"), owner="F3"),
-    "webhooks": Planned(("/webhooks", "/events"), owner="F5"),
     "personal": Planned(("/personal",), owner="P1"),
     "leads": Planned(("/leads",), owner="C2"),
     "knowledge": Planned(("/knowledge", "/builder"), owner="C2"),

@@ -117,6 +117,14 @@ class MonitorHub:
             workspace_id, {"type": "call_ended", "call_id": call_id, "summary": summary or {}}
         )
 
+    async def publish(self, workspace_id: str, message: dict[str, Any]) -> None:
+        """Send something that is not about one live call, such as a workspace event."""
+        await self._broadcast(workspace_id, message)
+
+    def watches(self, workspace_id: str) -> bool:
+        """Whether any dashboard of this workspace is connected."""
+        return workspace_id in self._subscribers.values()
+
     # -- subscribe (dashboard clients) ------------------------------------
 
     async def subscribe(self, workspace_id: str) -> asyncio.Queue[dict[str, Any]]:

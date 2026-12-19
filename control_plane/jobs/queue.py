@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Job
 from control_plane.db.session import session_scope
+from control_plane.events.outbox import emit
+from control_plane.events.types import EventType
 from control_plane.tenancy.queries import tenant_key
 from control_plane.tenancy.scope import Scope, get_scope, system_scope
 from core.config.enums import JobStatus
@@ -112,6 +114,9 @@ async def claim(
                     job.status, job.finished_at = JobStatus.DEAD, now
                     job.last_error = job.last_error or "the runner died"
                     logger.error("job %s (%s) is dead: %s", job.id, job.kind, job.last_error)
+                    await _report_dead(
+                        session, job.id, job.kind, job.workspace_id, job.attempts, job.last_error, now
+                    )
                     continue
                 job.status, job.attempts = JobStatus.RUNNING, job.attempts + 1
                 job.lease_owner, job.lease_until = owner, now + timedelta(seconds=lease_s)
@@ -129,6 +134,33 @@ async def claim(
     return claimed
 
 
+async def _report_dead(
+    session: AsyncSession,
+    job_id: int,
+    kind: str,
+    workspace_id: str | None,
+    attempts: int,
+    error: str,
+    now: datetime,
+) -> None:
+    """Tell the platform's admins, in the transaction that buries the job."""
+    await emit(
+        session,
+        EventType.SYSTEM_JOB_DEAD,
+        subject_type="job",
+        subject_id=str(job_id),
+        payload={
+            "job_id": job_id,
+            "kind": kind,
+            "workspace_id": workspace_id,
+            "attempts": attempts,
+            # The exception's name. Its message may quote what a customer said.
+            "error": error.partition(":")[0][:80],
+        },
+        occurred_at=now,
+    )
+
+
 async def _update_owned(job: ClaimedJob, **values: Any) -> bool:
     with system_scope("jobs.update"):
         async with session_scope() as session:
@@ -142,7 +174,14 @@ async def _update_owned(job: ClaimedJob, **values: Any) -> bool:
                 )
                 .values(**values)
             )
-            return result.rowcount == 1
+            if result.rowcount != 1:
+                return False
+            if values.get("status") == JobStatus.DEAD:
+                await _report_dead(
+                    session, job.id, job.kind, job.workspace_id, job.attempt, values["last_error"],
+                    values["finished_at"],
+                )
+            return True
 
 
 async def heartbeat(job: ClaimedJob, *, now: datetime, lease_s: float = LEASE_S) -> bool:
@@ -158,7 +197,6 @@ async def fail(job: ClaimedJob, error: str, *, now: datetime) -> bool:
     """Schedule a retry with exponential backoff, or bury the job."""
     error = error[:2000]
     if job.is_last_attempt:
-        # TODO(F5): emit system.job_dead once the event outbox exists.
         logger.error("job %s (%s) is dead after %d attempts: %s", job.id, job.kind, job.attempt, error)
         return await _update_owned(
             job, status=JobStatus.DEAD, finished_at=now, lease_until=None, last_error=error

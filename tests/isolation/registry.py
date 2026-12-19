@@ -30,6 +30,7 @@ Factory = Callable[["AsyncClient"], Awaitable[str]]
 CANARY = "canary-of-a"
 
 _numbers = count(9_100_000_000)
+_delivery_ids = count(7_310_000_000_000_001)
 
 
 def phone() -> str:
@@ -253,6 +254,98 @@ register(
             ("DELETE", f"{API}/calls/{{id}}/vad"),
         ),
         path_params=("call_id",),
+    ),
+)
+
+
+# --------------------------------------------------------------------------- #
+#  Briefs, events and webhooks (F5)
+# --------------------------------------------------------------------------- #
+
+
+async def brief_body(client: AsyncClient, **over: Any) -> dict[str, Any]:
+    return {
+        "kind": "scheduled_intent",
+        "target": {"phone": phone(), "name": CANARY},
+        "agent_id": await create_agent(client),
+        "objective": CANARY,
+        "schedule": {"timezone": "Asia/Kolkata"},
+        **over,
+    }
+
+
+async def create_brief(client: AsyncClient) -> str:
+    """A draft with one attempt. It leaves a ``brief.created`` event."""
+    from control_plane.db.models import BriefAttempt
+
+    made = await client.post(f"{API}/briefs", json=await brief_body(client))
+    assert made.status_code == 201, made.text
+    await _insert(client, BriefAttempt(brief_id=made.json()["id"], attempt_no=1, error=CANARY))
+    return made.json()["id"]
+
+
+async def create_webhook(client: AsyncClient) -> str:
+    made = await client.post(
+        f"{API}/webhooks",
+        json={"url": "https://hooks.example.com/x", "description": CANARY, "event_types": ["*"]},
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+async def create_delivery(client: AsyncClient) -> str:
+    from control_plane.db.models import Event, WebhookDelivery
+
+    webhook = await create_webhook(client)
+    event = await _insert(client, Event(type="task.created", payload={"title": CANARY}))
+    # A long id, so that finding it in an answer means something.
+    row = WebhookDelivery(
+        id=next(_delivery_ids), subscription_id=webhook, event_id=event, status="dead", attempts=6
+    )
+    return str(await _insert(client, row))
+
+
+register(
+    "brief",
+    Resource(
+        factory=create_brief,
+        routes=(
+            ("GET", f"{API}/briefs/{{id}}"),
+            ("PATCH", f"{API}/briefs/{{id}}"),
+            ("GET", f"{API}/briefs/{{id}}/attempts"),
+            *(
+                ("POST", f"{API}/briefs/{{id}}/{action}")
+                for action in ("schedule", "pause", "resume", "cancel", "run-now", "rerun")
+            ),
+        ),
+        listings=(f"{API}/briefs", f"{API}/briefs?status=draft", f"{API}/events"),
+        path_params=("brief_id",),
+        bodies={("PATCH", f"{API}/briefs/{{id}}"): {"version": 1, "objective": "taken over"}},
+    ),
+)
+register(
+    "webhook",
+    Resource(
+        factory=create_webhook,
+        routes=(
+            ("GET", f"{API}/webhooks/{{id}}"),
+            ("PATCH", f"{API}/webhooks/{{id}}"),
+            ("DELETE", f"{API}/webhooks/{{id}}"),
+            ("POST", f"{API}/webhooks/{{id}}/test"),
+            ("GET", f"{API}/webhooks/{{id}}/deliveries"),
+        ),
+        listings=(f"{API}/webhooks",),
+        path_params=("webhook_id",),
+        bodies={("PATCH", f"{API}/webhooks/{{id}}"): {"description": "taken over"}},
+    ),
+)
+register(
+    "webhook_delivery",
+    Resource(
+        factory=create_delivery,
+        routes=(("POST", f"{API}/webhooks/deliveries/{{id}}/redeliver"),),
+        listings=(f"{API}/events?type=task.*",),
+        path_params=("delivery_id",),
     ),
 )
 

@@ -13,6 +13,7 @@ die. Everything they write goes through this module, which holds these rules:
   the status of a call the worker reported as unanswered, because the worker
   only sees that the line closed.
 * Contact and campaign counters move once per call, however often it is written.
+* Events are emitted in the transaction that writes what they report.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs import completion
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -34,6 +36,8 @@ from control_plane.db.models import (
     CampaignContact,
     Workspace,
 )
+from control_plane.events.outbox import emit
+from control_plane.events.types import EventType
 from control_plane.jobs import enqueue
 from control_plane.metering.ledger import upsert_usage
 from control_plane.services import contacts as contact_service
@@ -144,6 +148,38 @@ async def mark_answered(
     call.status = CallStatus.IN_PROGRESS
     if brief is not None and brief.status == BriefStatus.DIALING:
         brief.status = BriefStatus.IN_PROGRESS
+    if news:
+        await emit_call_event(session, EventType.CALL_STARTED, call, at=at)
+
+
+async def emit_call_event(session: AsyncSession, type: EventType, call: Call, *, at: datetime, **more: Any) -> None:
+    """Nothing is said about a redacted call: it carried a verification code."""
+    if call.redacted:
+        return
+    await emit(
+        session,
+        type,
+        subject_type="call",
+        subject_id=call.id,
+        payload={
+            "call_id": call.id,
+            "agent_id": call.agent_id,
+            "brief_id": call.brief_id,
+            "contact_id": call.contact_id,
+            "campaign_id": call.campaign_id,
+            "direction": str(call.direction),
+            "phone_number": call.phone_number,
+            "status": str(call.status),
+            **more,
+        },
+        occurred_at=at,
+    )
+
+
+def _end_event(call: Call) -> EventType:
+    if call.status in UNANSWERED_STATUSES:
+        return EventType.CALL_NOT_ANSWERED
+    return EventType.CALL_FAILED if call.status == CallStatus.FAILED else EventType.CALL_ENDED
 
 
 async def finalise(
@@ -196,6 +232,8 @@ async def finalise(
         bool(transcript) and not (call.sip_status_code and call.sip_status_code >= 300)
     )
 
+    known = None if first else call.status
+    was_over = brief is not None and BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES
     call.final_source, call.finalised_at = source, now
     informed = (
         first
@@ -239,6 +277,23 @@ async def finalise(
     await _record_usage(session, call, attempt, answered=answered, now=now)
     await _advance_campaign(session, call, first=first, now=now)
     await update_contact(session, call, count=first)
+
+    if call.status != known:  # a late report may turn "failed" into a real call
+        await emit_call_event(
+            session,
+            _end_event(call),
+            call,
+            at=now,
+            ended_reason=call.ended_reason,
+            duration_s=call.duration_s,
+            answered_at=call.answered_at.isoformat() if call.answered_at else None,
+            ended_at=call.ended_at.isoformat() if call.ended_at else None,
+        )
+    if brief is not None:
+        if not was_over and BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES:
+            await completion.closed(session, brief, now=now)
+        if call.analysis_status != AnalysisStatus.PENDING:
+            await completion.record_result(session, call, brief, now=now)
     return call
 
 
