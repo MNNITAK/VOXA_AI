@@ -28,13 +28,12 @@
 
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, Sparkles, TriangleAlert } from "lucide-react";
 
 import { FunnelPage } from "@/components/funnel/Steps";
-import { Badge, Button, Field, Input, Spinner, Textarea } from "@/components/ui";
+import { Badge, Button, ButtonLink, Field, Input, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import type { Agent, AgentTemplate } from "@/lib/types";
@@ -144,9 +143,7 @@ export default function BuildPage() {
         title="Nothing to build from"
         lede={loadError ?? "No templates are available. The control plane may not be running."}
       >
-        <Link href="/start">
-          <Button>Back to the start</Button>
-        </Link>
+        <ButtonLink href="/start">Back to the start</ButtonLink>
       </FunnelPage>
     );
   }
@@ -178,15 +175,11 @@ export default function BuildPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <Link href="/credentials">
-              <Button variant="primary">Add a key</Button>
-            </Link>
-            <Link href={`/start/demo?agent=${notReady.id}`}>
-              <Button variant="ghost">
-                Continue anyway
-                <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
-            </Link>
+            <ButtonLink href="/credentials" variant="primary">Add a key</ButtonLink>
+            <ButtonLink href={`/start/demo?agent=${notReady.id}`} variant="ghost">
+              Continue anyway
+              <ArrowRight className="ml-1.5 h-4 w-4" />
+            </ButtonLink>
           </div>
         </div>
       </FunnelPage>

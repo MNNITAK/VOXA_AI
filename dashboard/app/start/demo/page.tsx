@@ -15,7 +15,7 @@ import { ArrowRight } from "lucide-react";
 
 import { FunnelPage } from "@/components/funnel/Steps";
 import { CallPanel } from "@/components/voice/CallPanel";
-import { Button, Spinner } from "@/components/ui";
+import { ButtonLink, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Agent } from "@/lib/types";
 
@@ -31,9 +31,7 @@ function DemoInner() {
   if (!agentId) {
     return (
       <FunnelPage step="demo" title="No agent yet">
-        <Link href="/start/build">
-          <Button>Build one first</Button>
-        </Link>
+        <ButtonLink href="/start/build">Build one first</ButtonLink>
       </FunnelPage>
     );
   }
@@ -57,12 +55,10 @@ function DemoInner() {
 
       <div className="mt-12 flex justify-center">
         {hasCalled ? (
-          <Link href={`/start/configure?agent=${agentId}`}>
-            <Button>
-              Tune it
-              <ArrowRight className="ml-1.5 h-4 w-4" />
-            </Button>
-          </Link>
+          <ButtonLink href={`/start/configure?agent=${agentId}`}>
+            Tune it
+            <ArrowRight className="ml-1.5 h-4 w-4" />
+          </ButtonLink>
         ) : (
           <Link
             href={`/start/configure?agent=${agentId}`}

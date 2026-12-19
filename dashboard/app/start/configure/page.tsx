@@ -10,13 +10,12 @@
 
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { ArrowRight, Check, Upload } from "lucide-react";
 
 import { FunnelPage } from "@/components/funnel/Steps";
-import { Button, Field, Spinner, Textarea } from "@/components/ui";
+import { Button, ButtonLink, Field, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Agent, AgentConfig } from "@/lib/types";
 
@@ -60,9 +59,7 @@ function ConfigureInner() {
   if (!agentId) {
     return (
       <FunnelPage step="configure" title="No agent yet">
-        <Link href="/start/build">
-          <Button>Build one first</Button>
-        </Link>
+        <ButtonLink href="/start/build">Build one first</ButtonLink>
       </FunnelPage>
     );
   }
@@ -93,35 +90,27 @@ function ConfigureInner() {
               {saved ? <Check className="h-4 w-4" /> : null}
               <span className={saved ? "ml-1.5" : ""}>{saved ? "Saved" : "Save"}</span>
             </Button>
-            <Link href={`/start/demo?agent=${agentId}`}>
-              <Button variant="ghost">Test now — free, in the browser</Button>
-            </Link>
+            <ButtonLink href={`/start/demo?agent=${agentId}`} variant="ghost">Test now — free, in the browser</ButtonLink>
           </div>
 
-          {/*
-            Knowledge upload belongs to step 7 (deep crawl → chunking →
-            pgvector), which is behind the paywall. Shown here as a locked
-            affordance rather than a working control: a file picker that
-            silently discards the file would be worse than an honest lock.
-          */}
+          {/* No working control until uploads exist: a file picker that
+              silently discards the file would be worse. */}
           <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-5">
             <div className="flex items-center gap-2 text-[var(--text-dim)]">
               <Upload className="h-4 w-4" />
               <span className="text-sm font-medium">Upload price lists, FAQs, policies</span>
             </div>
             <p className="mt-2 text-sm text-[var(--text-muted)]">
-              Indexed after purchase, alongside a full crawl of your website, so
-              the agent can quote from them on a call.
+              Coming during the beta, so the agent can quote from them on a call.
+              Until then, put prices and hours in the agent&apos;s context.
             </p>
           </div>
 
           <div className="flex justify-end pt-4">
-            <Link href={`/start/trial?agent=${agentId}`}>
-              <Button>
-                Try it on a real phone
-                <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
-            </Link>
+            <ButtonLink href={`/start/trial?agent=${agentId}`}>
+              Try it on a real phone
+              <ArrowRight className="ml-1.5 h-4 w-4" />
+            </ButtonLink>
           </div>
         </div>
       ) : (
