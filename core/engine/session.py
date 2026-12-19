@@ -393,6 +393,9 @@ class VoiceSession:
         self._answered.set()
         self.events.emit(EventType.CALL_ANSWERED)
 
+    async def wait_answered(self) -> None:
+        await self._answered.wait()
+
     def mark_caller_gone(self) -> None:
         """The caller hung up; audio still playing out is no longer heard."""
         self._caller_gone = True

@@ -681,10 +681,12 @@ def test_worker_refuses_a_plan_it_cannot_honour():
 
     base = dict(call_id="c", workspace_id="w", purpose="service", timezone="UTC", phone="")
     _check_supported(CallPlan(**base))
+    _check_supported(CallPlan(**base, first_message="Hello.", extra_context="# This call"))
     for extra in (
         {"mode": "scripted_tts"},
         {"guards": CallGuards(pin_required=True)},
-        {"extra_context": "# This call"},
+        {"tools": [{"name": "x"}]},
+        {"transfer_targets": [{"label": "Asha", "kind": "other"}]},
     ):
         with pytest.raises(CannotRun):
             _check_supported(CallPlan(**base, **extra))

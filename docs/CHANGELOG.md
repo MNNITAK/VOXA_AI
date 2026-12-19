@@ -13,7 +13,12 @@ Newest first.
 - engine: STT cost, by audio streamed (`cost.stt`, `stt_audio_s`).
 - tools: `ToolConfig.json_schema` and `ToolConfig.connector_tool`. Tool names
   that LLM APIs reject (`calendar.create_event`) are mapped to safe ones.
-- briefs: `CallPlan.from_wire()` for workers.
+- briefs: `CallPlan.from_wire()`, used by the worker, ignores unknown fields.
+- worker: acts on the plan's `first_message` and `extra_context` instead of
+  refusing the call.
+- worker: a dialled call whose `sip.callStatus` is not `active` within 45 s is
+  hung up and reported failed, and so is one that closes before the answer
+  (it was `completed`). Audio alone (ringback) is not an answer.
 
 ### Changed (W0-4 engine follow-ups)
 - prompt: a `# Non-negotiable` section (AI honesty, no invented facts) always
@@ -38,6 +43,7 @@ Newest first.
 - calls: `overrides.variables` was dropped by `launch()`. Precedence is agent,
   contact, per-call, override, and each source is coerced on its own. Inbound
   calls store coerced variables.
+
 ### Changed (W0-2 secure access)
 - **Breaking, deploy together:** the control plane and the worker must be the
   same version. LiveKit job metadata is now only `{call_id, call_token}`; the

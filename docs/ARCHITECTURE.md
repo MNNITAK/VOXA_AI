@@ -111,7 +111,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 
 | ID | Fix |
 |---|---|
-| E1 **Done** | **Hold the idle clock until answered and media is ready.** The monitor loop sends no prompts until `session.answered_at` (epoch seconds) is set by `session.mark_answered()`: the transport calls it on `sip.callStatus=="active"`, and the first inbound media does it for web/inbound calls. Outbound sessions are built with `await_answer=True`, which also holds the greeting and drops early media. `mark_answered()` calls `mark_agent_active()`. Ring time does not count towards `max_call_duration_s`. Test: a 25 s ring before answer produces no prompt. |
+| E1 **Done** | **Hold the idle clock until answered and media is ready.** The monitor loop sends no prompts until `session.answered_at` (epoch seconds) is set by `session.mark_answered()`: the transport calls it on `sip.callStatus=="active"`, and the first inbound media does it for web/inbound calls. Outbound sessions are built with `await_answer=True`, which also holds the greeting and drops early media; audio alone never counts as an answer there. If the status is not `active` within 45 s of the worker being ready (`ANSWER_TIMEOUT_S`), the worker deletes the room and reports the call `failed` with the last status seen, as it does when the line closes before the answer; W0-3 turns that report into `not_answered`. `mark_answered()` calls `mark_agent_active()`. Ring time does not count towards `max_call_duration_s`. Test: a 25 s ring before answer produces no prompt. |
 | E2 **Done** | **Non-overridable honesty rule.** `build_system_prompt` appends a final `# Non-negotiable` section *after* `extra_context` and operator text: "Never claim to be human; if asked, say you are an AI assistant. Never invent facts; offer to confirm and call back." Tests assert it is the last section, even when the operator prompt contradicts it. Text added mid-call (`add_system_note()`, language directives) goes above it through `append_to_prompt()`. |
 | E3 **Done** | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced before merging (`merge_variables()`). Today a single bad source poisons the whole merge. |
 | E4 **Done** | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
@@ -350,10 +350,10 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
    - The row is committed before dispatch, because the worker reads it from another connection.
    - LiveKit job metadata is `{call_id, call_token}` only. The version is in the plan (`v`).
    - The worker fetches `GET /internal/v1/calls/{id}/plan` (service token + call token) while the phone rings.
-   - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
    - Calls without a brief (legacy `launch()`, web, inbound) get a plan from `services/plans.py`, with `direction` set. `POST /internal/v1/numbers/inbound/resolve` returns `{call_id, call_token, plan}` to save a round trip.
    - A worker that cannot get a plan, or gets one setting a field it does not support, reports the call failed and deletes the room so nobody is left in silence.
-4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards.
+   - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
+4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own. Plans that set `mode`, `guards`, `tools` or `transfer_targets` are still refused.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
 ```

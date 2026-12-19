@@ -85,6 +85,8 @@ class LiveKitTransport:
         self._tasks: list[asyncio.Task[Any]] = []
         self._closed = False
         self._caller_left = asyncio.Event()
+        #: The last ``sip.callStatus`` seen, for the log when nobody answers.
+        self.sip_status: str | None = None
 
     # ------------------------------------------------------------------ #
     #  Setup
@@ -117,7 +119,9 @@ class LiveKitTransport:
             lambda _changed, participant: self._check_answered(participant),
         )
 
-        # A caller may already be in the room before we subscribed.
+        # A caller may already be in the room, or even have answered, before we
+        # subscribed. Nothing is awaited between subscribing and this loop, so
+        # no change can fall between the two.
         for participant in self.room.remote_participants.values():
             self._check_answered(participant)
             for publication in participant.track_publications.values():
@@ -130,9 +134,18 @@ class LiveKitTransport:
         """Start the conversation once the SIP leg is answered.
 
         LiveKit adds the callee to the room while the phone still rings, and
-        moves ``sip.callStatus`` from ``dialing``/``ringing`` to ``active``.
+        moves ``sip.callStatus`` from ``dialing`` to ``active``. Audio is no
+        sign of an answer: the ringback tone arrives as audio too. (On calls we
+        did not dial, the session takes the first audio as the answer itself.)
         """
-        if participant.attributes.get("sip.callStatus") == "active":
+        status = participant.attributes.get("sip.callStatus")
+        if status:
+            self.sip_status = status
+            # Known from here on, so that a callee who declines, and never sends
+            # audio, is still noticed leaving.
+            if self.participant_identity is None:
+                self.participant_identity = participant.identity
+        if status == "active":
             self.session.mark_answered()
 
     # ------------------------------------------------------------------ #
@@ -154,9 +167,6 @@ class LiveKitTransport:
         logger.info(
             "call %s: receiving audio from %s", self.session.call_id, participant.identity
         )
-        if "sip.callStatus" not in participant.attributes:
-            # Not a ringing phone: a caller who sends audio is on the call.
-            self.session.mark_answered()
         self._tasks.append(
             asyncio.create_task(self._input_pump(track), name="lk-input")
         )

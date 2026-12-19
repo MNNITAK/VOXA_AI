@@ -52,7 +52,7 @@ class ControlPlaneClient:
 
     async def fetch_plan(self, call_id: str, call_token: str) -> CallPlan:
         body = await self._request("GET", f"/calls/{call_id}/plan", call_token=call_token)
-        return CallPlan.model_validate(body)
+        return CallPlan.from_wire(body)
 
     async def fetch_credentials(self) -> dict[str, str]:
         """Provider id → key."""
@@ -81,7 +81,7 @@ class ControlPlaneClient:
             },
             retry=False,
         )
-        return CallPlan.model_validate(body["plan"]), body["call_token"]
+        return CallPlan.from_wire(body["plan"]), body["call_token"]
 
     async def report_ended(self, call_id: str, call_token: str, result: dict[str, Any]) -> None:
         await self._request(

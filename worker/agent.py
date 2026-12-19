@@ -52,6 +52,16 @@ logger = logging.getLogger("worker")
 SHUTDOWN_GRACE_S = 2.0
 
 
+#: How long a dialled phone may go without being answered, counted from when the
+#: worker is ready. Longer than the dial's own 30 s ringing timeout
+#: (ARCHITECTURE §5.2), so it only ends calls nothing else has ended.
+ANSWER_TIMEOUT_S = 45.0
+
+
+class NotAnswered(Exception):
+    """A call we dialled ended, or ran out of time, before it was answered."""
+
+
 class CannotRun(Exception):
     """This job must not become a call. The message says why."""
 
@@ -76,7 +86,7 @@ def _parse_job(metadata: str | None) -> tuple[str, str] | None:
 
 #: Plan fields this worker does not act on yet. Each changes what may be said on
 #: the call, so a plan that sets one is refused instead of running without it.
-_UNSUPPORTED = ("mode", "guards", "extra_context", "first_message", "tools", "transfer_targets")
+_UNSUPPORTED = ("mode", "guards", "tools", "transfer_targets")
 
 
 def _check_supported(plan: CallPlan) -> None:
@@ -155,6 +165,8 @@ async def _prepare(
         config = AgentConfig.model_validate(plan.agent_config)
         if plan.variables:
             config.variables = merge_variables(config.variables, plan.variables)
+        if plan.first_message is not None:
+            config.first_message = plan.first_message
         return plan, call_token, config, await client.fetch_credentials()
     except Exception as exc:
         # The call exists and will not run, so its record should say so. Except
@@ -222,8 +234,17 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         config=config,
         credentials=resolver,
         phone_number=plan.phone or None,
-        metadata=plan.metadata,
+        # The time tool reads the zone from here.
+        metadata={"timezone": plan.timezone, **plan.metadata},
         direction=plan.direction,
+        extra_context=plan.extra_context,
+        # The plan's flag is about the plan's message, never the agent's own.
+        first_message_interruptible=(
+            plan.first_message is None or plan.first_message_interruptible
+        ),
+        # Dialled calls are dispatched before they ring; the transport reports
+        # the answer. Inbound and browser callers are already there.
+        await_answer=plan.direction == "outbound",
     )
 
     transport = LiveKitTransport(
@@ -249,18 +270,30 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         caller_gone = asyncio.create_task(transport.wait_for_caller_hangup())
         engine_done = asyncio.create_task(_wait_until_closed(session))
 
-        done, pending = await asyncio.wait(
-            {caller_gone, engine_done}, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        ending = {caller_gone, engine_done}
+
+        try:
+            if plan.direction == "outbound":
+                await _wait_until_answered(session, transport, ending)
+            done, _ = await asyncio.wait(ending, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in ending:
+                task.cancel()
+            await asyncio.gather(*ending, return_exceptions=True)
 
         if caller_gone in done and session.state.value not in ("ending", "ended"):
             status = CallStatus.COMPLETED
             logger.info("call %s: caller disconnected", call_id)
         else:
             status = session.status
+
+    except NotAnswered as exc:
+        logger.error("call %s: %s; hanging up", call_id, exc)
+        status = CallStatus.FAILED
+        error = str(exc)
+        # Somebody may be on the line after all, hearing nothing.
+        with contextlib.suppress(Exception):
+            await lkapi.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))
 
     except Exception as exc:  # noqa: BLE001
         logger.exception("call %s: failed", call_id)
@@ -294,6 +327,24 @@ async def entrypoint(ctx: agents.JobContext) -> None:
             session.metrics.duration_s,
             session.metrics.cost.total,
         )
+
+
+async def _wait_until_answered(
+    session: VoiceSession, transport: LiveKitTransport, ending: set[asyncio.Task[Any]]
+) -> None:
+    """Return once the call is answered; raise if it ends or times out before that."""
+    answered = asyncio.create_task(session.wait_answered())
+    try:
+        done, _ = await asyncio.wait(
+            {answered, *ending}, timeout=ANSWER_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        answered.cancel()
+    status = f"sip.callStatus: {transport.sip_status or 'never reported'}"
+    if not done:
+        raise NotAnswered(f"not answered within {ANSWER_TIMEOUT_S:.0f} s ({status})")
+    if session.answered_at is None and transport.caller_gone:
+        raise NotAnswered(f"the line closed before it was answered ({status})")
 
 
 async def _wait_until_closed(session: VoiceSession) -> None:
