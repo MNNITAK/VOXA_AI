@@ -4,6 +4,41 @@ Newest first.
 
 ## Unreleased
 
+### Added (F2 scheduler)
+- A `scheduler` service places every call, 512 MB. The control plane no longer
+  does under Docker Compose. It is healthy only while all its loops work, and
+  pings `HEALTHCHECK_PING_URL`.
+- Calls with `scheduled_at` are placed when their time comes. Nothing did before.
+  Old ones without a brief end as `expired`; 0009 made drafts of them.
+- Briefs are dialled by priority, people's own calls first, with half of
+  `MAX_CONCURRENT_CALLS` kept for those and at most 3 per workspace in one round.
+- Retries with backoff inside calling hours, recurrence across clock changes, and
+  cancel at any moment of a dial (`briefs/cancel.py`).
+- api: `POST /briefs/{id}/run-now` dials at once, also outside the brief's own window
+  (`scheduler.dialer.fire_now()`). Cancelling a brief again hangs up again.
+- events: `brief.dialing`; `brief.completed` once per brief, after its last call.
+- Migration 0014: `call_briefs.priority`, `deferred_since`, `failing_since`,
+  `occurrence_at` and `series_version`, `brief_attempts.refused_at`.
+- Editing, pausing or cancelling a series reaches the call already made for it,
+  as the table in ARCHITECTURE §5.5 says. None is dropped without a notice.
+- The health ping also stops when the job, notification, event, webhook or
+  retention loop hangs. LiveKit being away no longer holds up the reconciler.
+- Workspaces take turns for free lines. Browser and inbound calls leave the
+  personal reserve alone too, and are refused when the other lines are busy.
+- Wake-ups the carrier has no channel for are tried again for 15 minutes.
+- The AI disclosure is spoken in every language an agent can speak. Calls of
+  workspaces that are not approved end after 5 minutes.
+
+### Changed (F2 scheduler)
+- api: `scheduled_at` on `POST /calls` needs a UTC offset. The dashboard sends one.
+- `MAX_CONCURRENT_CALLS` (25) is enforced.
+
+### Fixed (F2 scheduler)
+- deploy: a rollback stops, or names, services the older release does not have.
+- logs: database and validation errors no longer quote rows or brief contents.
+- worker: a call the engine gave up just before the line closed unanswered left a
+  second report behind, which could be delivered first.
+
 ### Changed (F5 follow-ups)
 - jobs: the most urgent first, then workspaces take turns, so one's backlog
   never delays another's. Finished jobs are deleted after `JOB_RETENTION_DAYS` (30).
@@ -14,6 +49,7 @@ Newest first.
 - webhooks: the limit of 3 requests per workspace holds over all processes, and an
   outage on our side no longer switches endpoints off.
 - migration 0016.
+
 ### Added (W0-4 engine follow-ups)
 - engine: `VoiceSession(await_answer=)` with `mark_answered()` / `answered_at`.
   While the phone rings nothing is spoken, heard or timed.
@@ -85,7 +121,7 @@ Newest first.
 
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
-  presets), `/webhooks…`, `/events`, `/admin/events`. No route dials.
+  presets), `/webhooks…`, `/events`, `/admin/events`. Only run now dials.
 - briefs: a finished call is judged against its brief's goal, fields and price
   limit, and `on_complete` actions run once each.
 - events: outbox in the same transaction as the change, without PINs, keys or

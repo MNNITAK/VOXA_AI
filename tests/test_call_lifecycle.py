@@ -1,6 +1,6 @@
 """One phone rings once, and every call ends with the right record (§5.2, §5.3, §5.7).
 
-The dial runs for real - job, gate, permit, database journal - against
+The dial runs for real - brief, gate, permit, database journal - against
 ``FakeTelephony``, which counts how often a phone rang.
 """
 
@@ -11,6 +11,7 @@ import itertools
 import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 
@@ -155,6 +156,10 @@ async def age(call_id: str, seconds: float) -> None:
         for name in ("created_at", "started_at", "last_heartbeat_at"):
             if value := getattr(call, name):
                 setattr(call, name, value - delta)
+        if call.brief_id:
+            brief = await session.get(CallBrief, call.brief_id)
+            if brief.next_attempt_at:
+                brief.next_attempt_at -= delta
         if call.attempt_id:
             attempt = await session.get(BriefAttempt, call.attempt_id)
             for name in ("lease_until", "sip_requested_at"):
@@ -172,8 +177,13 @@ class Rooms:
     async def room_exists(self, room_name: str) -> bool | None:
         return self.exists
 
-    async def hangup(self, room_name: str) -> None:
+    async def hangup(self, room_name: str) -> bool:
         self.deleted.append(room_name)
+        return True
+
+    def deletions_for(self, call_id: str) -> int:
+        """The reconciler also deletes the rooms of other tests' cancelled calls."""
+        return self.deleted.count(f"call-{call_id[:12]}")
 
 
 # --------------------------------------------------------------------------- #
@@ -224,7 +234,8 @@ async def test_the_sip_outcome_decides_who_a_campaign_calls_again(outcome, statu
     assert call.answered_at is None and call.ended_at is not None and call.duration_s == 0
     assert (attempt.state, attempt.call_status, attempt.sip_status_code) == ("ended", status, code)
     assert (brief.status, brief.failure_reason) == ("failed", status.upper())
-    assert await ledger(call_id) == {"calls": 1, "seconds": 0, "usd": 0}
+    refused = code == 503  # at once: no channel was free and nothing rang
+    assert await ledger(call_id) == {"calls": 0 if refused else 1, "seconds": 0, "usd": 0}
 
     campaign, contact = await campaign_rows(campaign_id)
     assert contact.status == ("queued" if retried else status)
@@ -280,7 +291,7 @@ async def test_a_dialer_crash_never_rings_twice_and_always_ends_the_call(point, 
                 await dial(call_id)
         assert len(fake.sip_requests) == rang
 
-        # The job's lease runs out and another dialer picks the call up.
+        # Another dialer looks at it.
         await dial(call_id, owner="second")
         assert len(fake.sip_requests) == rang
 
@@ -300,7 +311,7 @@ async def test_a_dialer_crash_never_rings_twice_and_always_ends_the_call(point, 
     # Unknown counts as an attempt; nothing dialled costs nothing.
     assert (await ledger(call_id)).get("calls", 0) == (state != "abandoned")
     if state != "ended":
-        assert rooms.deleted == [f"call-{call_id[:12]}"]
+        assert rooms.deletions_for(call_id) == 1
 
     # Only a person who was certainly not reached is called again.
     _, contact = await campaign_rows(campaign_id)
@@ -427,7 +438,7 @@ async def test_a_refused_dial_is_recorded_and_not_retried(monkeypatch):
     assert (await campaign_rows(campaign_id))[1].status == "failed"
 
 
-async def test_the_stored_plan_and_job_hold_no_call_token():
+async def test_the_stored_plan_holds_no_call_token():
     call_id = await launch()
     with fake_telephony() as fake:
         await dial(call_id)
@@ -435,11 +446,6 @@ async def test_the_stored_plan_and_job_hold_no_call_token():
         token = room.plan.call_token
     call, _, _ = await rows(call_id)
     assert token and "call_token" not in call.call_metadata["plan"]
-    async with system_session() as session:
-        payload = (
-            await session.execute(select(Job.payload).where(Job.idempotency_key == f"{WS}:dial:{call_id}"))
-        ).scalar_one()
-    assert payload == {"call_id": call_id}
 
 
 # --------------------------------------------------------------------------- #
@@ -751,7 +757,8 @@ async def test_a_worker_that_still_beats_keeps_its_room(monkeypatch):
     for exists in (None, False):
         rooms = Rooms(exists=exists)
         await reconcile_once(rooms=rooms)
-        assert (await rows(call_id))[0].final_source == "none" and rooms.deleted == []
+        assert (await rows(call_id))[0].final_source == "none"
+        assert rooms.deletions_for(call_id) == 0
     await age(call_id, 100)
     await reconcile_once(rooms=Rooms(exists=None))
     assert (await rows(call_id))[0].ended_reason == "unknown_outcome"
@@ -887,8 +894,8 @@ async def test_two_calls_to_a_new_number_share_one_contact():
 
 
 async def test_a_lost_lease_stops_the_old_dialer():
-    clock = FakeClock(now())
     call_id = await launch()
+    clock = FakeClock(now())
     seen = {}
 
     async def capture(permit, plan, journal, *, clock):
@@ -926,18 +933,48 @@ async def test_the_background_loops_dial_queued_calls_and_stop():
     assert (await rows(call_id))[0].status == "busy"
 
 
-async def test_a_dial_job_that_runs_again_does_not_dial_again():
+async def test_the_background_loops_send_notices_while_every_other_job_is_stuck(monkeypatch):
     from control_plane.jobs import queue
-    from control_plane.scheduler.loop import dial_runner
+    from control_plane.notify import NOTIFY_JOB
+    from control_plane.scheduler import loop
 
+    sent, stuck, release, stop = asyncio.Event(), asyncio.Semaphore(0), asyncio.Event(), asyncio.Event()
+    mark = uuid4().hex
+
+    async def hang(job):
+        stuck.release()
+        await release.wait()
+
+    async def send(job):
+        if job.payload.get("mark") == mark:
+            sent.set()
+
+    monkeypatch.setattr(loop, "JOB_HANDLERS", {mark: hang})
+    monkeypatch.setattr(loop, "run_notify_job", send)
+
+    async def add(kind, n):
+        with with_scope(WS):
+            async with session_scope() as session:
+                await queue.enqueue(session, kind, {"mark": mark}, key=f"{mark}:{n}", run_at=now(), priority=1)
+
+    for n in range(loop.JOB_SLOTS):
+        await add(mark, n)
+    running = asyncio.create_task(loop.run_background(stop))
+    try:
+        for _ in range(loop.JOB_SLOTS - 1):  # one workspace never gets the last slot
+            await asyncio.wait_for(stuck.acquire(), 30)
+        await add(NOTIFY_JOB, "notice")
+        await asyncio.wait_for(sent.wait(), 30)
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.wait_for(running, 30)
+
+
+async def test_a_call_that_was_dialled_is_not_due_again():
     call_id = await launch()
     await park_other_dials(call_id)
     with fake_telephony() as fake:
-        await dial_runner().drain()
-        dialled = len(fake.sip_requests)
-        async with system_session() as session:
-            key = f"{WS}:dial:{call_id}"
-            await session.execute(update(Job).where(Job.idempotency_key == key).values(status="queued"))
-        assert await dial_runner().drain() == 1
-        assert len(fake.sip_requests) == dialled
-    assert queue.LEASE_S < dialer.LEASE_S
+        await dialer.Dialer().drain()
+        await dialer.Dialer().drain()
+        assert len(fake.sip_requests) == 1

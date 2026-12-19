@@ -24,7 +24,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -397,11 +397,16 @@ class WebhookSender:
         self._turn = itertools.count(1)
         self._slow: set[str] = set()
 
-    async def run(self, stop: asyncio.Event) -> None:
+    async def run(self, stop: asyncio.Event, *, alive: Callable[[], None] = lambda: None) -> None:
+        """``alive`` is called after every pass, unless all slots are stuck."""
+        before: set[asyncio.Task[None]] = set()
         while not stop.is_set():
             started = 0
             try:
                 started = await self._start_due()
+                if len(self._running) < self.slots or set(self._running) != before:
+                    alive()
+                before = set(self._running)
             except Exception:  # noqa: BLE001 - the database may be away for a while
                 logger.exception("could not claim webhook deliveries")
             if started and len(self._running) < self.slots:

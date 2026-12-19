@@ -16,6 +16,9 @@ RINGING_TIMEOUT_S = 30.0
 #: nothing about the person and never replaces a report that does.
 REQUEST_TERMINATED = 487
 
+#: The carrier had no capacity for the call: too many requests, or no free channel.
+CONGESTION_CODES = frozenset({429, 503})
+
 ANSWERED = "answered"
 
 #: The callee was reached, or at least rung, and did not pick up.

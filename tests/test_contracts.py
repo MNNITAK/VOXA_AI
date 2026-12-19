@@ -196,7 +196,7 @@ async def test_stub_gate_allows_and_audits(db):
     assert ReasonCode("ON_DNC") is ReasonCode.ON_DNC
 
 
-async def test_legacy_launch_is_audited(client):
+async def test_a_launch_is_audited(client):
     from core.config.schemas import AgentConfig
 
     config = AgentConfig(name="Contract", goal="Confirm the appointment.")
@@ -214,7 +214,7 @@ async def test_legacy_launch_is_audited(client):
         rows = (
             await session.execute(select(ComplianceAudit).where(ComplianceAudit.call_id == call_id))
         ).scalars().all()
-    assert [r.actor for r in rows] == ["api:legacy_launch"]
+    assert [r.actor for r in rows] == ["api:launch"]
 
 
 # --------------------------------------------------------------------------- #

@@ -67,7 +67,7 @@ case "$*" in
   "inspect -f {{.Config.Image}} {{if"*)
     image=voxa-ai-app; [ "$last" != dashboard ] || image=voxa-ai-dashboard
     echo "$image:$(cat "$FAKE/up/$last") healthy" ;;
-  "ps "*Label*) printf 'postgres\\ncontrol-plane\\n' ;;
+  "ps "*Label*) printf 'postgres\\ncontrol-plane\\n%s' "$FAKE_EXTRA" ;;
   "ps "*) ;;
   "inspect -f {{range .Mounts"*) echo "$pg" ;;
   inspect*) echo old-image ;;
@@ -384,13 +384,17 @@ def test_the_old_setup_is_never_touched_by_routine_scripts(server, command, stat
     assert not [call for call in server.calls() if any(word in f"{call} " for word in CHANGING)]
 
 
+STARTS = ("control-plane", "worker", "scheduler", "dashboard", "caddy")
+
+
 def test_deploy_order(server) -> None:
-    """Worker stops first and starts after the control plane; the backup precedes the migration."""
+    """Nothing dials while the worker is down; the backup precedes the migration."""
     result = server.deploy()
     _ok(result)
-    steps = ["build control-plane dashboard", "stop worker", "stop control-plane dashboard", "pg_dump"]
+    steps = ["build control-plane dashboard", "stop scheduler", "stop worker"]
+    steps += ["stop control-plane dashboard", "pg_dump"]
     steps += ["run --rm -T migrate"]
-    steps += [f"--wait-timeout 180 {name}" for name in ("control-plane", "worker", "dashboard", "caddy")]
+    steps += [f"--wait-timeout 180 {name}" for name in STARTS]
     calls = server.calls()
     found = [next(i for i, call in enumerate(calls) if step in call) for step in steps]
     assert found == sorted(found)
@@ -431,6 +435,28 @@ def test_rollback_returns_to_the_last_release_that_worked(server, again) -> None
     assert "no earlier release" in server.run("rollback.sh", answers="rollback\n").stderr
 
 
+def test_a_rollback_stops_what_the_older_release_does_not_know(server) -> None:
+    """Its scheduler would go on dialling."""
+    compose = server.root / "docker-compose.yml"
+    new = compose.read_text()
+    _ok(server.deploy())
+    (server.fake / "up" / "dialler").write_text("x")
+    server.commit()
+    _ok(server.deploy())
+    _ok(server.run("rollback.sh", answers="rollback\n", FAKE_EXTRA="dialler\n"))
+    assert "[" + server.release + "] stop dialler" in server.calls()
+
+    compose.write_text(new + "# a release with other compose files\n")
+    server.git("add", "-A")
+    server.commit()
+    _ok(server.deploy())
+    server.forget_calls()
+    told = server.run("rollback.sh", answers="rollback\n", FAKE_EXTRA="dialler\n").stderr
+    assert "git switch --detach" in told and told.rstrip().endswith("stop dialler")
+    assert "dialler" not in server.run("rollback.sh", answers="rollback\n").stderr
+    assert not [call for call in server.calls() if " stop " in call]
+
+
 def test_rollback_restores_the_dump_from_before_the_schema_change(server) -> None:
     """Also when the deploy right before the rollback was a second try on the new schema."""
     _ok(server.deploy())
@@ -458,7 +484,7 @@ def test_a_failed_backup_brings_the_running_release_back(server) -> None:
     assert result.returncode != 0
     assert "CALLS ARE DOWN" in result.stderr and "was started again" in result.stderr
     started = [call for call in server.calls() if "--wait-timeout" in call]
-    assert len(started) == 4 and all(call.startswith(f"[{server.release}]") for call in started)
+    assert len(started) == len(STARTS) and all(call.startswith(f"[{server.release}]") for call in started)
     assert server.running == server.release
     assert not [call for call in server.calls() if " migrate" in call]
 
@@ -809,7 +835,7 @@ def test_rollback_saves_the_data_after_the_last_write(upgraded) -> None:
     calls = upgraded.calls()
     dumped = next(i for i, call in enumerate(calls) if "pg_dump" in call)
     stopped = [i for i, call in enumerate(calls) if "] stop " in call]
-    assert len(stopped) == 5 and stopped[3] < dumped < stopped[4] and "PG" in calls[stopped[4]]
+    assert len(stopped) == 6 and stopped[4] < dumped < stopped[5] and "PG" in calls[stopped[5]]
 
 
 @pytest.mark.parametrize("signal", SIGNALS)

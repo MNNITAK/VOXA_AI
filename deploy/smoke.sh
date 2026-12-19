@@ -43,7 +43,7 @@ done
 
 # What runs, and whether it is one release in good health.
 release="$(env_get VOXA_RELEASE)"
-for service in control-plane worker dashboard; do
+for service in control-plane worker scheduler dashboard; do
   image=voxa-ai-app
   [ "$service" != dashboard ] || image=voxa-ai-dashboard
   check "$service runs release ${release:-?} and is healthy" "$image:$release healthy" \

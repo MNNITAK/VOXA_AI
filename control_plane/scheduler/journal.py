@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import lifecycle
+from control_plane.briefs import lifecycle, settle
 from control_plane.compliance.permit import DialPermit
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
@@ -129,7 +129,7 @@ class DatabaseJournal:
         call_status: str,
         sip_status_code: int | None,
     ) -> None:
-        now = self.clock.now()
+        now = self.clock.now()  # when the response came
         with with_scope(self.workspace_id):
             async with session_scope() as session:
                 if answered:
@@ -142,6 +142,11 @@ class DatabaseJournal:
                     # The worker heard somebody. Its report says how the call ended.
                     logger.error("call %s: SIP %s after it was answered", self.call_id, sip_status_code)
                     return
+                if call is not None and attempt is not None and settle.was_refused(
+                    call, attempt, sip_status_code, at=now
+                ):
+                    attempt.refused_at = now
+                    await session.flush()
                 await lifecycle.finalise(
                     session,
                     self.call_id,

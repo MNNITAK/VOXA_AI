@@ -23,6 +23,7 @@ from control_plane.briefs import service
 from control_plane.briefs.presets import PRESETS, Preset
 from control_plane.db.models import BriefAttempt, CallBrief
 from control_plane.db.session import get_session
+from control_plane.scheduler.dialer import fire_now
 from control_plane.tenancy.queries import NotFound, require_scoped
 from core.briefs.contract import (
     BriefConstraints,
@@ -314,8 +315,13 @@ async def cancel_brief(brief_id: str, session: AsyncSession = Depends(get_sessio
 
 @router.post("/{brief_id}/run-now", response_model=BriefDetail)
 async def run_brief_now(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
-    """Make it due now. The compliance gate still decides whether it is dialled."""
-    return await _steer(session, service.run_now(session, brief_id))
+    """Dial it now, outside its own window too. The compliance gate still decides,
+    and with every line busy it waits for the next free one."""
+    brief = await _steer(session, service.run_now(session, brief_id))
+    await session.commit()
+    await fire_now(brief_id)
+    await session.refresh(brief)
+    return brief
 
 
 @router.post("/{brief_id}/rerun", response_model=BriefDetail, status_code=status.HTTP_201_CREATED)

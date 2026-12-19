@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 Kind = Literal["started", "not-answered", "ended", "heartbeat"]
 
+#: How a call ended. Only one of them may reach the control plane.
+_FINAL = {"not-answered": "ended", "ended": "not-answered"}
+
 #: A long call's record is large; the control plane answers after its commit.
 TIMEOUT_S = 15.0
 RETRY_DELAYS_S = (1.0, 3.0, 9.0)
@@ -55,7 +58,9 @@ class Delivery:
         self._transport = transport
 
     def hold(self, call_id: str, call_token: str, kind: Kind, body: dict[str, Any]) -> None:
-        """Spool a report without sending it. A later :meth:`send` of its kind replaces it.
+        """Spool a report without sending it. A later :meth:`send` of its kind replaces
+        it, and so does one of the other way to end: the line may close unanswered
+        after the engine gave up.
 
         If this process dies first, a later worker sends what is here.
         """
@@ -116,6 +121,8 @@ class Delivery:
                 os.fsync(file.fileno())
             path = self.spool_dir / f"{report['call_id']}.{report['kind']}.json"
             os.replace(temporary, path)
+            if other := _FINAL.get(report["kind"]):
+                path.with_name(f"{report['call_id']}.{other}.json").unlink(missing_ok=True)
             return path
         except (OSError, TypeError, ValueError) as exc:
             logger.error("call %s: could not spool the report: %s", report["call_id"], exc)

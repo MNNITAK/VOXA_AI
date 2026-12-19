@@ -39,6 +39,7 @@ from control_plane.events.outbox import emit  # noqa: E402
 from control_plane.events.types import EventType  # noqa: E402
 from control_plane.jobs import ClaimedJob, queue  # noqa: E402
 from control_plane.main import app  # noqa: E402
+from control_plane.scheduler.dialer import finish_dials  # noqa: E402
 from control_plane.sim import fake_telephony  # noqa: E402
 from core.briefs.contract import BriefCreate  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
@@ -92,19 +93,26 @@ async def types(me, *skip) -> list[str]:
 # -- create ------------------------------------------------------------------------
 
 
-async def test_creating_and_scheduling_write_rows_and_never_dial(client, me, body):
+async def test_only_run_now_dials_and_once(client, me, body):
     with fake_telephony() as fake:
         draft = await client.post(API, json=body())
         assert draft.status_code == 201, draft.text
         assert (draft.json()["status"], draft.json()["next_attempt_at"]) == ("draft", None)
         path = f"{API}/{draft.json()['id']}"
-        for action in ("schedule", "schedule", "run-now"):
+        for action in ("schedule", "schedule"):
             answer = await client.post(f"{path}/{action}")
             assert (answer.status_code, answer.json()["status"]) == (200, "scheduled")
         assert answer.json()["next_attempt_at"]
         assert fake.sip_requests == [] and not fake.rooms
-    assert await me.rows(Call) == [] and await me.rows(BriefAttempt) == [] and await me.rows(Job) == []
-    assert await types(me) == ["brief.created", "brief.scheduled", "brief.scheduled"]
+        assert await me.rows(Call) == [] and await me.rows(BriefAttempt) == [] and await me.rows(Job) == []
+        for _ in range(3):
+            answer = await client.post(f"{path}/run-now")
+            assert answer.status_code == 200 and answer.json()["status"] in ("dialing", "in_progress")
+        await finish_dials()
+        assert len(fake.sip_requests) == 1
+    assert await types(me, "call.started") == [
+        "brief.created", "brief.scheduled", "brief.scheduled", "brief.dialing",
+    ]
 
 
 async def test_an_idempotency_key_makes_one_brief(client, me, body):
@@ -349,7 +357,7 @@ async def test_cancel_stops_whatever_the_brief_is_doing_once(client, me, body):
             answer = await client.post(f"{API}/{brief_id}/cancel")
             assert (answer.status_code, answer.json()["status"]) == (200, "cancelled")
     (call,) = await me.rows(Call)
-    assert (call.id, call.status, call.ended_reason) == (call_id, "canceled", "operator_hangup")
+    assert (call.id, call.status, call.ended_reason) == (call_id, "canceled", "cancelled")
     assert (await types(me)).count("brief.cancelled") == 2
     assert (await client.get(f"{API}/{live}/attempts")).json()[0]["call_id"] == call_id
 
@@ -437,7 +445,7 @@ def spec(**over) -> BriefCreate:
 
 def finished(outcome="goal_achieved", said="Yes.", status="done", **extracted):
     return SimpleNamespace(
-        id="c", analysis_status=status, outcome=outcome, summary="S", extracted=extracted,
+        id="c", attempt_id=None, analysis_status=status, outcome=outcome, summary="S", extracted=extracted,
         transcript=[{"speaker": "user", "text": said}],
     )
 
@@ -546,7 +554,8 @@ async def test_a_finished_call_gives_the_brief_its_result_and_runs_the_actions_o
 
 
 async def test_an_unanswered_brief_fails_and_only_tells(client, me, body):
-    made = await client.post(f"{API}?schedule=true", json=body(on_complete=ACTIONS))
+    once = {"retries": {"max": 0}}
+    made = await client.post(f"{API}?schedule=true", json=body(on_complete=ACTIONS, schedule=once))
     call_id = await ringing(me, made.json()["id"])
     await finish(me, call_id, status="no_answer")
     (brief,) = await me.rows(CallBrief)
@@ -610,7 +619,8 @@ async def test_a_brief_is_finished_even_if_its_analysis_died(client, me, body, l
         if lost == "dead":
             job.attempts = job.max_attempts
     if lost == "dead":
-        assert await queue.claim("x", kinds=["call.analyze"], limit=5, now=now()) == []
+        claimed = await queue.claim("x", kinds=["call.analyze"], limit=1_000, now=now())
+        assert [j for j in claimed if j.workspace_id == me.workspace_id] == []
 
     for _ in range(2):
         await reconcile_once()

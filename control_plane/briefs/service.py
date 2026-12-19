@@ -17,12 +17,12 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, available_timezones
 
-from dateutil.rrule import rrulestr
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import completion
+from control_plane.briefs import completion, occurrences
+from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -52,7 +52,7 @@ from core.briefs.contract import (
     derive_purpose,
     next_brief_status,
 )
-from core.config.enums import FinalSource
+from core.briefs.schedule import next_occurrence
 from core.utils.clock import Clock, system_clock
 from core.utils.jsonsafe import json_safe
 
@@ -317,9 +317,11 @@ def _check_recurrence(rule: str, start: datetime, timezone: str) -> None:
     if _TOO_OFTEN.search(rule):
         raise Invalid("a brief may recur at most daily")
     try:
-        rrulestr(rule, dtstart=start.astimezone(ZoneInfo(timezone)))
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
-        raise Invalid("recurrence is not a valid RRULE (UNTIL must be in UTC, ending in Z)") from exc
+        first = next_occurrence(rule, start=start, tz=timezone)
+    except (ValueError, ArithmeticError) as exc:
+        raise Invalid(f"recurrence: {exc}") from exc
+    if first is None:
+        raise Invalid("the recurrence has no occurrence")
 
 
 def _is_verified(phone: UserPhone) -> bool:
@@ -368,7 +370,7 @@ async def update(
     # ``idempotency_key`` and ``spec_hash`` keep describing the request that created it.
     spec = BriefCreate.model_validate({**brief.spec, **changes})
     _check_content(spec)
-    was_series, run_at = brief.is_series, brief.run_at
+    was_series, run_at, before = brief.is_series, brief.run_at, occurrences.Before.of(brief)
     if brief.status == BriefStatus.SCHEDULED and was_series != bool(spec.schedule.recurrence):
         raise Conflict("cancel the brief and make a new one to change whether it repeats")
     await _apply(session, brief, spec, now)
@@ -379,6 +381,8 @@ async def update(
         _set_due(brief, now)
     elif brief.status == BriefStatus.SCHEDULED:
         _require_agent(brief)
+    if brief.is_series and brief.status == BriefStatus.SCHEDULED:
+        await occurrences.revise(session, brief, before, now=now)
     await session.flush()
     return brief
 
@@ -425,14 +429,19 @@ async def pause(session: AsyncSession, brief_id: str, *, clock: Clock = system_c
     if BriefStatus(brief.status).is_terminal or brief.status == BriefStatus.DRAFT:
         raise Conflict(f"the brief is {_words(brief.status)}")
     brief.paused_at = brief.paused_at or clock.now()
+    if brief.is_series:
+        await occurrences.stop(session, brief, now=clock.now())
     return brief
 
 
 async def resume(session: AsyncSession, brief_id: str) -> CallBrief:
-    """Its time stays: whether a missed one still runs is the scheduler's rule (§5.3)."""
+    """Its time stays: whether a missed one still runs is the scheduler's rule (§5.3).
+    A series goes on with its next time from now."""
     brief = await _editable(session, brief_id)
     if BriefStatus(brief.status).is_terminal:
         raise Conflict(f"the brief is {_words(brief.status)}")
+    if brief.is_series and brief.paused_at is not None and brief.status == BriefStatus.SCHEDULED:
+        brief.next_attempt_at = None  # the scheduler works it out
     brief.paused_at = None
     await session.flush()
     await session.execute(select(func.pg_notify(BRIEF_DUE, brief.id)))
@@ -459,79 +468,14 @@ async def run_now(session: AsyncSession, brief_id: str, *, clock: Clock = system
 
 
 async def cancel(session: AsyncSession, brief_id: str, *, clock: Clock = system_clock) -> CallBrief:
-    """Stop the brief, and its call if there is one (§5.4). Commits when there is.
-
-    Cancelling twice is harmless. The rows of a live call are locked call first,
-    like everywhere else, so the brief cannot be locked before we know.
-    """
-    for _ in range(3):
-        brief = await require_scoped(session, CallBrief, brief_id)
-        if call_id := await _live_call(session, brief_id):
-            try:
-                await calls.hang_up(session, call_id)
-            except ValueError:  # it ended just now
-                await session.rollback()
-                continue
-            await session.refresh(brief)
-            if BriefStatus(brief.status).is_terminal:
-                return brief
-            continue
-        brief = await _editable(session, brief_id)
-        if brief.status == BriefStatus.CANCELLED:
-            return brief
-        if brief.status in (BriefStatus.DIALING, BriefStatus.IN_PROGRESS) and await _live_call(
-            session, brief_id
-        ):
-            await session.rollback()  # claimed between the two looks
-            continue
-        now = clock.now()
-        _cancel_row(brief, now)
-        await completion.closed(session, brief, now=now)
-        if brief.is_series:
-            await _cancel_occurrences(session, brief, now)
-        return brief
-    raise Conflict("the brief is changing right now; try again")
-
-
-def _cancel_row(brief: CallBrief, now: datetime) -> None:
-    _advance(brief, BriefEvent.CANCEL)
-    brief.cancelled_at = brief.completed_at = now
-    brief.next_attempt_at = None
-
-
-async def _cancel_occurrences(session: AsyncSession, series: CallBrief, now: datetime) -> None:
-    """Occurrences that wait for their time. One that is ringing is a call to hang up."""
-    waiting = (
-        await session.execute(
-            select(CallBrief)
-            .where(
-                CallBrief.parent_brief_id == series.id,
-                CallBrief.status == BriefStatus.SCHEDULED,
-                CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
-            )
-            .with_for_update()
-        )
-    ).scalars().all()
-    for occurrence in waiting:
-        _cancel_row(occurrence, now)
-        await completion.closed(session, occurrence, now=now)
-
-
-async def _live_call(session: AsyncSession, brief_id: str) -> str | None:
-    return (
-        await session.execute(
-            select(Call.id)
-            .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
-            .where(
-                Call.brief_id == brief_id,
-                Call.ended_at.is_(None),
-                Call.final_source == FinalSource.NONE,
-                func.coalesce(BriefAttempt.state, AttemptState.CLAIMED) != AttemptState.ABANDONED,
-            )
-            .order_by(Call.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    """Stop the brief, and its call if there is one (§5.4). Commits. Cancelling
+    twice is harmless, and hangs up again if that failed the first time."""
+    await cancel_and_hang_up(session, brief_id, now=clock.now())
+    brief = await require_scoped(session, CallBrief, brief_id)
+    await session.refresh(brief)
+    if brief.status != BriefStatus.CANCELLED:
+        raise Conflict(f"the brief is {_words(brief.status)}")
+    return brief
 
 
 # --------------------------------------------------------------------------- #

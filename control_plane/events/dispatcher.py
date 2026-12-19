@@ -220,12 +220,18 @@ async def queue_delivery(
 
 
 async def run(
-    stop: asyncio.Event, consumers: Sequence[Consumer] = (), *, clock: Clock = system_clock
+    stop: asyncio.Event,
+    consumers: Sequence[Consumer] = (),
+    *,
+    clock: Clock = system_clock,
+    alive: Callable[[], None] = lambda: None,
 ) -> None:
-    """Dispatch until ``stop`` is set."""
+    """Dispatch until ``stop`` is set. ``alive`` is called after every pass."""
     while not stop.is_set():
         try:
-            if await dispatch_once(consumers, clock=clock) == BATCH:
+            done = await dispatch_once(consumers, clock=clock)
+            alive()
+            if done == BATCH:
                 continue
         except Exception:  # noqa: BLE001 - the database may be away for a while
             logger.exception("event dispatcher failed")

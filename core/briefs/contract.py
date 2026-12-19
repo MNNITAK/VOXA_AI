@@ -39,7 +39,13 @@ BriefKind = Literal["reminder", "wakeup", "followup", "scheduled_intent", "recal
 RetryOn = Literal["no_answer", "busy", "failed", "voicemail", "no_response", "unknown"]
 StopCondition = Literal["answered", "goal_achieved", "opted_out", "declined"]
 #: ``system:migration`` marks drafts created by the 0009 backfill.
-CreatedBy = Literal["user", "api", "system:lead_engine", "tool:personal", "admin", "system:migration"]
+#: ``api:launch`` marks the brief behind one ``POST /calls`` call (:data:`LAUNCHED`).
+CreatedBy = Literal[
+    "user", "api", "api:launch", "system:lead_engine", "tool:personal", "admin", "system:migration"
+]
+#: Such a brief is one attempt at one call that exists already. It is never
+#: retried: its campaign, or the operator, launches another.
+LAUNCHED = "api:launch"
 
 #: Kinds whose effective purpose is ``personal_self`` when aimed at the user's
 #: own verified phone, and which fail-and-notify instead of deferring (§6.7).
@@ -313,6 +319,10 @@ BRIEF_TRANSITIONS: dict[tuple[BriefStatus, BriefEvent], frozenset[BriefStatus]] 
     # finish them. The materialiser fires this once the RRULE has no further
     # occurrence (or ``expires_at`` passed) and every occurrence is terminal.
     (_S.SCHEDULED, _E.SERIES_COMPLETE): frozenset({_S.DONE}),
+    # A report about the last attempt that arrives after a retry was scheduled:
+    # they did pick up, or they said no. The retry must not happen.
+    (_S.SCHEDULED, _E.ANSWERED): frozenset({_S.IN_PROGRESS}),
+    (_S.SCHEDULED, _E.NOT_ANSWERED): frozenset({_S.FAILED}),
     (_S.DIALING, _E.ANSWERED): frozenset({_S.IN_PROGRESS}),
     (_S.DIALING, _E.RETRY): frozenset({_S.SCHEDULED}),
     (_S.DIALING, _E.EXHAUSTED): frozenset({_S.FAILED}),
@@ -441,6 +451,7 @@ __all__ = [
     "CreateTask",
     "CreatedBy",
     "E164",
+    "LAUNCHED",
     "InvalidTransition",
     "NotifyOwner",
     "OnComplete",

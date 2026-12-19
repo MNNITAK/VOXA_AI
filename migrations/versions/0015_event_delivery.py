@@ -8,11 +8,8 @@ ARCHITECTURE §8. Additive.
 * ``webhook_subscriptions.consecutive_slow``.
 * Indexes for the purge of old rows, and for calls whose analysis is pending.
 
-Numbered 0015 because 0014 is taken by the scheduler's branch. Whoever merges
-second points ``down_revision`` at the other one.
-
 Revision ID: 0015
-Revises: 0013
+Revises: 0014
 """
 
 from typing import Sequence, Union
@@ -21,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0015"
-down_revision: Union[str, Sequence[str], None] = "0013"
+down_revision: Union[str, Sequence[str], None] = "0014"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

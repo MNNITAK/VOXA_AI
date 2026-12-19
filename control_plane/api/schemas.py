@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from core.config.schemas import AgentConfig, ProviderChain
 
@@ -175,7 +175,8 @@ class CallCreate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     #: Per-call overrides layered on the stored agent config.
     overrides: dict[str, Any] = Field(default_factory=dict)
-    scheduled_at: datetime | None = None
+    #: With its UTC offset. The call is ``scheduled`` until then.
+    scheduled_at: AwareDatetime | None = None
 
 
 class WebCallCreate(BaseModel):

@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from control_plane.briefs import completion, lifecycle
+from control_plane.briefs import lifecycle
 from control_plane.briefs.evaluate import analysis_config, load_spec
 from control_plane.db.models import Agent, BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
@@ -83,7 +83,7 @@ async def _config(session, call: Call) -> AgentConfig:
 
 async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
     async with session_scope() as session:
-        call, _, brief = await lifecycle.lock_call(session, call_id)
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is None or call.analysis_rev != rev:
             return
         call.summary = result["summary"]
@@ -105,24 +105,23 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
             captured=result["extracted"],
             next_action=result["follow_up"] or None,
         )
-        await completion.record_result(session, call, brief, now=now)
+        await lifecycle.settle_analysed(session, call, attempt, brief, now=now)
 
 
 async def give_up(call_id: str, rev: int) -> bool:
     """The job died without a word. The call is over, so its brief must be too."""
     async with session_scope() as session:
-        call, _, brief = await lifecycle.lock_call(session, call_id)
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is None or call.analysis_rev != rev or call.analysis_status != AnalysisStatus.PENDING:
             return False
         call.analysis_status = AnalysisStatus.FAILED
-        await completion.record_result(session, call, brief, now=system_clock.now())
+        await lifecycle.settle_analysed(session, call, attempt, brief, now=system_clock.now())
         return True
 
 
 async def _set_status(call_id: str, rev: int, status: AnalysisStatus) -> None:
     async with session_scope() as session:
-        call, _, brief = await lifecycle.lock_call(session, call_id)
+        call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is not None and call.analysis_rev == rev:
             call.analysis_status = status
-            # Failed or skipped: the brief is finished all the same.
-            await completion.record_result(session, call, brief, now=system_clock.now())
+            await lifecycle.settle_analysed(session, call, attempt, brief, now=system_clock.now())

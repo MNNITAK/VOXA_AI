@@ -21,7 +21,7 @@ x-hardening: &hardening
     driver: json-file
     options: {max-size: "20m", max-file: "5"}
 
-# One image for control-plane, worker, migrate and embedder, tagged with the
+# One image for control-plane, scheduler, worker, migrate and embedder, tagged with the
 # git commit: the previous one stays on disk, which is what rollback needs.
 x-release-image: &release-image voxa-ai-app:${VOXA_RELEASE:-unreleased}
 
@@ -120,6 +120,24 @@ services:
     cpus: 1.0
     cpu_shares: 1024
     mem_limit: 1g
+
+  scheduler:
+    <<: *hardening
+    image: *release-image
+    environment:
+      <<: *access
+      DATABASE_URL: ${DATABASE_URL}
+      # It answers no requests, so it needs none of the keys to the API.
+      SERVICE_TOKEN: ""
+      ADMIN_API_KEY: ""
+      PROXY_SECRET: ""
+      MIGRATE_DATABASE_URL: ""
+      POSTGRES_PASSWORD: ""
+      CLERK_SECRET_KEY: ""
+    networks: [backend, db]
+    cpus: 0.75
+    cpu_shares: 512
+    mem_limit: 512m
 
   worker:
     <<: *hardening

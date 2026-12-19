@@ -78,6 +78,8 @@ services:
     environment:
       <<: *no-owner-credentials
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+      # The scheduler runs them.
+      BACKGROUND_LOOPS: "false"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -89,6 +91,30 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # Places due calls, retries and recurring ones, analyses finished calls and
+  # ends those nobody reports on. Without it no call is dialled.
+  scheduler:
+    <<: *app-image
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      <<: *no-owner-credentials
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+    # Phones that ring when it stops may finish (30 s); its own limit is 40 s.
+    stop_grace_period: 60s
+    # The control plane brings the schema up to date in development.
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    # It serves nothing. It touches this file every minute while its loops work.
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/voxa-scheduler-alive -mmin -3 | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    command: ["python", "-m", "control_plane.scheduler"]
 
   worker:
     <<: *app-image

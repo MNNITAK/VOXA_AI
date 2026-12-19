@@ -1,0 +1,76 @@
+"""What a call must say first, in every language an agent can speak (ARCHITECTURE §6.4).
+
+Keyed by base language. Add a line here when a voice for a new language is added
+to ``core.config.languages``; until then that language gets the English one.
+"""
+
+from __future__ import annotations
+
+from core.config.languages import get, spoken_language
+
+#: ``{name}``: the agent. ``{owner}``: the business or person it calls for.
+DISCLOSURE = {
+    "en": "Hello, this is {name}, an AI assistant calling on behalf of {owner}.",
+    "hi": "नमस्ते, मैं {name} हूँ, {owner} की ओर से बात कर रही एक AI असिस्टेंट।",
+    "bn": "নমস্কার, আমি {name}, {owner}-এর পক্ষ থেকে ফোন করা একটি AI সহকারী।",
+    "gu": "નમસ્તે, હું {name} છું, {owner} તરફથી વાત કરતી એક AI આસિસ્ટન્ટ.",
+    "kn": "ನಮಸ್ಕಾರ, ನಾನು {name}, {owner} ಪರವಾಗಿ ಕರೆ ಮಾಡುತ್ತಿರುವ AI ಸಹಾಯಕ.",
+    "ml": "നമസ്കാരം, ഞാൻ {name}, {owner}-ന് വേണ്ടി വിളിക്കുന്ന ഒരു AI അസിസ്റ്റന്റ് ആണ്.",
+    "mr": "नमस्कार, मी {name}, {owner} यांच्या वतीने बोलणारी एक AI असिस्टंट आहे.",
+    "or": "ନମସ୍କାର, ମୁଁ {name}, {owner} ତରଫରୁ କଲ୍ କରୁଥିବା ଏକ AI ସହାୟକ।",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਮੈਂ {name} ਹਾਂ, {owner} ਵੱਲੋਂ ਗੱਲ ਕਰ ਰਹੀ ਇੱਕ AI ਸਹਾਇਕ।",
+    "ta": "வணக்கம், நான் {name}, {owner} சார்பாக அழைக்கும் ஒரு AI உதவியாளர்.",
+    "te": "నమస్కారం, నేను {name}, {owner} తరఫున కాల్ చేస్తున్న AI అసిస్టెంట్‌ని.",
+    "zh": "您好，我是{name}，代表{owner}致电的AI助手。",
+    "yue": "你好，我係{name}，代表{owner}打嚟嘅AI助理。",
+    "ar": "مرحبًا، أنا {name}، مساعد ذكاء اصطناعي أتصل نيابةً عن {owner}.",
+    "es": "Hola, soy {name}, un asistente de inteligencia artificial que llama de parte de {owner}.",
+    "fr": "Bonjour, je suis {name}, un assistant IA qui appelle de la part de {owner}.",
+    "de": "Hallo, hier ist {name}, ein KI-Assistent. Ich rufe im Auftrag von {owner} an.",
+    "pt": "Olá, aqui é {name}, um assistente de inteligência artificial ligando em nome de {owner}.",
+    "ja": "こんにちは、{owner}の代わりにお電話しているAIアシスタントの{name}です。",
+    "ko": "안녕하세요, {owner}을(를) 대신해 전화드리는 AI 어시스턴트 {name}입니다.",
+    "id": "Halo, saya {name}, asisten AI yang menelepon atas nama {owner}.",
+    "vi": "Xin chào, tôi là {name}, trợ lý AI gọi thay mặt cho {owner}.",
+    "th": "สวัสดีค่ะ ฉันชื่อ {name} เป็นผู้ช่วย AI โทรมาในนามของ {owner}",
+    "ru": "Здравствуйте, это {name}, ИИ-ассистент. Я звоню от имени {owner}.",
+}
+RECORDING = {
+    "en": "This call may be recorded.",
+    "hi": "यह कॉल रिकॉर्ड की जा सकती है।",
+    "bn": "এই কলটি রেকর্ড করা হতে পারে।",
+    "gu": "આ કૉલ રેકોર્ડ થઈ શકે છે.",
+    "kn": "ಈ ಕರೆಯನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಬಹುದು.",
+    "ml": "ഈ കോൾ റെക്കോർഡ് ചെയ്തേക്കാം.",
+    "mr": "हा कॉल रेकॉर्ड केला जाऊ शकतो.",
+    "or": "ଏହି କଲ୍ ରେକର୍ଡ କରାଯାଇପାରେ।",
+    "pa": "ਇਹ ਕਾਲ ਰਿਕਾਰਡ ਕੀਤੀ ਜਾ ਸਕਦੀ ਹੈ।",
+    "ta": "இந்த அழைப்பு பதிவு செய்யப்படலாம்.",
+    "te": "ఈ కాల్ రికార్డ్ చేయబడవచ్చు.",
+    "zh": "本次通话可能会被录音。",
+    "yue": "呢個通話可能會被錄音。",
+    "ar": "قد يتم تسجيل هذه المكالمة.",
+    "es": "Esta llamada puede ser grabada.",
+    "fr": "Cet appel peut être enregistré.",
+    "de": "Dieses Gespräch kann aufgezeichnet werden.",
+    "pt": "Esta ligação pode ser gravada.",
+    "ja": "この通話は録音される場合があります。",
+    "ko": "이 통화는 녹음될 수 있습니다.",
+    "id": "Panggilan ini mungkin direkam.",
+    "vi": "Cuộc gọi này có thể được ghi âm.",
+    "th": "การโทรนี้อาจมีการบันทึกเสียง",
+    "ru": "Этот разговор может быть записан.",
+}
+
+
+def disclosure(language: str | None, *, name: str, owner: str, recording: bool) -> str:
+    """Says that an AI is calling, for whom, and that it may be recorded."""
+    base = get(spoken_language(language)).base
+    if base not in DISCLOSURE or base not in RECORDING:
+        base = "en"
+    # Not str.format on the result: a name may contain braces.
+    said = DISCLOSURE[base].format(name=name, owner=owner)
+    return f"{said} {RECORDING[base]}" if recording else said
+
+
+__all__ = ["DISCLOSURE", "RECORDING", "disclosure"]
