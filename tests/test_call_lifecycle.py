@@ -11,6 +11,7 @@ import itertools
 import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 
@@ -929,6 +930,44 @@ async def test_the_background_loops_dial_queued_calls_and_stop():
         stop.set()
         await asyncio.wait_for(running, 30)
     assert (await rows(call_id))[0].status == "busy"
+
+
+async def test_the_background_loops_send_notices_while_every_other_job_is_stuck(monkeypatch):
+    from control_plane.jobs import queue
+    from control_plane.notify import NOTIFY_JOB
+    from control_plane.scheduler import loop
+
+    sent, stuck, release, stop = asyncio.Event(), asyncio.Semaphore(0), asyncio.Event(), asyncio.Event()
+    mark = uuid4().hex
+
+    async def hang(job):
+        stuck.release()
+        await release.wait()
+
+    async def send(job):
+        if job.payload.get("mark") == mark:
+            sent.set()
+
+    monkeypatch.setattr(loop, "JOB_HANDLERS", {mark: hang})
+    monkeypatch.setattr(loop, "run_notify_job", send)
+
+    async def add(kind, n):
+        with with_scope(WS):
+            async with session_scope() as session:
+                await queue.enqueue(session, kind, {"mark": mark}, key=f"{mark}:{n}", run_at=now(), priority=1)
+
+    for n in range(loop.JOB_SLOTS):
+        await add(mark, n)
+    running = asyncio.create_task(loop.run_background(stop))
+    try:
+        for _ in range(loop.JOB_SLOTS - 1):  # one workspace never gets the last slot
+            await asyncio.wait_for(stuck.acquire(), 30)
+        await add(NOTIFY_JOB, "notice")
+        await asyncio.wait_for(sent.wait(), 30)
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.wait_for(running, 30)
 
 
 async def test_a_call_that_was_dialled_is_not_due_again():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import os
 import secrets
@@ -40,6 +41,9 @@ class JobRunner:
         self.clock = clock
         self.owner = f"{os.getpid()}-{secrets.token_hex(6)}"
         self._running: set[asyncio.Task[None]] = set()
+        #: The number of each workspace's last turn.
+        self._served: dict[str, int] = {}
+        self._turn = itertools.count(1)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Claim and run until ``stop`` is set, then let running jobs finish."""
@@ -71,8 +75,13 @@ class JobRunner:
         free = self.slots - len(self._running)
         if free <= 0:
             return 0
-        jobs = await queue.claim(self.owner, kinds=list(self.handlers), limit=free, now=self.clock.now())
+        jobs = await queue.claim(
+            self.owner, kinds=list(self.handlers), limit=free, now=self.clock.now(), served=self._served,
+            # One place stays free for the others.
+            per_workspace=max(1, self.slots - 1),
+        )
         for job in jobs:
+            self._served[job.workspace_id or queue.PLATFORM] = next(self._turn)
             task = asyncio.create_task(self._run(job), name=f"job-{job.kind}-{job.id}")
             self._running.add(task)
             task.add_done_callback(self._running.discard)

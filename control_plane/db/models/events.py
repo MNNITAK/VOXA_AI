@@ -96,6 +96,8 @@ class WebhookSubscription(Base, TimestampMixin, WorkspaceMixin):
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     #: Answers in a row that took too long (``events.webhooks.SLOW_S``).
     consecutive_slow: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    #: The first bad result since the last good one.
+    trouble_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disabled_reason: Mapped[str | None] = mapped_column(Text)
 
@@ -112,6 +114,10 @@ class WebhookDelivery(Base, TimestampMixin, WorkspaceMixin):
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Until then a request for it may be running, in whichever process.
+    leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The last quick answer, whatever it said: proof that our network works.
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_status_code: Mapped[int | None] = mapped_column(Integer)
     last_error: Mapped[str | None] = mapped_column(Text)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -119,6 +125,7 @@ class WebhookDelivery(Base, TimestampMixin, WorkspaceMixin):
     __table_args__ = (
         UniqueConstraint("subscription_id", "event_id", name="uq_delivery_subscription_event"),
         Index("ix_deliveries_event", "event_id"),
+        Index("ix_deliveries_answered", "answered_at", postgresql_where=text("answered_at IS NOT NULL")),
         Index(
             "ix_deliveries_due",
             "next_attempt_at",

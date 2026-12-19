@@ -48,6 +48,8 @@ class HandlerJob:
     kind: str
     payload: dict[str, Any] = field(default_factory=dict)
     max_attempts: int = 5
+    #: Lower runs first.
+    priority: int = 100
 
 
 #: Looks at an event and says which jobs it leads to. Must not do any I/O.
@@ -128,6 +130,37 @@ async def _put_off(
         )
 
 
+async def dead_events(limit: int = 200) -> Sequence[Event]:
+    """What was given up, newest first."""
+    with system_scope("events.replay"):
+        async with session_scope() as session:
+            rows = await session.execute(
+                select(Event).where(Event.dead_at.is_not(None)).order_by(Event.dead_at.desc()).limit(limit)
+            )
+            return rows.scalars().all()
+
+
+async def replay(event_ids: Sequence[int] | None) -> int:
+    """Give dead events (None: all of them) another round of tries. Returns how many.
+
+    Safe to repeat: only a dead event changes, and a dead one was never dispatched.
+    Its deliveries and jobs exist once per event whatever happens.
+    """
+    which = [Event.dead_at.is_not(None), Event.dispatched_at.is_(None)]
+    if event_ids is not None:
+        which.append(Event.id.in_(event_ids))
+    with system_scope("events.replay"):
+        async with session_scope() as session:
+            done = await session.execute(
+                update(Event)
+                .where(*which)
+                .values(dead_at=None, dispatch_attempts=0, next_dispatch_at=None, dispatch_error=None)
+                .execution_options(synchronize_session=False)
+            )
+    logger.info("%d dead events are dispatched again", done.rowcount)
+    return done.rowcount
+
+
 def type_name(error: Exception) -> str:
     return error.__class__.__name__[:80]
 
@@ -150,6 +183,7 @@ async def _dispatch(
                 key=f"{job.name}:{event.event_uid}",
                 run_at=now,
                 max_attempts=job.max_attempts,
+                priority=job.priority,
             )
     event.dispatched_at = now
     await session.flush()

@@ -302,11 +302,12 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0011 | W0-1 | Events, webhooks, receipts. | — |
 | 0012 | W0-1 | Connectors. | — |
 | 0013 | W0-1 | `vector` extension; personal tables. | — |
-| 0014 | F2 | `call_briefs.priority`, `deferred_since`, `failing_since`. The numbers of later workstreams below move up by two. | — |
+| 0014 | F2 | `call_briefs.priority`, `deferred_since`, `failing_since`. | — |
 | 0015 | F5 | Event retries and dead state, `tx` columns, `consecutive_slow`, purge indexes. | — |
-| 0014 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
-| 0015 | C2 | Knowledge. | — |
-| 0016 | C2 | Sim. | — |
+| 0016 | F5 | Deliveries in flight, `answered_at`, `trouble_since`, purge index for jobs. | — |
+| 0017 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
+| 0018 | C2 | Knowledge. | — |
+| 0019 | C2 | Sim. | — |
 
 ---
 
@@ -490,7 +491,7 @@ If a room cannot be deleted, cancelling again tries again, and so does the recon
 - **No free channel at the carrier** (SIP 503 or 429 within 5 s, so nothing rang): `wakeup` and `reminder` try again after 15 s, 30 s, 60 s, then every 2 minutes for up to 15 minutes, then fail as `LINES_BUSY`. These do not count as attempts. A later 503 may have rung, so it is not repeated.
 
 ### 5.6 Jobs
-`FOR UPDATE SKIP LOCKED`, 60 s leases with a 20 s heartbeat, idempotency keys. `dead` jobs emit `system.job_dead`.
+`FOR UPDATE SKIP LOCKED`, 60 s leases with a 20 s heartbeat, idempotency keys. `dead` jobs emit `system.job_dead`. The lowest `priority` runs first (10 for security alerts, 100 by default); among equals the workspaces take turns, fewest running first, and one workspace never fills every slot of a runner. Finished jobs are deleted after `JOB_RETENTION_DAYS`.
 
 ### 5.7 Finalise (one-way upgrade; finding 16)
 `finalise(call_id, payload, source)` with `source ∈ {reported, reconciled}`:
@@ -721,15 +722,16 @@ Per-user accounts unless noted.
 
 **Dispatcher.**
 - Polls with SKIP LOCKED.
-- Internal handler jobs are keyed `{job}:{event_uid}`. An event is marked dispatched in the transaction that writes its deliveries and jobs, so a crash repeats all of it or none. Workspaces take turns. An event that cannot be dispatched is tried 6 times (5 s to 2 h apart), then it is dead and admins get `system.event_dead`.
+- Internal handler jobs are keyed `{job}:{event_uid}`. An event is marked dispatched in the transaction that writes its deliveries and jobs, so a crash repeats all of it or none. Workspaces take turns. An event that cannot be dispatched is tried 6 times (5 s to 2 h apart), then it is dead and admins get `system.event_dead`. `GET /admin/events/dead` lists them; `POST /admin/events/{id}/replay` or `python -m scripts.replay_events` tries again, safe to run twice.
 - Deliveries go only to subscriptions in the same workspace.
 
 **Delivery.**
 - Request: HMAC header `X-Voxa-Signature: v1=…` over `"{t}.{body}"`.
 - Also `X-Voxa-Event-Id` (the same on every repeat, and `id` in the body), `X-Voxa-Attempt`, `X-Voxa-Event`, `X-Voxa-Delivery`, `X-Voxa-Timestamp` (signed).
 - **At least once.** The attempt is counted before the request. After a crash the next one has the same event id and a higher attempt, so a receiver can drop repeats.
-- A workspace gets at most 3 of the 16 sending slots, running requests included. Free slots go to the workspace with the fewest running, then to the one whose last turn is longest ago.
+- A workspace gets at most 3 of the 16 sending slots, running requests of every sender process included. Free slots go to the workspace with the fewest running, then to the one whose last turn is longest ago.
 - An answer after more than 5 s is slow: the workspace gets one request at a time until one is quick, and 20 in a row switch the endpoint off.
+- A timeout, failed connection or slow answer counts against an endpoint only if another workspace's endpoint answered in the last minute, so an outage on our side switches nothing off.
 - Retries: 1 m, 5 m, 30 m, 2 h, 12 h, then dead. Auto-disable after 20 consecutive failures. Max 10 subscriptions per workspace.
 - **SSRF guard** (finding 23):
   - HTTPS only;
@@ -740,13 +742,13 @@ Per-user accounts unless noted.
 
 - `POST /webhooks/{id}/test`: 20 per hour and workspace.
 
-**Retention.** Events and their deliveries are deleted after `EVENT_RETENTION_DAYS` (90), receipts after `WEBHOOK_RECEIPT_RETENTION_DAYS` (180); 0 keeps them. What is still to be dispatched or delivered stays.
+**Retention.** Events and their deliveries are deleted after `EVENT_RETENTION_DAYS` (90), receipts after `WEBHOOK_RECEIPT_RETENTION_DAYS` (180), finished jobs after `JOB_RETENTION_DAYS` (30); 0 keeps them. What is still to be dispatched or delivered stays.
 
 **Inbound hooks.**
 - `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`. `hook_id` is `platform`, or the account id for a user's own keys, which can only speak for that user's workspace.
 - `/hooks/telegram`: secret header checked, dedupe on `update_id`. `/start <code>` links a private chat, `/stop` unlinks it.
 
-**Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs` (`telegram`, `email`, `dashboard`, `muted` event types), except `pin.locked`, which is always sent. One job per channel; a repeated Telegram message says that it is one, a repeated email has the same `Message-ID`. Stream message: `{"type": "workspace_event", "event": …, "notice": {title, body}?}`; `GET /events?after={last id}` catches up. Ids are not in commit order, so it may repeat events (tell them by `event_uid`) but never skips one.
+**Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs` (`telegram`, `email`, `dashboard`, `muted` event types), except `pin.locked`, which is always sent, and first. At most 20 messages per hour, workspace and channel (30 for admins); one more says that the rest is held back. One job per channel; a repeated Telegram message says that it is one, a repeated email has the same `Message-ID`. Stream message: `{"type": "workspace_event", "event": …, "notice": {title, body}?}`; `GET /events?after={last id}` catches up. Ids are not in commit order, so it may repeat events (tell them by `event_uid`) but never skips one.
 
 ---
 

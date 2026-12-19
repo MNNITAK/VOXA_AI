@@ -65,7 +65,7 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
     )
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
     contact_id: Mapped[str | None] = mapped_column(String(36), index=True)
-    #: ``leads`` arrives in C2 (0014); no FK until then.
+    #: ``leads`` arrives in C2 (0017); no FK until then.
     lead_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
     # -- target ----------------------------------------------------------------

@@ -12,7 +12,7 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 import pytest  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Job  # noqa: E402
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Job, Workspace  # noqa: E402
 from control_plane.db.session import init_db, session_scope  # noqa: E402
 from control_plane.jobs import JobRunner, enqueue  # noqa: E402
 from control_plane.jobs import queue  # noqa: E402
@@ -178,3 +178,82 @@ async def test_run_stops_with_its_jobs_finished_or_cut_off(kind, monkeypatch):
     quick, slow = await jobs(kind)
     assert (quick.status, slow.status) == ("done", "running")  # claimed again once its lease ends
     assert finished == [quick.id]
+
+
+# -- turns ------------------------------------------------------------------------
+
+
+async def _workspace() -> str:
+    async with system_session() as session:
+        workspace = Workspace(name="Turns")
+        session.add(workspace)
+    return workspace.id
+
+
+async def _add_for(workspace: str, kind: str, count: int = 1, **kwargs) -> None:
+    with with_scope(workspace):
+        async with session_scope() as session:
+            for _ in range(count):
+                await enqueue(session, kind, {}, key=uuid.uuid4().hex, run_at=T0, **kwargs)
+
+
+async def test_a_backlog_of_one_workspace_does_not_delay_another(kind):
+    loud, modest = await _workspace(), await _workspace()
+    await _add_for(loud, kind, 20)
+    await _add_for(modest, kind)
+    assert {j.workspace_id for j in await claim(kind, limit=2)} == {loud, modest}
+
+
+async def test_the_most_urgent_job_of_any_workspace_comes_first(kind):
+    loud, modest = await _workspace(), await _workspace()
+    await _add_for(loud, kind, 5)
+    await _add_for(modest, kind, 1)
+    await _add_for(loud, kind, 1, priority=10)
+    (first,) = await claim(kind, limit=1)
+    (urgent,) = [j for j in await jobs(kind) if j.priority == 10]
+    assert first.id == urgent.id
+
+
+async def test_workspaces_with_nothing_running_come_first_whoever_claims(kind):
+    loud, modest = await _workspace(), await _workspace()
+    await _add_for(loud, kind, 6)
+    assert len(await claim(kind, "one", limit=2)) == 2
+    await _add_for(modest, kind, 3)
+    assert [j.workspace_id for j in await claim(kind, "two", limit=2)] == [modest, modest]
+
+
+async def test_one_workspace_never_fills_every_slot(kind):
+    loud = await _workspace()
+    await _add_for(loud, kind, 6)
+    assert len(await queue.claim("one", kinds=[kind], limit=4, now=T0, per_workspace=3)) == 3
+    assert await queue.claim("two", kinds=[kind], limit=4, now=T0, per_workspace=3) == []
+
+    release, busy = asyncio.Event(), asyncio.Event()
+
+    async def slow(job):
+        if job.workspace_id == loud:
+            busy.set()
+            await release.wait()
+
+    other, modest = f"{kind}.b", await _workspace()
+    await _add_for(loud, other, 9)
+    runner = JobRunner({other: slow}, slots=3, clock=FakeClock(T0))
+    assert await runner._start_due() == 2
+    await busy.wait()
+    await _add_for(modest, other)
+    assert await runner._start_due() == 1
+    release.set()
+    await runner.drain()
+
+
+async def test_equal_workspaces_take_turns(kind):
+    ring = [await _workspace() for _ in range(3)]
+    for workspace in ring:
+        await _add_for(workspace, kind, 3)
+    order = []
+
+    async def handler(job):
+        order.append(job.workspace_id)
+
+    await JobRunner({kind: handler}, slots=1, clock=FakeClock(T0)).drain()
+    assert [set(order[n : n + 3]) for n in (0, 3, 6)] == [set(ring)] * 3

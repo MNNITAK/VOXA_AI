@@ -245,6 +245,9 @@ class Settings(BaseSettings):
     #: Receipts of provider webhooks. Shorter than a provider's retries would
     #: let a repeat count twice.
     webhook_receipt_retention_days: int = Field(180, ge=0)
+    #: Finished jobs. Their keys stop a job from being queued twice, so keep them
+    #: longer than anything that could ask again.
+    job_retention_days: int = Field(30, ge=0)
     backup_gcs_bucket: str | None = None
     admin_telegram_chat_id: str | None = None
     sim_nightly_usd: float = 2.0

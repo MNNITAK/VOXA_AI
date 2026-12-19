@@ -54,19 +54,24 @@ _SECRET_VALUES = re.compile(
     # 560001". Not \b: Python does not count Devanagari vowel signs as letters.
     r"|(?<!\w)(?:pin|otp|passcode|password|cvv|verification code|one[- ]time code"
     r"|पिन|ओटीपी|पासवर्ड|पासकोड)(?!\w)(?!\W*(?:codes?|कोड)(?!\w))"
-    r"\D{0,12}?\d(?:[\s.,:/-]{0,3}\d){2,7}(?!\d)",
+    r"\D{0,12}?\d(?:[\s.,:/-]{0,3}\d){2,}",
     re.I,
 )
 
 
-#: "token" next to one of these is a number of tokens, or a place in a queue.
-_COUNTED = frozenset({"amount", "count", "number", "no", "total", "usage", "used", "limit", "price", "balance"})
+#: "token" next to one of these is a number of tokens, a place in a queue, or the
+#: deposit that India calls token money.
+_COUNTED = frozenset(
+    {
+        "amount", "count", "number", "no", "total", "usage", "used", "limit", "price", "balance", "money",
+        "paid", "deposit", "advance", "booking", "appointment", "visit", "queue", "counter", "clinic",
+    }
+)
 _PLAIN_NUMBER = re.compile(r"\d[\d.,]{0,11}")
 #: Where, or beside which, "pin" means the postal code it commonly does in India.
 _CAPTURED = frozenset({"captured", "final_values"})
-_ADDRESS = frozenset(
-    {"address", "city", "town", "village", "state", "district", "area", "locality", "street", "landmark"}
-)
+#: Not "state" or "area": a lock has a state too.
+_ADDRESS = frozenset({"address", "city", "town", "village", "district", "locality", "street", "landmark"})
 _POSTAL = re.compile(r"[1-9]\d{2}\s?\d{3}")
 
 

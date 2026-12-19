@@ -34,6 +34,17 @@ Newest first.
 - worker: a call the engine gave up just before the line closed unanswered left a
   second report behind, which could be delivered first.
 
+### Changed (F5 follow-ups)
+- jobs: the most urgent first, then workspaces take turns, so one's backlog
+  never delays another's. Finished jobs are deleted after `JOB_RETENTION_DAYS` (30).
+- notify: security alerts pass everything else; at most 20 messages per hour,
+  workspace and channel, then one that says the rest is held back.
+- events: admins can replay dead events (API or `python -m scripts.replay_events`).
+- briefs: at most 20 actions per brief with nested follow-ups, 1000 per bulk request.
+- webhooks: the limit of 3 requests per workspace holds over all processes, and an
+  outage on our side no longer switches endpoints off.
+- migration 0016.
+
 ### Added (F5 briefs and events)
 - api: `/briefs…` (create, edit, schedule, pause, cancel, run now, rerun, bulk,
   presets), `/webhooks…`, `/events`, `/admin/events`. Only run now dials.

@@ -19,25 +19,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import itertools
 import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 from sqlalchemy import case, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import VaultError, decrypt
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import session_scope
 from control_plane.events import outbox
 from control_plane.events.types import EventType
+from control_plane.jobs.turns import deal
 from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import require_tenant_scope, system_scope, with_scope
 from core.utils import outbound
@@ -56,6 +57,10 @@ MAX_PER_WORKSPACE = 10
 #: this often in a row is switched off: it would keep others waiting for a slot.
 SLOW_S = 5.0
 SLOW_LIMIT = 20
+#: A timeout, a failed connection or a slow answer counts only if another
+#: workspace's endpoint answered within this time. Otherwise our own network
+#: may be down, and the busiest endpoints would be switched off first.
+PROOF_S = 60.0
 #: Presses of the "send a test" button per workspace.
 TESTS_PER_HOUR = 20
 
@@ -160,45 +165,24 @@ async def _send(
 # --------------------------------------------------------------------------- #
 
 
-def _turns(
-    waiting: Iterable[tuple[str, int, datetime]], *, limit: int, busy: Mapping[str, int],
-    served: Mapping[str, int], slow: Collection[str],
-) -> dict[str, int]:
-    """How many deliveries each workspace may start now.
-
-    Slots are dealt one by one: first to the workspace with the fewest running
-    requests, then to the one whose last turn is longest ago. How long a backlog
-    is, or how old, buys nothing.
-    """
-    queue = []
-    for workspace_id, count, oldest in waiting:
-        running = busy.get(workspace_id, 0)
-        room = min(count, (1 if workspace_id in slow else PER_WORKSPACE) - running)
-        if room > 0:
-            queue.append((running, served.get(workspace_id, 0), oldest, workspace_id, room))
-    heapq.heapify(queue)
-    turns: Counter[str] = Counter()
-    while queue and turns.total() < limit:
-        running, last, oldest, workspace_id, room = heapq.heappop(queue)
-        turns[workspace_id] += 1
-        if room > 1:
-            heapq.heappush(queue, (running + 1, last, oldest, workspace_id, room - 1))
-    return dict(turns)
-
-
 async def claim(
     now: datetime, *, limit: int, busy: Mapping[str, int] | None = None,
     served: Mapping[str, int] | None = None, slow: Collection[str] = (),
 ) -> list[Claimed]:
     """Take due deliveries of any workspace, counting the attempt before it is made.
 
-    ``busy`` is how many requests are running per workspace, ``served`` when each
-    had its last turn (a counter), and ``slow`` who gets one request at a time.
+    A workspace has at most :data:`PER_WORKSPACE` requests running, over all
+    processes. ``busy`` is what this one knows to be running, ``served`` when each
+    workspace had its last turn (a counter), ``slow`` who gets one at a time.
     """
     due = (WebhookDelivery.status == PENDING, WebhookDelivery.next_attempt_at <= now)
     claimed: list[Claimed] = []
     with system_scope("webhooks.claim"):
         async with session_scope() as session:
+            # One claim at a time, or two would count the same running requests.
+            await session.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended("webhooks.claim", 0)))
+            )
             waiting = await session.execute(
                 select(
                     WebhookDelivery.workspace_id, func.count(), func.min(WebhookDelivery.next_attempt_at)
@@ -206,8 +190,20 @@ async def claim(
                 .where(*due)
                 .group_by(WebhookDelivery.workspace_id)
             )
-            turns = _turns(
-                [tuple(row) for row in waiting], limit=limit, busy=busy or {}, served=served or {}, slow=slow
+            waiting = [tuple(row) for row in waiting]
+            if not waiting:
+                return []
+            in_flight = await session.execute(
+                select(WebhookDelivery.workspace_id, func.count())
+                .where(WebhookDelivery.status == PENDING, WebhookDelivery.leased_until > now)
+                .group_by(WebhookDelivery.workspace_id)
+            )
+            turns = deal(
+                waiting,
+                limit=limit,
+                running=Counter(dict(tuple(row) for row in in_flight)) | Counter(busy or {}),  # the larger
+                served=served or {},
+                cap=lambda workspace: 1 if workspace in slow else PER_WORKSPACE,
             )
             if not turns:
                 return []
@@ -235,7 +231,7 @@ async def claim(
             ).scalars()
             for row in rows:
                 row.attempts += 1
-                row.next_attempt_at = now + timedelta(seconds=LEASE_S)
+                row.next_attempt_at = row.leased_until = now + timedelta(seconds=LEASE_S)
                 claimed.append(Claimed(row.id, row.workspace_id, row.attempts))
     return claimed
 
@@ -298,12 +294,34 @@ async def _close(claimed: Claimed, reason: str) -> None:
         await session.execute(
             update(WebhookDelivery)
             .where(*_mine(claimed))
-            .values(status=DEAD, next_attempt_at=None, last_error=reason, attempts=claimed.attempt - 1)
+            .values(
+                status=DEAD, next_attempt_at=None, leased_until=None, last_error=reason,
+                attempts=claimed.attempt - 1,
+            )
         )
 
 
+async def _network_works(session: AsyncSession, workspace_id: str, since: datetime, now: datetime) -> bool:
+    """Whether another workspace's endpoint answered quickly since ``since``, and just now.
+
+    If nobody's does, the trouble is probably ours.
+    """
+    await session.flush()
+    others = select(WebhookDelivery.id).where(
+        WebhookDelivery.answered_at > max(since, now - timedelta(seconds=PROOF_S)),
+        WebhookDelivery.workspace_id != workspace_id,
+    )
+    with system_scope("webhooks.network"):
+        return (await session.execute(others.limit(1))).first() is not None
+
+
 async def _record(claimed: Claimed, subscription_id: str, result: Result, now: datetime) -> None:
-    values: dict[str, Any] = {"last_status_code": result.status_code, "last_error": result.error}
+    values: dict[str, Any] = {
+        "last_status_code": result.status_code, "last_error": result.error, "leased_until": None,
+    }
+    answered = result.status_code is not None and not result.slow
+    if answered:
+        values["answered_at"] = now
     if result.ok:
         values |= {"status": DELIVERED, "delivered_at": now, "next_attempt_at": None}
     elif claimed.attempt >= MAX_ATTEMPTS:
@@ -317,6 +335,13 @@ async def _record(claimed: Claimed, subscription_id: str, result: Result, now: d
         subscription = await get_scoped(session, WebhookSubscription, subscription_id, for_update=True)
         if subscription is None:
             return
+        if result.ok and not result.slow:
+            subscription.consecutive_failures = subscription.consecutive_slow = 0
+            subscription.trouble_since = None
+            return
+        since = subscription.trouble_since = subscription.trouble_since or now
+        if not answered and not await _network_works(session, claimed.workspace_id, since, now):
+            return  # perhaps our own outage: held against nobody
         subscription.consecutive_failures = 0 if result.ok else subscription.consecutive_failures + 1
         subscription.consecutive_slow = subscription.consecutive_slow + 1 if result.slow else 0
         failing = subscription.consecutive_failures >= DISABLE_AFTER
@@ -345,7 +370,7 @@ async def _record(claimed: Claimed, subscription_id: str, result: Result, now: d
             )
 
 
-async def redeliver(session, delivery: WebhookDelivery, *, now: datetime) -> None:
+async def redeliver(session: AsyncSession, delivery: WebhookDelivery, *, now: datetime) -> None:
     """Send a finished delivery once more, with the same event id and a higher attempt."""
     if delivery.status == PENDING:
         raise ValueError("this delivery is still being tried")
