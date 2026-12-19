@@ -118,6 +118,8 @@ class ConnectorOut(BaseModel):
     description: str
     #: ``oauth`` connects through ``/oauth/start``; everything else through ``/connect``.
     auth_kind: str
+    #: Connectors with the same group share one sign-in: ``google``.
+    group: str | None
     #: False until the platform owner has added the app credentials.
     configured: bool
     max_accounts: int
@@ -148,8 +150,12 @@ class OAuthCompleteIn(BaseModel):
 
 
 class OAuthCompleteOut(BaseModel):
+    #: ``google:gcal,gmail`` after connecting several Google services at once.
     connector_id: str
     redirect_to: str
+    #: Names of the services connected, and of those whose permission was not given.
+    connected: list[str]
+    declined: list[str]
 
 
 class TestIn(BaseModel):
@@ -244,6 +250,7 @@ async def list_connectors(scope: Scope) -> list[ConnectorOut]:
             name=connector.name,
             description=connector.description,
             auth_kind=connector.auth_kind,
+            group=connector.group,
             configured=connector.configured(),
             max_accounts=connector.max_accounts,
             connect_schema=connector.connect_schema,
@@ -349,10 +356,24 @@ async def oauth_start(
     scope: Scope,
     response: Response,
     redirect_to: str | None = Query(default=None, max_length=500),
+    service: list[str] = Query(
+        default_factory=list, max_length=10, description="With ``google`` only: what to connect, e.g. ``gcal``."
+    ),
 ) -> OAuthStartOut:
-    """Begin connecting an OAuth account. The browser then goes to ``authorization_url``."""
+    """Begin connecting an OAuth account. The browser then goes to ``authorization_url``.
+
+    ``google`` connects several Google services in one sign-in: those named by
+    ``service``. Only their permissions are asked for.
+    """
     user_id = _user(scope)
-    connector = _connector(connector_id)
+    if connector_id == "google":
+        if not service:
+            raise HTTPException(422, "Choose at least one Google service.")
+        connector = registry.connectable(f"google:{','.join(service)}")
+        if connector is None:
+            raise HTTPException(404, "Unknown connector.")
+    else:
+        connector = _connector(connector_id)
     if connector.auth_kind != "oauth":
         raise HTTPException(400, f"{connector.name} does not use OAuth.")
     if not connector.configured():
@@ -393,7 +414,12 @@ async def oauth_complete(
     except oauth.OAuthError as exc:
         raise HTTPException(400, str(exc)) from None
     response.delete_cookie(oauth.COOKIE, path="/")
-    return OAuthCompleteOut(connector_id=done.account.connector_id, redirect_to=done.redirect_to)
+    return OAuthCompleteOut(
+        connector_id=done.connector_id,
+        redirect_to=done.redirect_to,
+        connected=done.connected,
+        declined=done.declined,
+    )
 
 
 # --------------------------------------------------------------------------- #
