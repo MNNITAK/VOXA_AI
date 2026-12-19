@@ -52,6 +52,13 @@ pyjwt[crypto]>=2.9
 # PIN hashing (argon2id; ARCHITECTURE §7.3).
 argon2-cffi==25.1.0
 
+# --- knowledge -------------------------------------------------------------
+# Text of uploaded PDFs (BSD, pure Python). Word and web pages need no package.
+pypdf>=7.4
+# The tokenizer of the embedder service (Apache 2.0, no dependencies). The
+# model itself, multilingual-e5-small (MIT), is downloaded by the service.
+sentencepiece>=0.2.1
+
 # --- scheduling ------------------------------------------------------------
 # RRULE recurrence for briefs and deferred batches (§4.3, §5.3).
 python-dateutil==4.0.0

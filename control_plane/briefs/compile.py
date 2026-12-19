@@ -30,7 +30,7 @@ from control_plane.db.models import (
     UserProfile,
     Workspace,
 )
-from control_plane.services.plans import runnable_config, with_call_rules, without_plan
+from control_plane.services.plans import facts_for, runnable_config, with_call_rules, without_plan
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
 from core.briefs.plan import CallGuards, CallPlan
@@ -323,6 +323,8 @@ async def plan_for(
     config = with_call_rules(config)
     if not stored:  # launch() has added them
         config = await with_connector_tools(session, call, config)
+        if facts := await facts_for(session, agent.id):
+            plan.extra_context = "\n\n".join(filter(None, (plan.extra_context, facts)))
     plan.agent_config = config.model_dump(mode="json")
     call.call_metadata = {**without_plan(call.call_metadata), "plan": plan.model_dump(mode="json")}
     return plan

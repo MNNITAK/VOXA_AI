@@ -755,10 +755,10 @@ Per-user accounts unless noted.
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
 | int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
-| int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1); booking and payment links (B7) | — |
+| int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1) | — |
 
 **Google tools**
-- **`calendar.create_event`**: the event's id is a hash of title, start and end, and Google refuses a second event with the same id. So a retry after a lost answer, or the same request in a later call, adds nothing. An event deleted or moved in Google can be added again. For somebody other than the owner the id also holds the call, and a time that is taken is refused.
+- **`calendar.create_event`**: the event's id is a hash of title, start and end, and Google refuses a second event with the same id. So a retry after a lost answer, or the same request in a later call, adds nothing. An event deleted or moved in Google can be added again. The owner only; callers get `appointment.*` (§11.2, B7).
 - **`calendar.free_busy`** reads events instead of asking `freebusy.query`, which would need a wider permission, and answers with times only, never titles. Times carry their UTC offset; answers are on the clock of the question.
 - **`contact.resolve`** gives one match, asks about two or three, and asks for a surname above that.
 - **`email.send`** takes one address and at most 1,200 characters, because the caller hears all of it. Gmail has no way to refuse a repeat: one confirmation sends once, and a lost answer is reported as "may have gone through".
@@ -994,7 +994,13 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - `PriceGuard` + `nlp.numbers` sentence replacement, `propose_price`, analysis re-check.
 - Acceptance: 50 adversarial runs with zero violations, run in the harness and as a self-demo.
 
-**B7 — Integrations:** `book_appointment` (gcal), confirmations, webhooks, Sheets, payment links (link only), warm transfer via §6.6.
+**B7 — Integrations:** appointments (gcal), notices, webhooks, payment links (link only). Later: Google Sheets in the agent's settings (one more Google permission) and the warm transfer of §6.6 (transfers are off).
+- **Callers are strangers.** A tool works for them only if it is not `personal` and the agent's `third_party_tools` names it; nothing is named by default. The section "What this agent may do for callers" under an agent's Tools sets it, with the limits in `AgentConfig.caller_actions`. A webhook has its own switch (`allow_third_parties`) instead.
+- `ConnectorTool.for_agent(setup)` gives the tool within those limits. It is used for the offer to the model and again before every read-back and every run.
+- `appointment.find_times` lists free start times within the owner's days and hours and says nothing about the rest of the calendar. `appointment.book` takes one of those times, reads it back and adds it. Start times are fixed steps from the opening time, and the event's id is made from the start time, so Google itself refuses the second of two callers. At most 3 per call, 2 to come per caller's number and agent (counted in the calendar), `bookings_per_day` per agent (20), 60 days ahead. If the outcome is unknown, the owner is asked to look.
+- `appointment.booked` (§8) goes to the owner by Telegram, email and webhook. It is written with the audit row, once per call and time.
+- `payment_link.create` for callers: to the number on the call only, at most `payment_limit_rupees` (unset: not available), 2 per call. That number may be faked, so the link says only `payment_description` or a plain sentence, and one person gets 2 links a day from a workspace and 3 from the whole platform, the owner's own included. Arguments that hold a card number are refused.
+- People other than the owner always confirm `write` and above, also when the mode is `auto`.
 
 **Account close.** Export everything as JSON/CSV. Delete removes tenant rows and connector tokens. Platform DNC and audit rows are retained (legal).
 
@@ -1183,7 +1189,7 @@ A schema may change while its feature is being built; its file says who owns it.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7). Nor can `third_party_tools` be set in the agent editor.
+- `snooze` (P5) is not among the builtins. B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 
@@ -1201,7 +1207,7 @@ The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DE
 | postgres | 1.0 | 1024 | 1 GB | pgvector, pinned Debian release; `voxa_owner` / `voxa_app` roles |
 | dashboard | 0.75 | 512 | 512 MB | |
 | caddy | 0.5 | 512 | 256 MB | the only published ports: 80, 443 |
-| embedder | 1.0 | 256 | 768 MB | **definition only**, behind the `embedder` profile until B1 adds its code |
+| embedder | 1.0 | 256 | 768 MB | optional, behind the `embedder` profile: search by meaning. Without it, by words alone |
 | migrate | 0.5 | 256 | 512 MB | one-shot, `migrate` profile; runs as `voxa_owner`; the only service with `MIGRATE_DATABASE_URL` |
 | scheduler | 0.75 | 512 | 512 MB | places every call; stops first, and lets ringing phones finish (60 s) |
 
