@@ -4,6 +4,27 @@ Newest first.
 
 ## Unreleased
 
+### Added (W0-3 call lifecycle)
+- Every outbound call goes through a journalled dial: a phone is dialled at most
+  once, whatever crashes. A reconciler ends calls nobody reports on.
+- Calls end as `busy`, `no_answer`, the new `declined`, or `failed` by their SIP
+  code. Campaigns and bulk retry no longer call people who declined, who were
+  answered, or whose outcome is unknown.
+- The worker hangs up after 45 s without an answer, sends a heartbeat, and keeps
+  the final report on a volume (`WORKER_SPOOL_DIR`) until it is stored.
+- Usage ledger per call, and a job queue in Postgres.
+- api (worker): `POST /internal/v1/calls/{id}/started`, `/not-answered`, `/heartbeat`.
+
+### Changed (W0-3 call lifecycle)
+- `POST /calls` answers `queued`, not `dialing`: the dial runs in the background
+  (`BACKGROUND_LOOPS`). `concurrency` on batches is ignored.
+- `/ended` answers 200 after the record is stored, not 202 before. A repeated
+  report changes nothing. `/plan` answers 404 without a plan, 409 after the end.
+- Summaries are written by the control plane after the call (`ANALYSIS_LLM`), within
+  the workspace's daily budget.
+- Retrying a call twice returns the first retry. Hanging up an ended call is 400.
+- `livekit-api>=2.0.1`. Older versions could repeat a dial.
+
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines
   each request to it and fails closed: no scope, no query. Raw SQL on tenant
