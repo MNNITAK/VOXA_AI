@@ -50,6 +50,8 @@ _YES = _words(
     "ಹೌದು ಸರಿ ಆಯ್ತು",  # Kannada
     "അതെ ശരി ഉവ്വ്",  # Malayalam
 )
+#: Said more than once, these are laughter.
+_LAUGHS = _words("haa હા")
 #: Changes nothing next to a yes, and is not one by itself.
 _FILLER = _words(
     "um uh umm please plz sir madam ma'am ji jee kripya",
@@ -135,7 +137,7 @@ def classify(text: str) -> Answer:
         return Answer.NO
     if len(tokens) == 1 and tokens[0] in _NO_ALONE:
         return Answer.NO
-    if len(tokens) > MAX_WORDS or "?" in text:
+    if len(tokens) > MAX_WORDS or "?" in text or any(tokens.count(word) > 1 for word in _LAUGHS):
         return Answer.UNCLEAR
 
     rest = _take(tokens, _YES_PHRASES)

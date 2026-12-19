@@ -9,7 +9,7 @@ from core.nlp.affirm import Answer, classify
 YES = """
 yes | Yes. | yes please | yes, go ahead | yeah sure | ok | okay | sure | yep do it | yes, send it | that's right
 that’s correct | um yes | yes yes | please go ahead | yes that's fine | yes thank you | do it now | confirm | yes sir
-haan | haan ji | ji haan | haan bhej do | haan, kar do | haan ji bhej dijiye | theek hai | theek hai, bhej do | bilkul
+haan | haa | haan haan haan | haan ji | ji haan | haan bhej do | haan, kar do | haan ji bhej dijiye | theek hai | theek hai, bhej do | bilkul
 haan theek hai | sahi hai | ok bhej do | yes kar do | haan please | haan haan | haan kar do na | abhi bhej do
 हाँ | हां जी | जी हाँ, भेज दो | ठीक है | हाँ, कर दीजिए | बिल्कुल | हाँ ठीक है भेज दीजिए | सही है | यस | ओके | हाँ भेज दो ना
 होय | ठीक आहे | হ্যাঁ | ঠিক আছে | હા | ઠીક છે | ਹਾਂ ਜੀ | ਠੀਕ ਹੈ | ହଁ | ஆமாம் | சரி | అవును | సరే | ಹೌದು | ಸರಿ | അതെ | ശരി
@@ -17,6 +17,7 @@ haan theek hai | sahi hai | ok bhej do | yes kar do | haan please | haan haan | 
 
 #: Each of these was, or could easily be, taken for a yes.
 NOT_YES = """
+haa haa haa | haa haa | Haa, haa, haa! | હા હા હા | haa haa yes
 haan galat hai | yes that's wrong | ok forget it | theek hai chhod do | हाँ बंद करो | haan bhejna mana hai
 हाँ, 500 की जगह 5000 | yes send it to Ravi | haan boliye | ok one minute | ok can't
 yes but change the amount | ok what? | yes? | haan lekin baad mein | haan 5000 | yes five thousand | yes tomorrow
