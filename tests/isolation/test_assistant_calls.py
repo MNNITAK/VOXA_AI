@@ -91,3 +91,23 @@ async def client_without_session(sign_in):
     client = await sign_in()
     del client.headers["Authorization"]
     return client
+
+
+async def test_only_the_owner_is_offered_the_assistants_own_tools(a, monkeypatch):
+    async def dispatched(**_):
+        return None
+
+    monkeypatch.setattr(telephony, "dispatch_agent", dispatched)
+
+    async def offered(agent_id) -> set[str]:
+        answer = await a.post(f"{API}/calls/web", json={"agent_id": agent_id})
+        connected = await a.post(f"{API}/calls/web/{answer.json()['call_id']}/connect")
+        assert connected.status_code == 200, connected.text
+        async with system_session() as session:
+            call = await session.get(Call, answer.json()["call_id"])
+            call.status, call.final_source = "completed", "reconciled"  # frees the line
+            return {t["name"] for t in call.call_metadata["plan"]["agent_config"]["tools"]}
+
+    own = {"note.add", "note.search", "task.add", "task.list", "task.complete", "reminder.create", "reminder.cancel"}
+    assert own <= await offered(await _assistant(a))
+    assert not own & await offered(await create_agent(a))

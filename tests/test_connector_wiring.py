@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from control_plane.connectors import compile as compiler
+from control_plane.connectors.adapters.voxa_personal import VoxaPersonal
 from control_plane.db.models import Call
 from tests.db import system_session
 from control_plane.security.pin import hash_pin
@@ -28,6 +29,10 @@ from worker.bridge import QUICK_TIMEOUT_S, TOOL_TIMEOUT_S, ControlPlaneClient, C
 # --------------------------------------------------------------------------- #
 
 
+#: Everybody has the assistant's own tools, without connecting anything.
+OWN = {tool.name for tool in VoxaPersonal().tools()}
+
+
 async def _compiled(person, config=None, **call) -> list[dict]:
     call_id, _ = await new_call(person, **call)
     async with system_session() as session:
@@ -41,7 +46,9 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     await add_account(person, "sheets", auth_kind="oauth", status="pending")
     await add_account(other, "spotify", auth_kind="oauth")
 
-    owner = await _compiled(person)
+    everything = await _compiled(person)
+    owner = [c for c in everything if c["name"] not in OWN]
+    assert len(everything) - len(owner) == len(OWN)
     assert [c["name"] for c in owner] == [
         "telegram.send_message", "weather.forecast", "confirm_action", "request_pin",
     ]
@@ -52,15 +59,16 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
 
     stranger = await _compiled(person, principal="third_party")
     assert [c["name"] for c in stranger] == ["weather.forecast"]
-    assert await _compiled(await new_person()) == []
+    assert await _compiled(await new_person(), principal="unknown") == []
 
 
 async def test_every_connector_tool_outlasts_a_confirmation():
     """A model that repeats the tool instead of calling confirm_action makes it check and send."""
     person = await new_person()
     await add_account(person, "telegram", auth_kind="link_code", credentials={"chat_id": 1})
-    (tool, _) = await _compiled(person)
-    assert tool["timeout_ms"] / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S
+    tools = [c for c in await _compiled(person) if c["kind"] == "connector"]
+    assert "telegram.send_message" in {c["name"] for c in tools}
+    assert all(c["timeout_ms"] / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S for c in tools)
 
 
 async def test_an_agent_offers_sheet_rows_to_others_only_if_it_was_allowed_to():
