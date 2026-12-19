@@ -7,7 +7,9 @@ PartOf=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=@ROOT@/deploy/block_metadata.sh apply
+# A root-owned copy: root must not run a file that a user can edit, and the rule
+# must survive a checkout without it.
+ExecStart=/usr/local/sbin/voxa-block-metadata apply
 
 [Install]
 WantedBy=docker.service

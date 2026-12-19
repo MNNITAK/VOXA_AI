@@ -25,8 +25,8 @@ if [ "${1:-}" = apply ]; then
 fi
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-sed "s|@ROOT@|$ROOT|" deploy/systemd/voxa-block-metadata.service |
-  sudo tee /etc/systemd/system/voxa-block-metadata.service >/dev/null
+sudo install -m 755 deploy/block_metadata.sh /usr/local/sbin/voxa-block-metadata
+sudo install -m 644 deploy/systemd/voxa-block-metadata.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable voxa-block-metadata.service
 sudo systemctl restart voxa-block-metadata.service

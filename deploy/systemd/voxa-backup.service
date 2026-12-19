@@ -5,7 +5,9 @@ After=docker.service
 [Service]
 Type=oneshot
 User=@USER@
-ExecStart=@ROOT@/deploy/backup.sh daily
+# Installed copies: switching the checkout to an old commit must not stop backups.
+Environment=VOXA_ROOT=@ROOT@
+ExecStart=/usr/local/lib/voxa/backup.sh daily
 Nice=19
 IOSchedulingClass=idle
 TimeoutStartSec=1h
