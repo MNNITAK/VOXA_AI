@@ -104,6 +104,11 @@ STT_BACKLOG_CHUNK = 8_000
 STT_MIN_LIFE_S = 5.0
 STT_MAX_RETRY_S = 15.0
 
+#: PIN capture ends by itself this long after it began or after the last key.
+#: Only a backstop against a caller left unheard: the keypad collector gives up
+#: sooner (ARCHITECTURE §7.3).
+PIN_CAPTURE_LIMIT_S = 45.0
+
 #: How long after the agent finishes a question a "haan" said during it is taken
 #: as the answer, unless the caller says more.
 HELD_ANSWER_MS = 700.0
@@ -260,6 +265,8 @@ class VoiceSession:
         #: Part of the current utterance could not be synthesised.
         self._synthesis_failed = False
         self._pin_capture = False
+        #: When capture began or a key was last pressed.
+        self._pin_active_at = 0.0
         #: ``played_ms`` when the caller last started speaking.
         self._speech_onset_ms = 0.0
         #: A backchannel set aside while the agent was asking something:
@@ -474,13 +481,27 @@ class VoiceSession:
         (silence, so the socket stays open), and any transcript that still
         arrives is dropped before the transcript, the LLM and the monitor. An
         unfinished caller turn is discarded: it may already hold digits.
+
+        Silence prompts are off meanwhile. Whoever turned capture on has its own,
+        shorter time limit; the engine ends it after ``PIN_CAPTURE_LIMIT_S``
+        without a key press, so that the caller is never left unheard.
         """
         if enabled == self._pin_capture:
             return
         self._pin_capture = enabled
+        self._pin_active_at = time.monotonic()
         self._stt_backlog.clear()
         self._held_answer = None
         self.turn_detector.reset()
+
+    def note_keypress(self) -> None:
+        """The caller pressed a key, which is as good as speaking for the idle clock.
+
+        Takes no digit: the engine must not know which.
+        """
+        self._pin_active_at = time.monotonic()
+        self._silence_prompts_sent = 0
+        self.turn_detector.mark_agent_active()
 
     async def _greet_when_audible(self, greeting: str) -> None:
         """Speak the greeting, but not before the caller can hear it.
@@ -1737,6 +1758,14 @@ class VoiceSession:
             return True
 
         if self.answered_at is None:
+            return False
+
+        if self._pin_capture:
+            if time.monotonic() - self._pin_active_at >= PIN_CAPTURE_LIMIT_S:
+                logger.warning("call %s: PIN capture was never ended; ending it", self.call_id)
+                self.set_pin_capture(False)
+                self.events.emit(EventType.PIN_CAPTURE_EXPIRED)
+            self.turn_detector.mark_agent_active()
             return False
 
         # Caller silence counts from when the agent stopped talking, not from

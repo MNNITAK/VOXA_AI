@@ -324,3 +324,42 @@ def test_a_yes_to_the_statement_before_the_question_is_not_an_answer():
 
 def test_a_yes_to_a_statement_is_not_an_answer():
     assert answers(LONG, Interrupt("haan", after_s=1.5), Silence(8)) == []
+
+
+# --------------------------------------------------------------------------- #
+#  PIN capture
+# --------------------------------------------------------------------------- #
+
+
+def capture(session, _line):
+    session.set_pin_capture(True)
+
+
+def test_pin_entry_is_not_interrupted_by_silence_prompts_and_keeps_the_socket():
+    """Longer than the caller-silence window, and than the socket's idle limit."""
+    result = run_virtual(
+        sim([Do(capture), Silence(20), Press("48"), Silence(20), Press("2910#"),
+             Do(lambda session, _: session.set_pin_capture(False)),
+             Say("What is on my calendar?", wait=False), Silence(3), HangUp()]).run
+    )
+    assert prompts(result) == [] and not result.of_type(EventType.PIN_CAPTURE_EXPIRED)
+    assert not result.of_type(EventType.PROVIDER_STREAM_BROKEN)
+    assert result.lines("user") == ["What is on my calendar?"]
+
+
+def test_pin_capture_that_nobody_ends_expires():
+    result = run_virtual(
+        sim([Do(capture), Silence(30), Press("4"), Silence(50),
+             Say("Can you hear me?", wait=False), Silence(3), HangUp()]).run
+    )
+    (expired,) = result.of_type(EventType.PIN_CAPTURE_EXPIRED)
+    pressed_at = 30  # the limit runs from the last key, not from the start
+    since_start = expired.timestamp - result.events[0].timestamp
+    assert since_start == pytest.approx(pressed_at + engine.PIN_CAPTURE_LIMIT_S, abs=2)
+    assert result.lines("user") == ["Can you hear me?"]
+
+
+def test_key_presses_reset_the_idle_clock():
+    steps = [Press("1"), Silence(8), Press("2"), Silence(8), Press("3"), Silence(8), HangUp(abrupt=True)]
+    result = run_virtual(sim(steps).run)
+    assert prompts(result) == [] and result.duration_s > 24

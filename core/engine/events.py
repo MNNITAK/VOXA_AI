@@ -73,6 +73,8 @@ class EventType(StrEnum):
     CALL_ANSWERED = "call.answered"
     #: A non-interruptible first message was played to its end (ARCHITECTURE §6.4).
     DISCLOSURE_COMPLETED = "disclosure.completed"
+    #: PIN capture hit the engine's own time limit; the caller is heard again.
+    PIN_CAPTURE_EXPIRED = "pin_capture.expired"
     CALL_TRANSFERRED = "call.transferred"
     CALL_ENDED_BY_AGENT = "call.ended_by_agent"
 

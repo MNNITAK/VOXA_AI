@@ -119,6 +119,8 @@ class LiveKitTransport:
             lambda _changed, participant: self._check_answered(participant),
         )
 
+        self.room.on("sip_dtmf_received", self._on_dtmf)
+
         # A caller may already be in the room, or even have answered, before we
         # subscribed. Nothing is awaited between subscribing and this loop, so
         # no change can fall between the two.
@@ -147,6 +149,12 @@ class LiveKitTransport:
                 self.participant_identity = participant.identity
         if status == "active":
             self.session.mark_answered()
+
+    def _on_dtmf(self, event: rtc.SipDTMF) -> None:
+        """Any key shows that the caller is there. Which one is not our business."""
+        sender = event.participant.identity if event.participant else None
+        if sender is None or sender == self.participant_identity:
+            self.session.note_keypress()
 
     # ------------------------------------------------------------------ #
     #  Input: caller → engine

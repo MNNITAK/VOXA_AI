@@ -169,6 +169,7 @@ class SimCall:
                 else:
                     answered.set()
                     session.mark_answered()  # before any audio, as on a line that is already up
+            line.on("sip_dtmf_received", lambda _event: session.note_keypress())
             while_ringing: list[Event] = []
 
             def unheard(event: Event) -> None:
