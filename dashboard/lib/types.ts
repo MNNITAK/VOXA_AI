@@ -581,3 +581,11 @@ export interface VadSegment {
   agent_overlap: number;
   open: boolean;
 }
+
+export interface Me {
+  user: { id: string; email: string; name: string } | null;
+  is_platform_admin: boolean;
+  workspace: { id: string; name: string; trust_level: string | null; timezone: string | null };
+  personal_agent_id: string | null;
+  allowed_dial_prefixes: string[];
+}

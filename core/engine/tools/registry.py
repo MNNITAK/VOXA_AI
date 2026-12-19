@@ -5,9 +5,9 @@ Three kinds of tool exist:
 * **Builtin** - call-control actions the engine implements itself (`end_call`,
   `transfer_call`) plus anything registered at runtime. These need access to the
   telephony layer, so the transport supplies handlers via :class:`CallControl`.
-* **Webhook** - an operator-configured HTTP endpoint. This is what makes the
-  platform useful without writing code: a non-technical user can point an agent
-  at their CRM from the dashboard.
+* **Webhook** - an HTTP endpoint configured by a platform admin. Users connect
+  their own systems through a connector. Both go through
+  :mod:`core.utils.outbound`, which keeps them off internal addresses.
 * **Connector** - a tool of the workspace's connected accounts. The worker holds
   no connector credentials, so execution is delegated to a dispatcher that the
   worker installs (:mod:`core.engine.tools.bridge`).
@@ -25,8 +25,6 @@ import logging
 import time
 from typing import Any
 
-import aiohttp
-
 from core.config.schemas import ToolConfig
 from core.engine.tools.builtins import BUILTIN_HANDLERS
 from core.engine.tools.context import (
@@ -36,6 +34,7 @@ from core.engine.tools.context import (
     ToolResult,
 )
 from core.providers.base import ToolCall
+from core.utils import outbound
 
 logger = logging.getLogger("core.engine.tools")
 
@@ -47,15 +46,11 @@ class ToolRegistry:
         self,
         tools: list[ToolConfig],
         context: ToolExecutionContext,
-        *,
-        session: aiohttp.ClientSession | None = None,
     ) -> None:
         self.context = context
         self._configs = {t.name: t for t in tools if t.enabled}
         self._builtins: dict[str, ToolHandler] = dict(BUILTIN_HANDLERS)
         self._connector_dispatcher: ConnectorDispatcher | None = None
-        self._session = session
-        self._owns_session = session is None
 
     # -- registration ------------------------------------------------------
 
@@ -151,10 +146,6 @@ class ToolRegistry:
         )
 
     async def _call_webhook(self, cfg: ToolConfig, arguments: dict[str, Any]) -> str:
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
-            self._owns_session = True
-
         payload = {
             "tool": cfg.name,
             "arguments": arguments,
@@ -165,12 +156,15 @@ class ToolRegistry:
             },
             "variables": self.context.variables,
         }
-        headers = {"Content-Type": "application/json", **cfg.headers}
-
-        async with self._session.post(str(cfg.url), json=payload, headers=headers) as resp:
-            body = await resp.text()
-            if resp.status >= 400:
-                raise RuntimeError(f"webhook returned {resp.status}: {body[:200]}")
+        response = await outbound.post(
+            str(cfg.url),
+            body=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", **cfg.headers},
+            timeout_s=cfg.timeout_ms / 1000,
+        )
+        if not 200 <= response.status < 300:  # redirects included: they are never followed
+            raise RuntimeError(f"webhook returned {response.status}")
+        body = response.content.decode("utf-8", errors="replace")
 
         # A JSON body with a `result` field is the documented contract; anything
         # else is passed through so simple endpoints returning plain text work.
@@ -183,5 +177,4 @@ class ToolRegistry:
         return json.dumps(parsed)[:2_000]
 
     async def aclose(self) -> None:
-        if self._owns_session and self._session and not self._session.closed:
-            await self._session.close()
+        """Nothing is held open between tool calls."""

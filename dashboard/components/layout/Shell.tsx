@@ -17,6 +17,7 @@ import {
   Settings,
   Users,
   Waves,
+  type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -28,7 +29,14 @@ import { api } from "@/lib/api";
 import type { SystemHealth } from "@/lib/types";
 import { Badge, Dot, cx } from "@/components/ui";
 
-const NAV = [
+interface NavGroup {
+  section: string;
+  /** Shown to platform admins only. */
+  admin?: boolean;
+  items: { href: string; label: string; icon: LucideIcon; live?: boolean }[];
+}
+
+const NAV: NavGroup[] = [
   {
     section: "Operate",
     items: [
@@ -58,6 +66,7 @@ const NAV = [
     // sit as peers of Calls and Contacts made the product read like an SRE
     // console rather than something you run a clinic with.
     section: "Admin",
+    admin: true,
     items: [
       { href: "/providers", label: "Providers", icon: Cable },
       { href: "/credentials", label: "Credentials", icon: KeyRound },
@@ -74,6 +83,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [liveCalls, setLiveCalls] = useState(0);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // A prospect talking to an agent must not see operator navigation, a health
   // indicator or a live-call counter — none of it is theirs, and it frames a
@@ -89,6 +99,7 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isPublic) return;
     api.meta.health().then(setHealth).catch(() => setHealth(null));
+    api.me().then((me) => setIsAdmin(me.is_platform_admin)).catch(() => setIsAdmin(false));
   }, [isPublic]);
 
   // Poll the live count so the sidebar badge is accurate on every page, not
@@ -111,6 +122,9 @@ export function Shell({ children }: { children: ReactNode }) {
 
   if (isPublic) return <>{children}</>;
 
+  // Cosmetic: the API refuses these routes to anyone else.
+  const sections = NAV.filter((group) => !group.admin || isAdmin);
+
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
@@ -128,7 +142,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-          {NAV.map((group) => (
+          {sections.map((group) => (
             <div key={group.section}>
               <p className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-[0.13em] text-[var(--text-dim)]">
                 {group.section}
@@ -234,7 +248,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
       {/* Horizontal nav for small screens. */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t bg-[var(--surface-1)]/95 backdrop-blur lg:hidden">
-        {NAV.flatMap((g) => g.items).map((item) => {
+        {sections.flatMap((g) => g.items).map((item) => {
           const Icon = item.icon;
           return (
             <Link

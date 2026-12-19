@@ -26,6 +26,8 @@ from control_plane.services.telephony import (
     normalise_number,
     telephony,
 )
+from control_plane.tenancy import require_tenant_scope
+from control_plane.tenancy.queries import get_scoped, require_scoped
 from core.config.enums import CallDirection, CallStatus
 from core.config.schemas import AgentConfig, RuntimeOverrides, coerce_variables
 from core.config.settings import get_settings
@@ -51,9 +53,7 @@ async def launch(
     attempt: int = 1,
 ) -> Call:
     """Create a call record and dispatch it (or queue it, if scheduled)."""
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise ValueError(f"agent {agent_id} not found")
+    agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
         raise ValueError(f"agent '{agent.name}' is disabled")
 
@@ -184,6 +184,12 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
     if readiness["ready"]:
         return
 
+    if not require_tenant_scope().is_admin:
+        # Which keys the platform holds is the admin's business (§2.2).
+        raise ValueError(
+            f"Agent '{agent.name}' is not ready: its speech or language providers are "
+            "not available. Choose other providers for this agent."
+        )
     detail = "; ".join(
         f"{modality.upper()} needs a credential for one of: {', '.join(providers)}"
         for modality, providers in readiness["missing_credentials"].items()
@@ -219,9 +225,7 @@ async def start_web_call(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Provision a room and a join token. The agent is not dispatched yet."""
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise ValueError(f"agent {agent_id} not found")
+    agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
         raise ValueError(f"agent '{agent.name}' is disabled")
 
@@ -262,9 +266,7 @@ async def start_web_call(
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
     # Locked so that two clicks cannot both see a queued call.
-    call = await session.get(Call, call_id, with_for_update=True)
-    if call is None:
-        raise ValueError(f"call {call_id} not found")
+    call = await require_scoped(session, Call, call_id, for_update=True)
     if call.direction != CallDirection.WEB:
         raise ValueError("not a browser call")
     if call.status != CallStatus.QUEUED:
@@ -272,7 +274,7 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         # in the room talking over each other.
         raise ValueError("this call has already started")
 
-    agent = await session.get(Agent, call.agent_id) if call.agent_id else None
+    agent = await get_scoped(session, Agent, call.agent_id) if call.agent_id else None
     if agent is None:
         raise ValueError("the agent for this call no longer exists")
 
@@ -341,6 +343,8 @@ async def launch_batch(
     Bounded rather than sequential-with-sleep: a fixed delay either wastes time
     or still floods the trunk, whereas a semaphore keeps exactly N calls live.
     """
+    # Once for the batch: a wrong agent is a 404, not one failure per contact.
+    await require_scoped(session, Agent, agent_id)
     semaphore = asyncio.Semaphore(max(1, concurrency))
     results: list[dict[str, Any]] = []
 
@@ -418,7 +422,7 @@ async def finalise(
     language: str | None = None,
 ) -> Call | None:
     """Write the durable record when a call ends."""
-    call = await session.get(Call, call_id)
+    call = await get_scoped(session, Call, call_id)
     if call is None:
         logger.warning("finalise: no call record for %s", call_id)
         return None
@@ -497,7 +501,7 @@ async def _capture_promotions(session: AsyncSession, agent_id: str | None) -> di
     """Which captured keys this agent promotes to contact attributes."""
     if not agent_id:
         return {}
-    agent = await session.get(Agent, agent_id)
+    agent = await get_scoped(session, Agent, agent_id)
     if agent is None:
         return {}
     return {
@@ -527,7 +531,7 @@ async def _advance_campaign(session: AsyncSession, call: Call) -> None:
     contact.attempts += 1
     contact.status = call.status
 
-    campaign = await session.get(Campaign, call.campaign_id)
+    campaign = await get_scoped(session, Campaign, call.campaign_id)
     if campaign is None:
         return
 
@@ -550,9 +554,7 @@ async def _advance_campaign(session: AsyncSession, call: Call) -> None:
 
 async def retry_failed(session: AsyncSession, call_id: str) -> Call:
     """Re-dial a specific failed call as a new attempt."""
-    original = await session.get(Call, call_id)
-    if original is None:
-        raise ValueError(f"call {call_id} not found")
+    original = await require_scoped(session, Call, call_id)
     if not original.agent_id:
         raise ValueError("original call has no agent to retry with")
 
@@ -568,7 +570,11 @@ async def retry_failed(session: AsyncSession, call_id: str) -> Call:
 
 
 async def due_scheduled_calls(session: AsyncSession, limit: int = 50) -> list[Call]:
-    """Scheduled calls whose time has arrived."""
+    """Scheduled calls whose time has arrived, in the current scope.
+
+    A scheduler runs this in ``system_scope`` to see every workspace, then
+    enters ``with_scope(call.workspace_id)`` for each call.
+    """
     now = datetime.now(timezone.utc)
     rows = await session.execute(
         select(Call)

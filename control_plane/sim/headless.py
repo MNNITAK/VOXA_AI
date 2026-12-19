@@ -11,12 +11,13 @@ from typing import Any
 
 from control_plane.compliance.gate import Decision, DialRequest, can_dial
 from control_plane.compliance.permit import AttemptJournal
-from control_plane.db.models import Call, CallBrief
+from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
 from control_plane.services.calls import finalise
 from control_plane.services.telephony import DispatchResult, get_dial_backend, place_call
 from control_plane.sim.journal import MemoryJournal
 from control_plane.sim.telephony import FakeRoom, FakeTelephony, FakeTelephonyForbidden, Worker
+from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import with_scope
 from core.briefs.contract import BriefConstraints
 from core.briefs.plan import CallPlan
@@ -97,7 +98,11 @@ async def run_headless_call(
         with real_io():
             async with session_scope() as session:
                 self_demo = False
-                brief = await session.get(CallBrief, plan.brief_id) if plan.brief_id else None
+                brief = await get_scoped(session, CallBrief, plan.brief_id) if plan.brief_id else None
+                # The in-memory journal has an attempt id but no attempt row to point at.
+                attempt = (
+                    await get_scoped(session, BriefAttempt, plan.attempt_id) if plan.attempt_id else None
+                )
                 if brief is not None:
                     agent_id, contact_id, self_demo = brief.agent_id, brief.contact_id, brief.self_demo
                     constraints = BriefConstraints.model_validate(brief.spec.get("constraints") or {})
@@ -107,8 +112,8 @@ async def run_headless_call(
                     workspace_id=plan.workspace_id,
                     agent_id=agent_id,
                     contact_id=contact_id,
-                    brief_id=plan.brief_id,
-                    attempt_id=plan.attempt_id,
+                    brief_id=brief.id if brief else None,
+                    attempt_id=attempt.id if attempt else None,
                     direction="outbound",
                     status=CallStatus.QUEUED,
                     phone_number=plan.phone,

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import Scope
 from control_plane.db.session import get_session
 from control_plane.services import analytics as service
 from control_plane.services.monitor import hub
@@ -16,11 +17,12 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 @router.get("/overview")
 async def overview(
+    scope: Scope,
     days: int = Query(default=7, ge=1, le=365),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     data = await service.overview(session, days=days)
-    data["live_calls"] = hub.active_count
+    data["live_calls"] = hub.active_count(scope.workspace_id)
     return data
 
 

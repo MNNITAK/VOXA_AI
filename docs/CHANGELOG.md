@@ -4,6 +4,61 @@ Newest first.
 
 ## Unreleased
 
+### Added (W0-T tenancy)
+- Every account has its own workspace. A guard on the database session confines
+  each request to it and fails closed: no scope, no query. Raw SQL on tenant
+  tables is refused, and so are links to another workspace's rows.
+- First sign-in creates a sandbox workspace with a profile, default tool
+  policies and an unconfigured personal assistant.
+- api: `GET /me`. Another workspace's id answers 404 everywhere.
+- `scripts.make_admin` and `scripts.claim_default_workspace`. Existing data is
+  in `default` until it is claimed (docs/HUMAN_TODO.md).
+- tests: isolation matrix over every mounted route; a new route fails it until
+  registered in `tests/isolation/registry.py`.
+
+### Security (W0-T tenancy)
+- Guard: an `OR` in a raw SQL fragment cancelled the workspace filter. Raw
+  fragments, word operators, `FULL JOIN` and writes inside a SELECT are refused
+  in a tenant scope, and every query block needs its own filter.
+- Guard: links are checked in upserts, `execute(update(...), params)` and
+  relationships without a backref. A flushed attribute cannot be a subquery.
+- Guard: a tenant scope cannot change its own admin flag or trust level, read
+  `platform_dnc`, or use a job key another workspace could guess.
+- Webhook tools on agents are for platform admins: a user's could make the
+  worker request any address, the cloud metadata server included. Saved ones are
+  left out of the call. All of them go through `core.utils.outbound`: HTTPS,
+  public addresses, no redirects, 1 MB.
+- Model and voice ids are checked before they go into a vendor's URL path
+  (ElevenLabs, Gemini, Azure): text with `../` could send the platform's key to
+  another endpoint. Azure voice markup is escaped.
+- Disabling a user or suspending a workspace ends its monitor streams within 20
+  seconds and voids unused tickets.
+- `scripts.claim_default_workspace` shows whose account it is and asks first.
+- An unexpected duplicate answers 409 without the database's message.
+
+- `SIGNUP_OPEN` and `MAX_NEW_WORKSPACES_PER_DAY` now work. Outside local
+  development sign-up is closed unless `SIGNUP_OPEN=true`;
+  `SIGNUP_ALLOWED_USERS` lets named people in (docs/HUMAN_TODO.md).
+
+### Changed (W0-T tenancy)
+- **Breaking:** `/credentials*`, `/providers/health*`, `/providers/test-chain`,
+  `/providers/profiles*`, `POST` and `DELETE /numbers` and
+  `/numbers/telephony/inbound-status` are under `/api/v1/admin` and need a
+  platform admin.
+- **Breaking:** `ADMIN_API_KEY` opens `/admin` routes only. Admins see their own
+  workspace elsewhere, like everyone. Organisations in a token are ignored.
+- The live monitor shows a workspace its own calls only; events for a call that
+  does not exist are dropped.
+- **Breaking:** a number answers only with an agent of its own workspace. The
+  shared DID, which 0007 moved to `platform`, refuses calls until F8.
+- Users see whether an agent is ready, not which provider key is missing.
+- scripts: `seed`, `make_test_agent` and `simulate_call` take `--workspace`.
+
+### Fixed (W0-T tenancy)
+- An agent's provider options could send the platform's API key to a server of
+  the user's choosing (`base_url`, Azure `region`).
+- A name over 160 characters in a token failed every request of that user.
+
 ### Changed (W0-6 CI and deployment)
 - docker: control-plane, worker and migrate share the image
   `voxa-ai-app:local`. Before, `docker compose build` skipped `migrate` and a
@@ -15,7 +70,7 @@ Newest first.
   fail. Needs Docker Compose 2.20.2+.
 - ci: new checks for import directions (`lint-imports`, contracts in
   `pyproject.toml`) and project lint bans (`python -m scripts.lint_bans`).
-- ci: isolation and benchmark jobs, skipped until their suites exist.
+- ci: isolation and benchmark jobs.
 - tests: the stamp-verify and role-split tests also run on a real `create_all`
   schema (`tests/fixtures/legacy_create_all.sql`).
 
