@@ -133,6 +133,7 @@ async def run_headless_call(
         plan = plan.model_copy(
             update={
                 "purpose": decision.effective_purpose,
+                "caller_id_e164": decision.caller_id_e164,
                 "max_duration_s": min(plan.max_duration_s, decision.max_duration_s or 0),
             }
         )

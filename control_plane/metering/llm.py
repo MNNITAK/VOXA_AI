@@ -19,6 +19,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import core.providers  # noqa: F401 - registers the adapters
@@ -29,7 +30,7 @@ from control_plane.crypto import decrypt
 from control_plane.db.locks import lock_lines
 from control_plane.db.models import PLATFORM_WORKSPACE_ID, Credential, UsageLedger
 from control_plane.db.session import session_scope
-from control_plane.metering import pools
+from control_plane.metering import brakes, pools
 from control_plane.metering.ledger import upsert_usage
 from control_plane.metering.pools import BudgetExceeded
 from control_plane.tenancy.scope import Scope, SystemScope
@@ -218,32 +219,38 @@ class MeteredLLM:
 
     async def _reserve(self, request_id: str, estimate: float) -> float:
         """Book ``estimate``, or raise. Returns what this request had cost before, if repeated."""
-        workspace_id, now = self.charged_workspace_id, self.clock.now()
-        pool = UsagePool(self.pool)
+        now = self.clock.now()
         async with session_scope() as session:
             await lock_lines(session)
-            left = await pools.remaining(
-                session, workspace_id=workspace_id, pool=pool, at=now, leave_out=request_id
+            stopped = await brakes.stopped(session, now)
+            before = 0.0 if stopped else await self._book(session, request_id, estimate, now)
+        if stopped:  # raised after the commit: the breaker may have tripped just now
+            raise BudgetExceeded("DIALING_PAUSED", f"{self.purpose}: all spending is paused")
+        return before
+
+    async def _book(self, session: AsyncSession, request_id: str, estimate: float, now: datetime) -> float:
+        workspace_id, pool = self.charged_workspace_id, UsagePool(self.pool)
+        left = await pools.remaining(
+            session, workspace_id=workspace_id, pool=pool, at=now, leave_out=request_id
+        )
+        if estimate > left.pool_usd:
+            raise BudgetExceeded(
+                "GLOBAL_POOL_EXHAUSTED", f"{self.purpose}: the {pool} pool has no room for ${estimate:.4f}"
             )
-            if estimate > left.pool_usd:
-                raise BudgetExceeded(
-                    "GLOBAL_POOL_EXHAUSTED", f"{self.purpose}: the {pool} pool has no room for ${estimate:.4f}"
+        if estimate > left.usd:
+            raise BudgetExceeded("USER_CAP_USD", f"{self.purpose}: ${max(left.usd, 0):.4f} is left for today")
+        before = (
+            await session.execute(
+                select(UsageLedger.amount).where(
+                    UsageLedger.workspace_id == workspace_id,
+                    UsageLedger.source_kind == UsageSourceKind.LLM,
+                    UsageLedger.source_id == request_id,
+                    UsageLedger.category == UsageCategory.USD,
                 )
-            if estimate > left.usd:
-                raise BudgetExceeded(
-                    "USER_CAP_USD", f"{self.purpose}: ${max(left.usd, 0):.4f} is left for today"
-                )
-            before = (
-                await session.execute(
-                    select(UsageLedger.amount).where(
-                        UsageLedger.workspace_id == workspace_id,
-                        UsageLedger.source_kind == UsageSourceKind.LLM,
-                        UsageLedger.source_id == request_id,
-                        UsageLedger.category == UsageCategory.USD,
-                    )
-                )
-            ).scalar_one_or_none()
-            await self._record(session, request_id, estimate)
+            )
+        ).scalar_one_or_none()
+        await self._record(session, request_id, estimate)
+        await brakes.warn_lifetime(session, now)
         return float(before or 0)
 
     async def _settle(self, request_id: str, amount: float) -> None:

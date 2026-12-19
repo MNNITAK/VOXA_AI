@@ -388,6 +388,8 @@ class LiveKitDialBackend:
         trunk_id = plan.outbound_trunk_id or settings.sip_trunk_id
         if not trunk_id:
             raise TelephonyError("SIP_TRUNK_ID is not set - outbound calls cannot be placed.")
+        if not plan.caller_id_e164:
+            raise TelephonyError("the plan names no number to call from")
         if not plan.call_token:
             raise TelephonyError("the plan has no call token, so no worker could fetch it")
         client = telephony.dial_client()
@@ -460,6 +462,8 @@ class LiveKitDialBackend:
         request = api.CreateSIPParticipantRequest(
             sip_trunk_id=trunk_id,
             sip_call_to=plan.phone,
+            # Named, or LiveKit picks any number of the trunk.
+            sip_number=plan.caller_id_e164,
             room_name=room,
             participant_identity=f"caller-{plan.call_id[:8]}",
             participant_name="Caller",
@@ -539,7 +543,7 @@ async def place_call(
 
     The only caller is the dialer (``scheduler``) and ``sim/`` (§6.8 AST test).
     The permit is verified here (signature, expiry ≤ 120 s, bound to this
-    call and phone) before the backend runs the journal steps; single use is
+    call, phone and caller ID) before the backend runs the journal steps; single use is
     the journal's atomic consume. Raises
     :class:`~control_plane.compliance.permit.PermitInvalid` without touching
     the network when the permit does not hold.
@@ -547,7 +551,9 @@ async def place_call(
     ``clock`` must be the one the gate issued the permit with (``DialRequest.now``);
     the sim harness passes its ``FakeClock`` to both.
     """
-    verify_permit(permit, call_id=plan.call_id, phone=plan.phone, now=clock.now())
+    verify_permit(
+        permit, call_id=plan.call_id, phone=plan.phone, caller_id=plan.caller_id_e164, now=clock.now()
+    )
     return await get_dial_backend().place_call(permit, plan, journal)
 
 

@@ -276,7 +276,8 @@ async def finalise(
         result={"summary": summary, "outcome": outcome, "sentiment": sentiment, "extracted": extracted},
     )
     _settle_journal(call, attempt, brief, sip_call_id=sip_call_id, answered=answered)
-    await _record_usage(session, call, attempt, answered=answered, now=now)
+    unresolved = ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
+    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, now=now)
     await disclosure.settle(session, call, attempt, at=now)
     await _advance_campaign(session, call, first=first, now=now)
     await update_contact(session, call, count=first)
@@ -430,9 +431,14 @@ async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | 
 
 
 async def _record_usage(
-    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, now: datetime
+    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, unresolved: bool,
+    now: datetime,
 ) -> None:
-    """Absolute values, so a replayed or upgraded record never counts twice."""
+    """Absolute values, so a replayed or upgraded record never counts twice.
+
+    Only a call that certainly did not happen, or certainly was not answered, gives
+    its booking back. ``unresolved``: the reporter does not know how it ended.
+    """
     if attempt is not None:
         happened = AttemptState(attempt.state).possibly_dialed
     else:
@@ -441,18 +447,20 @@ async def _record_usage(
         # What the gate booked for it is free again.
         await pools.release(session, call.id, kinds=(UsageSourceKind.CALL, UsageSourceKind.WEB_CALL))
         return
-    # Nobody knows how long this one lasted, so the gate's estimate stands.
-    unknown = attempt is not None and not call.metrics and call.ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
-    seconds = call.duration_s if answered or call.direction != CallDirection.OUTBOUND else 0.0
+    talked = answered or call.direction != CallDirection.OUTBOUND
+    unknown = not call.metrics and (talked or unresolved)
+    if unknown and await pools.is_booked(session, call.id):
+        return  # nobody measured it, so what was booked stands
+    seconds = call.duration_s if talked or unresolved else 0.0
+    # The worker's own figure, or the estimate where it has none.
+    cost = call.cost_total or (pools.call_cost(seconds) if seconds else 0.0)
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (
         (UsageCategory.CALLS, 1),
         (UsageCategory.SECONDS, round(seconds, 3)),
-        (UsageCategory.USD, round(call.cost_total, 6)),
+        (UsageCategory.USD, round(cost, 6)),
     ):
-        if unknown and category != UsageCategory.CALLS:
-            continue
         await upsert_usage(
             session,
             workspace_id=call.workspace_id,

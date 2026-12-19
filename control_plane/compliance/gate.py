@@ -31,7 +31,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.compliance import costguard
-from control_plane.compliance.audit import record_decision
+from control_plane.compliance.audit import GATE_VERSION, record_decision
 from control_plane.compliance.permit import DialPermit, issue_permit
 from control_plane.compliance.signals import notify
 from control_plane.db.locks import lock_for_dial, lock_lines
@@ -51,7 +51,7 @@ from control_plane.db.models import (
     Workspace,
 )
 from control_plane.events.types import EventType
-from control_plane.metering import pools
+from control_plane.metering import brakes, pools
 from control_plane.metering.ledger import LEDGER_TZ
 from control_plane.services.credentials import agent_readiness
 from control_plane.security import ratelimit
@@ -70,9 +70,6 @@ from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, Usa
 from core.config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
-
-#: Bumped whenever the set or order of checks changes; stored on every audit row.
-GATE_VERSION = "f3-1"
 
 Verdict = Literal["allow", "defer", "block"]
 DecisionKind = Literal["dial", "transfer", "verification"]
@@ -105,6 +102,12 @@ class ReasonCode(StrEnum):
     DISCLOSURE_REQUIRED = "DISCLOSURE_REQUIRED"
     # Transfers (§6.6).
     TRANSFER_DESTINATION_NOT_ALLOWED = "TRANSFER_DESTINATION_NOT_ALLOWED"
+    #: ``TRANSFERS_ENABLED`` is off.
+    TRANSFERS_OFF = "TRANSFERS_OFF"
+    #: ``HELPLINE_DAILY_TRANSFERS`` is reached, or this call had its one.
+    HELPLINE_CAP = "HELPLINE_CAP"
+    #: It was allowed, and the carrier did not carry it out.
+    TRANSFER_FAILED = "TRANSFER_FAILED"
     # Added in F3.
     #: ``COMPLIANCE_ALLOW_PROMOTIONAL`` is off, or no DND list was ever imported.
     PROMOTIONAL_NOT_ALLOWED = "PROMOTIONAL_NOT_ALLOWED"
@@ -163,8 +166,9 @@ class Decision:
     #: On ``allow``: how long the call may last. The plan must not exceed it: the
     #: budget was booked for this and no more.
     max_duration_s: int | None = None
-    #: On ``allow``: the number to call from. All None means the shared DID, which
-    #: a call to somebody else never gets unless an admin placed it.
+    #: On ``allow``: the number to call from. ``caller_id_e164`` is always set, and
+    #: the permit is for that number only. No id and no trunk means the shared DID,
+    #: which a call to somebody else never gets unless an admin placed it.
     caller_id_number_id: str | None = None
     caller_id_e164: str | None = None
     outbound_trunk_id: str | None = None
@@ -185,9 +189,10 @@ ERROR_RETRY = timedelta(minutes=5)
 #: user, so it may narrow the calling hours but never widen them.
 COUNTRY_TZ = {"+91": ZoneInfo("Asia/Kolkata")}
 
-#: Transfers per call. A caller who was passed on is gone, so more is a loop.
+#: Transfers per call; one of them to the helpline. A caller who was passed on is gone, so more is a loop.
 MAX_TRANSFERS = 3
-#: What a transferred call is booked at: nobody reports how long it lasted.
+#: What a transferred call is booked at. Nobody reports how long it lasted, and we
+#: cannot end it, which is why ``TRANSFERS_ENABLED`` is off by default.
 TRANSFER_S = 600
 
 _E164 = re.compile(r"\+[1-9][0-9]{6,14}")
@@ -281,7 +286,11 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
             source_id=req.call_id,
             seconds=found.max_duration_s,
         )
-        permit = issue_permit(attempt_id=req.attempt_id, call_id=req.call_id, phone=req.phone, now=req.now)
+        await brakes.warn_lifetime(session, req.now)
+        permit = issue_permit(
+            attempt_id=req.attempt_id, call_id=req.call_id, phone=req.phone, caller_id=_calling_from(found),
+            now=req.now,
+        )
     audit_id = await record_decision(
         session,
         workspace_id=req.workspace_id,
@@ -296,7 +305,6 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
         brief_id=req.brief_id,
         attempt_id=req.attempt_id,
         call_id=req.call_id,
-        gate_version=GATE_VERSION,
         occurred_at=req.now,
     )
     if found.refused:
@@ -328,6 +336,10 @@ async def preview_dial(session: AsyncSession, req: DialRequest) -> Decision:
     return _decision(await _checked(session, req, preview=True), audit_id=None, permit=None)
 
 
+def _calling_from(found: _Findings) -> str | None:
+    return found.caller_id.e164 if found.caller_id else get_settings().shared_did
+
+
 def _decision(found: _Findings, *, audit_id: int | None, permit: DialPermit | None) -> Decision:
     allowed = found.verdict == "allow"
     caller_id = found.caller_id if allowed else None
@@ -341,7 +353,7 @@ def _decision(found: _Findings, *, audit_id: int | None, permit: DialPermit | No
         permit=permit,
         max_duration_s=found.max_duration_s if allowed else None,
         caller_id_number_id=caller_id.id if caller_id else None,
-        caller_id_e164=caller_id.e164 if caller_id else None,
+        caller_id_e164=_calling_from(found) if allowed else None,
         outbound_trunk_id=caller_id.outbound_trunk_id if caller_id else None,
         checks=tuple(found.checks),
     )
@@ -378,15 +390,13 @@ async def _run_checks(session: AsyncSession, req: DialRequest, found: _Findings,
         await _check_request(session, req)
 
     # 1. Only a real dial may trip the breaker.
-    if await costguard.dialing_paused(session) or (
-        not preview and await costguard.check_spike(session, now)
-    ):
+    if await brakes.dialing_paused(session) or (not preview and await brakes.check_spike(session, now)):
         found.later("dialing", ReasonCode.DIALING_PAUSED, now + PAUSED_RETRY, personal=personal)
         return
     found.ok("dialing")
 
     # 2
-    workspace = await _active_workspace(session, req.workspace_id)
+    workspace = await costguard.active_workspace(session, req.workspace_id)
     if workspace is None:
         found.block("workspace", ReasonCode.WORKSPACE_SUSPENDED)
         return
@@ -425,7 +435,7 @@ async def _run_checks(session: AsyncSession, req: DialRequest, found: _Findings,
         now=now, personal=personal,
     )
     # 9
-    await _check_concurrency(session, req, found, settings, to_self=to_self)
+    await _check_concurrency(session, req, found, to_self=to_self)
     # 10, 11
     await _check_dnc(session, found, req.phone, to_self=to_self)
     await _check_dnd(session, found, req.phone, purpose, settings)
@@ -484,27 +494,6 @@ async def _agent_ready(session: AsyncSession, agent_id: str | None) -> bool:
     if agent is None or not agent.is_active:
         return False
     return bool((await agent_readiness(session, agent.config or {}))["ready"])
-
-
-async def _active_workspace(session: AsyncSession, workspace_id: str) -> Workspace | None:
-    """The workspace, unless it or its owner is suspended."""
-    workspace = (
-        await session.execute(select(Workspace).where(Workspace.id == workspace_id))
-    ).scalar_one_or_none()
-    if (
-        workspace is None
-        or not workspace.is_active
-        or workspace.trust_level not in (TrustLevel.SANDBOX, TrustLevel.APPROVED)
-    ):
-        return None
-    if workspace.owner_user_id:
-        with platform_read():
-            active = (
-                await session.execute(select(User.is_active).where(User.id == workspace.owner_user_id))
-            ).scalar_one_or_none()
-        if not active:
-            return None
-    return workspace
 
 
 def _number_problem(phone: str, settings: Settings) -> ReasonCode | None:
@@ -589,13 +578,13 @@ async def _find_caller_id(
 
 async def _check_budget(
     session: AsyncSession, found: _Findings, *, workspace_id: str, leave_out: str | None, wanted_s: int,
-    now: datetime, personal: bool,
+    now: datetime, personal: bool, least_s: int = costguard.MIN_CALL_S,
 ) -> None:
-    """Checks 7 and 8. A call gets what is left of the day, if that is worth a call."""
+    """Checks 7 and 8. A call gets what is left of the day, if that is at least ``least_s``."""
     left = await pools.remaining(
         session, workspace_id=workspace_id, pool=found.pool, at=now, leave_out=leave_out
     )
-    tomorrow, shortest = _next_day(now), min(wanted_s, costguard.MIN_CALL_S)
+    tomorrow, shortest = _next_day(now), min(wanted_s, least_s)
     out_of_pool = left.global_calls < 1 or pools.affordable_seconds(left.pool_usd) < shortest
     if out_of_pool:
         found.later("global_pool", ReasonCode.GLOBAL_POOL_EXHAUSTED, tomorrow, personal=personal)
@@ -627,17 +616,15 @@ def _next_day(now: datetime) -> datetime:
 
 
 async def _check_concurrency(
-    session: AsyncSession, req: DialRequest, found: _Findings, settings: Settings, *, to_self: bool
+    session: AsyncSession, req: DialRequest, found: _Findings, *, to_self: bool
 ) -> None:
     lines = await costguard.lines_in_use(session, workspace_id=req.workspace_id, call_id=req.call_id)
-    ceiling = settings.max_concurrent_calls
-    for_others = ceiling * (100 - settings.personal_reserve_pct) / 100
     if to_self:
         mine, allowed = lines.workspace_self, 1.0
     else:
         mine = lines.workspace_others
         allowed = (await pools.workspace_caps(session, req.workspace_id, found.pool)).concurrent
-    full = lines.total >= ceiling or (not to_self and lines.others >= for_others)
+    full = costguard.lines_full(lines, to_self=to_self)
     if full or mine >= allowed:
         found.defer(
             "concurrency", ReasonCode.CONCURRENCY, req.now + CONCURRENCY_RETRY,
@@ -777,12 +764,11 @@ def _check_hours(found: _Findings, hours: list[Hours], now: datetime) -> None:
 async def _check_frequency(
     session: AsyncSession, req: DialRequest, found: _Findings, purpose: Purpose, settings: Settings
 ) -> None:
-    """Checks 13 and 14. An attempt counts from the moment the phone may have rung."""
+    """Checks 13 and 14. An attempt counts from the moment the phone may have rung,
+    and a transfer, which rings it just the same, from its approval."""
     now, tomorrow = req.now, _next_day(req.now)
-    today = or_(
-        BriefAttempt.sip_requested_at >= tomorrow - timedelta(days=1),
-        BriefAttempt.state.in_(costguard.LIVE_ATTEMPTS),
-    )
+    midnight = tomorrow - timedelta(days=1)
+    today = or_(BriefAttempt.sip_requested_at >= midnight, BriefAttempt.state.in_(costguard.LIVE_ATTEMPTS))
     to_phone = Call.phone_number == req.phone
 
     def attempts(*where: Any):
@@ -792,12 +778,24 @@ async def _check_frequency(
             .where(Call.id != req.call_id, *where)
         )
 
+    def transfers(column: Any, *where: Any):
+        return select(column).where(
+            ComplianceAudit.kind == "transfer", ComplianceAudit.verdict == "allow", *where
+        )
+
     async def count(*where: Any) -> int:
         with platform_read():
             return len((await session.execute(attempts(*where))).all())
 
     if purpose == "personal_self":
         made = await count(to_phone, today, BriefAttempt.effective_purpose == "personal_self")
+        with platform_read():
+            passed_on = await session.execute(
+                transfers(
+                    ComplianceAudit.id, ComplianceAudit.phone == req.phone, ComplianceAudit.occurred_at >= midnight
+                )
+            )
+        made += len(passed_on.all())
         if made >= settings.self_phone_daily_calls:
             found.later("frequency", ReasonCode.SELF_CAP, tomorrow, personal=_is_personal(req))
         else:
@@ -818,10 +816,16 @@ async def _check_frequency(
 
     if purpose == "verification":
         is_check = BriefAttempt.kind == AttemptKind.VERIFICATION
+        by_us = Call.workspace_id == req.workspace_id
+        week = or_(
+            BriefAttempt.sip_requested_at > now - timedelta(days=7),
+            BriefAttempt.state.in_(costguard.LIVE_ATTEMPTS),
+        )
         if (
             await count(to_phone, today, is_check) >= settings.verify_per_target_daily
-            or await count(Call.workspace_id == req.workspace_id, today, is_check)
-            >= settings.verify_per_ws_daily
+            or await count(by_us, today, is_check) >= settings.verify_per_ws_daily
+            or await count(to_phone, week, is_check) >= settings.verify_per_target_weekly
+            or await count(by_us, week, is_check) >= settings.verify_per_ws_weekly
         ):
             found.block("frequency", ReasonCode.VERIFY_CAP)
         elif not busy:
@@ -842,21 +846,42 @@ async def _check_frequency(
             .order_by(BriefAttempt.sip_requested_at.desc())
             .limit(most)
         )
+        passed_on = (
+            transfers(
+                ComplianceAudit.occurred_at, ComplianceAudit.phone == req.phone,
+                ComplianceAudit.occurred_at > now - span, ComplianceAudit.exempt.is_(False),
+            )
+            .order_by(ComplianceAudit.occurred_at.desc())
+            .limit(most)
+        )
         with platform_read():
-            recent = (await session.execute(newest_first)).scalars().all()
+            recent = [
+                *(await session.execute(newest_first)).scalars(), *(await session.execute(passed_on)).scalars(),
+            ]
+        recent = sorted(recent, reverse=True)[:most]
         if len(recent) >= most:
             found.defer("frequency", code, recent[-1] + span, limit=most)
         elif not busy:
             found.ok("frequency", days=span.days)
 
-    spoken_to = (
+    spoken_to = set(
+        (
+            await session.execute(
+                transfers(
+                    ComplianceAudit.phone, ComplianceAudit.occurred_at >= midnight,
+                    ComplianceAudit.exempt.is_(False), ComplianceAudit.phone != settings.helpline_number,
+                )
+            )
+        ).scalars()
+    )
+    spoken_to |= set((
         await session.execute(
             select(Call.phone_number)
             .distinct()
             .join(BriefAttempt, BriefAttempt.call_id == Call.id)
             .where(Call.id != req.call_id, not_self, today)
         )
-    ).scalars().all()
+    ).scalars())
     if req.phone not in spoken_to and len(spoken_to) >= settings.ws_daily_unique_targets:
         found.defer("targets", ReasonCode.USER_CAP_TARGETS, tomorrow)
     else:
@@ -874,13 +899,16 @@ async def can_transfer(
     """Decide a live transfer (§6.6). Frozen signature.
 
     ``destination`` is a *label* (``owner``, ``helpline``, ``front_desk``)
-    mapped here to a number, never a raw number from the LLM. Allowed:
-    the user's own verified phones and ``HELPLINE_NUMBER`` always; anything else
-    only for approved workspaces with a registered DID, through the gate with
-    purpose ``service``, including calling hours, which is what ``now`` is
-    for. An ``allow`` carries the resolved number in ``destination_e164``; every
-    other verdict leaves it None, so the caller cannot dial a refused one. Writes
-    a ``compliance_audit`` row of kind ``transfer``.
+    mapped here to a number, never a raw number from the LLM. Nothing is allowed
+    while ``TRANSFERS_ENABLED`` is off or the kill switch is on, and everything
+    allowed is booked. The user's own verified phones and the helpline may be
+    reached from any workspace; anything else only from an approved one with a
+    registered DID, with every check of a ``service`` call, hours included, which
+    is what ``now`` is for. The helpline has a cap of its own instead of a budget.
+
+    An ``allow`` carries the resolved number in ``destination_e164``; every other
+    verdict leaves it None, so the caller cannot dial a refused one. Writes a
+    ``compliance_audit`` row of kind ``transfer``. Commit also after a refusal.
     """
     if require_tenant_scope().workspace_id != call.workspace_id:
         raise ValueError("can_transfer() must run in the scope of the call's workspace")
@@ -893,8 +921,8 @@ async def can_transfer(
     try:
         async with session.begin_nested():
             number = await _check_transfer(session, found, workspace_id, call_id, agent_id, destination, now)
-            if not found.refused and not number:
-                raise RuntimeError("the checks ended without a number")
+            if not found.refused and (not number or found.pool is None):
+                raise RuntimeError("the checks ended without a decision")
     except Exception as exc:  # noqa: BLE001
         logger.exception("call %s: the compliance gate could not decide a transfer", call_id)
         found.block("gate", ReasonCode.GATE_ERROR, error=type(exc).__name__)
@@ -914,14 +942,14 @@ async def can_transfer(
         checks=found.checks,
         actor="system:transfer",
         call_id=call_id,
-        gate_version=GATE_VERSION,
         occurred_at=now,
     )
-    if verdict == "allow" and found.pool is not None:
+    if verdict == "allow":
         await pools.reserve_call(
             session, workspace_id=workspace_id, pool=found.pool, at=now, source_kind=UsageSourceKind.CALL,
             source_id=f"transfer:{audit_id}", seconds=TRANSFER_S,
         )
+        await brakes.warn_lifetime(session, now)
     return Decision(
         verdict=verdict,
         reasons=found.reasons,
@@ -939,48 +967,55 @@ async def _check_transfer(
 ) -> str | None:
     """The number behind the label. The findings say whether it may be used."""
     settings, refused = get_settings(), ReasonCode.TRANSFER_DESTINATION_NOT_ALLOWED
+    if not settings.transfers_enabled:
+        found.block("transfers", ReasonCode.TRANSFERS_OFF)
+        return None
+    if await brakes.stopped(session, now):
+        found.block("dialing", ReasonCode.DIALING_PAUSED)
+        return None
     call = await get_scoped(session, Call, call_id)
     if call is None or call.ended_at is not None or call.direction == CallDirection.WEB:
         found.block("call", refused, why="no phone call in progress")
         return None
-    workspace = await _active_workspace(session, workspace_id)
+    workspace = await costguard.active_workspace(session, workspace_id)
     if workspace is None:
         found.block("workspace", ReasonCode.WORKSPACE_SUSPENDED)
+        return None
+    approved = workspace.trust_level == TrustLevel.APPROVED
+    if await _transfers_made(session, ComplianceAudit.call_id == call_id) >= MAX_TRANSFERS:
+        found.block("destination", refused, why="transferred too often")
         return None
     label = (destination or "").strip().lower()
 
     if label == "helpline":
-        found.purpose = "service"
+        found.purpose, found.pool = "service", UsagePool.APPROVED if approved else UsagePool.SANDBOX
+        to_helpline = ComplianceAudit.phone == settings.helpline_number
+        today = ComplianceAudit.occurred_at >= _next_day(now) - timedelta(days=1)
+        if (
+            await _transfers_made(session, to_helpline, ComplianceAudit.call_id == call_id)
+            or await _transfers_made(session, to_helpline, today) >= settings.helpline_daily_transfers
+        ):
+            found.block("helpline", ReasonCode.HELPLINE_CAP)
+            return None
         found.ok("destination", label=label)
         return settings.helpline_number
 
-    if await _transfers_made(session, call_id) >= MAX_TRANSFERS:
-        found.block("destination", refused, why="transferred too often")
-        return None
-    own = await own_phones(session, workspace, now)
-    if label == "owner" and own:
-        found.purpose, found.pool = "personal_self", UsagePool.SELF
-        found.ok("destination", label=label)
-        return own[0].e164
+    own = [phone.e164 for phone in await own_phones(session, workspace, now)]
     agent = await get_scoped(session, Agent, agent_id) if agent_id else None
-    number = re.sub(r"[\s()-]", "", str(((agent.config if agent else None) or {}).get("transfer_number") or ""))
-    if label != "front_desk" or not number:
+    typed = re.sub(r"[\s()-]", "", str(((agent.config if agent else None) or {}).get("transfer_number") or ""))
+    number = {"owner": own[0] if own else "", "front_desk": typed}.get(label)
+    if not number:
         found.block("destination", refused)
         return None
-    if any(phone.e164 == number for phone in own):
-        found.purpose, found.pool = "personal_self", UsagePool.SELF
-        found.ok("destination", label=label, own_phone=True)
-        return number
-
-    found.purpose, found.pool = "service", UsagePool.APPROVED
-    if workspace.trust_level != TrustLevel.APPROVED:
+    to_self = number in own
+    found.ok("destination", label=label, own_phone=to_self)
+    found.purpose = "personal_self" if to_self else "service"
+    found.pool = UsagePool.SELF if to_self else UsagePool.APPROVED
+    if not to_self and not approved:
         found.block("trust", ReasonCode.NOT_APPROVED)
         return None
     if problem := _number_problem(number, settings):
         found.block("number", problem)
-        return None
-    if await costguard.dialing_paused(session):
-        found.block("dialing", ReasonCode.DIALING_PAUSED)
         return None
     req = DialRequest(
         call_id=call_id, attempt_id=None, phone=number, caller_id_number_id=None, requested_purpose="service",
@@ -988,28 +1023,55 @@ async def _check_transfer(
         contact_id=None, actor="system:transfer", is_admin_actor=False, recipient_tz=None, disclose_ai=True,
         window=None, now=now,
     )
-    if not await _find_caller_id(session, req, found, settings, may_share=False):
+    if not await _find_caller_id(session, req, found, settings, may_share=to_self):
         return None
-    # The call itself stays booked: the transferred leg comes on top of it.
+    # The call itself stays booked: the transferred leg comes on top of it. Nothing
+    # can cut that leg short, so it must fit whole.
     await _check_budget(
-        session, found, workspace_id=workspace_id, leave_out=None, wanted_s=TRANSFER_S, now=now, personal=False
+        session, found, workspace_id=workspace_id, leave_out=None, wanted_s=TRANSFER_S, least_s=TRANSFER_S,
+        now=now, personal=False,
     )
-    await _check_dnc(session, found, number, to_self=False)
-    await _check_dnd(session, found, number, "service", settings)
-    _check_hours(found, _hours(number, None, settings), now)
-    await _check_frequency(session, req, found, "service", settings)
+    await _check_dnc(session, found, number, to_self=to_self)
+    await _check_dnd(session, found, number, found.purpose, settings)
+    if to_self:
+        found.skip("hours", "own phone")
+    else:
+        _check_hours(found, _hours(number, None, settings), now)
+    await _check_frequency(session, req, found, found.purpose, settings)
     return number
 
 
-async def _transfers_made(session: AsyncSession, call_id: str) -> int:
+async def _transfers_made(session: AsyncSession, *where: Any) -> int:
     rows = await session.execute(
         select(ComplianceAudit.id).where(
-            ComplianceAudit.call_id == call_id,
-            ComplianceAudit.kind == "transfer",
-            ComplianceAudit.verdict == "allow",
+            ComplianceAudit.kind == "transfer", ComplianceAudit.verdict == "allow", *where
         )
     )
     return len(rows.all())
+
+
+async def transfer_failed(session: AsyncSession, call: Call, audit_id: int, *, error: str, now: datetime) -> bool:
+    """The carrier did not carry out an allowed transfer. False when there was none.
+
+    What was booked stays booked, and the attempt counts: the phone may have rung.
+    """
+    allowed = (
+        await session.execute(
+            select(ComplianceAudit).where(
+                ComplianceAudit.id == audit_id, ComplianceAudit.call_id == call.id,
+                ComplianceAudit.kind == "transfer", ComplianceAudit.verdict == "allow",
+            )
+        )
+    ).scalar_one_or_none()
+    if allowed is None:
+        return False
+    await record_decision(
+        session, workspace_id=call.workspace_id, kind="transfer_failed", verdict="block", phone=allowed.phone,
+        purpose=allowed.purpose, reasons=[ReasonCode.TRANSFER_FAILED], exempt=allowed.exempt,
+        checks=[{"check": "carrier", "result": "block", "audit_id": audit_id, "error": error[:200]}],
+        actor="system:transfer", call_id=call.id, occurred_at=now,
+    )
+    return True
 
 
 __all__ = [
@@ -1024,4 +1086,5 @@ __all__ = [
     "own_phones",
     "parse_window",
     "preview_dial",
+    "transfer_failed",
 ]

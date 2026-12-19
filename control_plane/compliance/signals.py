@@ -1,7 +1,7 @@
-"""What the compliance checks tell the rest of the platform, as events.
+"""What the compliance checks tell a workspace, as events.
 
 The decision that caused an event must stand if sending fails, so a lost event
-is logged and nothing else.
+is logged and nothing else. The operators' events are in ``metering.brakes``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
-from control_plane.tenancy.scope import system_scope
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +25,9 @@ async def notify(
     subject_id: str | None = None,
     payload: dict[str, Any] | None = None,
 ) -> None:
-    async def send() -> None:
+    try:
         async with session.begin_nested():
             await emit(session, type, subject_type=subject_type, subject_id=subject_id, payload=payload)
-
-    try:
-        if type.admin_only:
-            await session.flush()
-            with system_scope("compliance.alert"):
-                await send()
-        else:
-            await send()
     except Exception:  # noqa: BLE001
         logger.exception("event %s (%s %s) not sent", type, subject_type, subject_id)
 

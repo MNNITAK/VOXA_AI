@@ -1,8 +1,8 @@
 """Daily budgets: what is left of them, and reservations against them (ARCHITECTURE §6.7).
 
-Two ceilings apply to everything that costs money: what one workspace may spend
-in a day, and what the platform may spend in a day from the same pool. Both are
-read from ``usage_ledger``.
+Three ceilings apply to everything that costs money: what one workspace may
+spend in a day, what the platform may spend in a day from the same pool, and
+what the platform may spend ever. All are read from ``usage_ledger``.
 
 **Reserve first.** Whoever wants to spend takes :func:`~control_plane.db.locks.lock_lines`, asks
 :func:`remaining` and writes its estimate to the ledger in the same transaction.
@@ -35,6 +35,8 @@ from core.config.settings import get_settings
 #: not in ``workspaces.settings``, which a tenant may write.
 POOLS_FLAG = "pools"
 CAPS_FLAG = "caps:"
+#: An admin's lifetime cap in USD, instead of ``LIFETIME_CAP_USD``.
+LIFETIME_FLAG = "lifetime_cap_usd"
 
 #: What counts against the caps on phone calls and their minutes.
 PHONE_KINDS = (UsageSourceKind.CALL, UsageSourceKind.VERIFICATION)
@@ -69,6 +71,7 @@ class Remaining:
     seconds: float
     usd: float
     global_calls: float
+    #: Of the pool today or of the lifetime cap, whichever is less.
     pool_usd: float
 
 
@@ -112,6 +115,16 @@ async def pool_limits(session: AsyncSession) -> dict[UsagePool, float]:
     return {pool: limit(stored.get(str(pool), default)) for pool, default in defaults.items()}
 
 
+async def lifetime_cap(session: AsyncSession) -> float:
+    """USD the platform may spend ever: the setting, or what an admin set since."""
+    stored = await flag(session, LIFETIME_FLAG)
+    return limit(get_settings().lifetime_cap_usd if stored is None else stored)
+
+
+async def lifetime_spent(session: AsyncSession, *, leave_out: str | None = None) -> float:
+    return await total(session, category=UsageCategory.USD, at=None, leave_out=leave_out)
+
+
 async def workspace_caps(session: AsyncSession, workspace_id: str, pool: UsagePool) -> Caps:
     settings = get_settings()
     caps = {
@@ -139,20 +152,23 @@ async def total(
     session: AsyncSession,
     *,
     category: UsageCategory,
-    at: datetime,
+    at: datetime | None,
     workspace_id: str | None = None,
     pool: UsagePool | None = None,
     kinds: tuple[UsageSourceKind, ...] | None = None,
     leave_out: str | None = None,
 ) -> float:
-    """Today's usage, reservations included; of every workspace unless one is named.
+    """Usage on the day of ``at``, or ever if None; of every workspace unless one is named.
 
+    Reservations are included.
     ``leave_out`` is the source being decided about, whose own earlier estimate
     must not count against it.
     """
     stmt = select(func.coalesce(func.sum(UsageLedger.amount), 0)).where(
-        UsageLedger.day == ledger_day(at), UsageLedger.category == str(category)
+        UsageLedger.category == str(category)
     )
+    if at is not None:
+        stmt = stmt.where(UsageLedger.day == ledger_day(at))
     if workspace_id is not None:
         stmt = stmt.where(UsageLedger.workspace_id == workspace_id)
     if pool is not None:
@@ -191,8 +207,11 @@ async def remaining(
         usd=await left(caps.usd, UsageCategory.USD),
         global_calls=limit(get_settings().global_daily_calls)
         - await total(session, category=UsageCategory.CALLS, at=at, kinds=PHONE_KINDS, leave_out=leave_out),
-        pool_usd=(await pool_limits(session))[pool]
-        - await total(session, category=UsageCategory.USD, at=at, pool=pool, leave_out=leave_out),
+        pool_usd=min(
+            (await pool_limits(session))[pool]
+            - await total(session, category=UsageCategory.USD, at=at, pool=pool, leave_out=leave_out),
+            await lifetime_cap(session) - await lifetime_spent(session, leave_out=leave_out),
+        ),
     )
 
 
@@ -224,6 +243,19 @@ async def reserve_call(
         )
 
 
+async def is_booked(session: AsyncSession, source_id: str) -> bool:
+    """Does the ledger hold money for this call already?"""
+    found = await session.execute(
+        select(UsageLedger.id).where(
+            UsageLedger.source_id == source_id,
+            UsageLedger.source_kind.in_([UsageSourceKind.CALL, UsageSourceKind.WEB_CALL]),
+            UsageLedger.category == UsageCategory.USD,
+            UsageLedger.amount > 0,
+        )
+    )
+    return found.first() is not None
+
+
 async def release(session: AsyncSession, source_id: str, *, kinds: tuple[UsageSourceKind, ...]) -> None:
     """What was booked was never used."""
     await session.execute(
@@ -234,18 +266,25 @@ async def release(session: AsyncSession, source_id: str, *, kinds: tuple[UsageSo
     )
 
 
+def _rate() -> float:
+    rate = limit(get_settings().call_cost_per_minute_usd)
+    if rate == 0:
+        raise ValueError("CALL_COST_PER_MINUTE_USD is 0, so no budget would hold")
+    return rate
+
+
 def call_cost(seconds: float) -> float:
     """What a call of this length is estimated to cost, in USD."""
-    return seconds / 60 * limit(get_settings().call_cost_per_minute_usd)
+    return seconds / 60 * _rate()
 
 
 def affordable_seconds(usd: float) -> float:
-    rate = limit(get_settings().call_cost_per_minute_usd)
-    return usd / rate * 60 if rate else math.inf
+    return usd / _rate() * 60
 
 
 __all__ = [
     "CAPS_FLAG",
+    "LIFETIME_FLAG",
     "POOLS_FLAG",
     "BudgetExceeded",
     "Caps",
@@ -253,6 +292,9 @@ __all__ = [
     "affordable_seconds",
     "call_cost",
     "flag",
+    "is_booked",
+    "lifetime_cap",
+    "lifetime_spent",
     "limit",
     "pool_limits",
     "release",

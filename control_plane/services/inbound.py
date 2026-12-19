@@ -20,21 +20,23 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.compliance import costguard
 from control_plane.db.models import Agent, Call, PhoneNumber
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan
-from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.services.telephony import TelephonyError, new_call_id, normalise_number
 from control_plane.tenancy import with_scope
 from control_plane.tenancy.queries import get_scoped
 from core.config.enums import CallDirection, CallStatus
 from core.config.schemas import AgentConfig
+from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
 
 class InboundRejected(Exception):
-    """No agent can answer this call."""
+    """No agent can answer this call. Commit all the same: why is on record."""
 
 
 async def resolve_inbound(
@@ -99,6 +101,18 @@ async def _answer(
         raise InboundRejected(f"agent '{agent.name}' has no usable providers. {detail}")
 
     config = AgentConfig.model_validate(agent.config)
+    call_id = new_call_id()
+    admission = await costguard.admit(
+        session,
+        call_id=call_id,
+        direction=CallDirection.INBOUND,
+        seconds=min(config.max_call_duration_s, get_settings().max_call_seconds),
+        now=datetime.now(timezone.utc),
+        caller=_safe_e164(caller) if caller else "unknown",
+    )
+    if not admission:
+        raise InboundRejected(f"{number} takes no calls right now ({admission.reason}).")
+    config.max_call_duration_s = admission.seconds
 
     # Inbound means the caller initiated, so the agent should let them speak
     # first rather than talking over a "hello". An agent configured for
@@ -135,6 +149,7 @@ async def _answer(
     config.variables = variables
 
     call = Call(
+        id=call_id,
         workspace_id=row.workspace_id,
         agent_id=agent.id,
         contact_id=contact.id if contact else None,

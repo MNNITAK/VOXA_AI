@@ -65,13 +65,16 @@ def with_call_rules(config: AgentConfig) -> AgentConfig:
 
     Every way of compiling a plan for a phone call must go through here: the
     person called can always opt out, and a ``transfer_call`` saved before
-    destinations were labels does not ask the model for a number.
+    destinations were labels does not ask the model for a number. While transfers
+    are off the model has no such tool, so it promises none.
     """
     tools = []
     for tool in config.tools:
         if tool.name == opt_out.NAME:
             continue
         if tool.kind == "builtin" and tool.name == transfer.CONFIG.name:
+            if not get_settings().transfers_enabled:
+                continue
             fixed = {"parameters": transfer.CONFIG.parameters, "timeout_ms": transfer.CONFIG.timeout_ms}
             tool = tool.model_copy(update=fixed)
         tools.append(tool)

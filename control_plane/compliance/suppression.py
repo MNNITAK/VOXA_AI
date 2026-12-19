@@ -19,9 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import completion, lifecycle
 from control_plane.compliance.audit import record_decision
-from control_plane.compliance.gate import GATE_VERSION, ReasonCode
+from control_plane.compliance.gate import ReasonCode
 from control_plane.compliance.signals import notify
-from control_plane.db.models import Call, CallBrief, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
+from control_plane.db.models import Call, CallBrief, ComplianceAudit, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
 from control_plane.db.locks import lock_lines
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -72,6 +72,7 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
         await block_platform(
             session, phone, source="opt_out_confirmed", now=now, call_id=call.id, workspace_id=workspace_id
         )
+        await _audit_opt_out(session, call, now, why="confirmed: nobody on the platform calls this number")
         await notify(
             session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id,
             payload={"call_id": call.id, "phone_number": phone},
@@ -112,7 +113,22 @@ async def _withdrawn_on(session: AsyncSession, call_id: str) -> bool:
     return found.scalar_one_or_none() is not None
 
 
+async def _audit_opt_out(session: AsyncSession, call: Call, now: datetime, *, why: str) -> None:
+    await record_decision(
+        session, workspace_id=call.workspace_id, kind="opt_out", verdict="block", phone=(call.phone_number or "")[:32],
+        purpose=None, reasons=[ReasonCode.ON_DNC], exempt=False,
+        checks=[{"check": "opt_out", "result": "block", "why": why}],
+        actor="system:opt_out", call_id=call.id, occurred_at=now,
+    )
+
+
 async def _stop_workspace(session: AsyncSession, call: Call, now: datetime) -> None:
+    done = await session.execute(
+        select(ComplianceAudit.id).where(ComplianceAudit.call_id == call.id, ComplianceAudit.kind == "opt_out")
+    )
+    if done.first() is not None:
+        return  # a late report of an old call must not undo a consent given since
+    await _audit_opt_out(session, call, now, why="not confirmed: this workspace does not call the number")
     added = await add_dnc(
         session, workspace_id=call.workspace_id, phone=call.phone_number or "", source="opt_out_unconfirmed",
         call_id=call.id, reason="asked on a call not to be called, without confirming it", now=now,
@@ -139,6 +155,33 @@ async def add_dnc(
         .returning(DncEntry.id)
     )
     return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def allow_again(
+    session: AsyncSession, entry: DncEntry, *, method: str, evidence: str, actor: str, now: datetime
+) -> None:
+    """The person agreed to calls from this workspace after having opted out of them.
+
+    The workspace answers for that: who said so, how and when is kept. Nothing here
+    reopens a number that is closed to the whole platform.
+    """
+    phone = entry.phone
+    session.add(
+        ConsentRecord(
+            workspace_id=entry.workspace_id, phone=phone, kind="marketing", status="granted", method=method,
+            recorded_at=now,
+            evidence={
+                "note": evidence[:500], "by": actor, "opted_out_on_call": entry.call_id,
+                "opted_out_at": entry.created_at.isoformat(),
+            },
+        )
+    )
+    await record_decision(
+        session, workspace_id=entry.workspace_id, kind="opt_in", verdict="allow", phone=phone[:32], purpose=None,
+        reasons=[], exempt=False, checks=[{"check": "consent", "result": "pass", "method": method}],
+        actor=actor[:80], occurred_at=now,
+    )
+    await session.delete(entry)
 
 
 # --------------------------------------------------------------------------- #
@@ -250,7 +293,7 @@ async def _cancel(brief_id: str, phone: str, now: datetime) -> bool:
             session, workspace_id=brief.workspace_id, kind="opt_out", verdict="block", phone=phone[:32],
             purpose=None, reasons=[ReasonCode.ON_DNC], exempt=False,
             checks=[{"check": "opt_out", "result": "block", "why": "the person asked for no more calls"}],
-            actor="system:opt_out", brief_id=brief_id, gate_version=GATE_VERSION, occurred_at=now,
+            actor="system:opt_out", brief_id=brief_id, occurred_at=now,
         )
     return True
 
@@ -335,6 +378,7 @@ __all__ = [
     "DndImport",
     "NoNumber",
     "add_dnc",
+    "allow_again",
     "block_platform",
     "cancel_everywhere",
     "clear_platform",

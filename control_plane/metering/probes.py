@@ -1,23 +1,63 @@
 """Requests an admin makes to see whether a provider works.
 
-They are not part of any call and cost next to nothing, so nothing is booked for
-them. They live here because only this package may build a provider.
+They are not part of any call. Each test is booked at a flat :data:`PROBE_USD`
+in the platform's pool, speech-to-text included, and refused like any other
+spending. They live here because only this package may build a provider.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from typing import Any
 
-from core.config.enums import Modality
+from control_plane.db.locks import lock_lines
+from control_plane.db.models import PLATFORM_WORKSPACE_ID
+from control_plane.db.session import session_scope
+from control_plane.metering import brakes, pools
+from control_plane.metering.ledger import upsert_usage
+from control_plane.metering.pools import BudgetExceeded
+from control_plane.tenancy.scope import system_scope
+from core.config.enums import Modality, UsageCategory, UsagePool, UsageSourceKind
 from core.config.schemas import ProviderLink
 from core.providers import registry
 from core.providers.base import Message, ProviderError, VoiceSettings
+from core.utils.clock import system_clock
+
+
+#: More than any of these requests costs.
+PROBE_USD = 0.002
+
+
+async def _book(purpose: str) -> None:
+    """In a transaction of its own, so that no lock is held while the provider answers."""
+    now = system_clock.now()
+    refused = ""
+    with system_scope("metering.probes"):
+        async with session_scope() as session:
+            await lock_lines(session)
+            left = await pools.remaining(
+                session, workspace_id=PLATFORM_WORKSPACE_ID, pool=UsagePool.PLATFORM, at=now
+            )
+            if await brakes.stopped(session, now):
+                refused = "DIALING_PAUSED"
+            elif left.pool_usd < PROBE_USD:
+                refused = "GLOBAL_POOL_EXHAUSTED"
+            else:
+                await upsert_usage(
+                    session, workspace_id=PLATFORM_WORKSPACE_ID, at=now, source_kind=UsageSourceKind.PROBE,
+                    source_id=f"{purpose}:{uuid.uuid4()}", category=UsageCategory.USD, pool=UsagePool.PLATFORM,
+                    amount=PROBE_USD,
+                )
+                await brakes.warn_lifetime(session, now)
+    if refused:
+        raise BudgetExceeded(refused, "the provider was not asked")
 
 
 async def voices(provider: str, secret: str, options: dict[str, Any], language: str | None) -> list[Any]:
-    """A TTS provider's voice catalogue."""
+    """A TTS provider's voice catalogue. Free, and open to every user: booking it would
+    let one of them use up the budget that verification calls need."""
     instance = registry.get_class(Modality.TTS, provider)(credential=secret, **options)
     try:
         return await instance.list_voices(language)
@@ -34,6 +74,10 @@ async def check_credential(provider: str, secret: str, options: dict[str, Any]) 
         if not registry.is_registered(modality, provider):
             continue
         attempted = True
+        try:
+            await _book("credential")
+        except BudgetExceeded as exc:
+            return False, str(exc)
         instance = registry.get_class(modality, provider)(credential=secret, **options)
         try:
             if await instance.health_check():
@@ -56,6 +100,10 @@ async def try_link(
     sample: str, language: str | None,
 ) -> dict[str, Any]:
     """One real request against one link of a chain: ``ok``, its latency, and what came back."""
+    try:
+        await _book(str(modality))
+    except BudgetExceeded as exc:
+        return {"latency_ms": 0.0, "ok": False, "error": str(exc)}
     instance = registry.get_class(modality, link.provider)(
         credential=secret, model=link.model, **{**options, **registry.link_options(link)}
     )

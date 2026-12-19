@@ -19,11 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import AdminScope, Scope, WorkerCall, require_call
 from control_plane.compliance import costguard, disclosure, suppression
-from control_plane.compliance.gate import DialRequest, can_transfer, preview_dial
+from control_plane.compliance.gate import DialRequest, can_transfer, preview_dial, transfer_failed
 from control_plane.db.locks import lock_lines
 from control_plane.db.models import ComplianceAudit, ConsentRecord, DncEntry, PlatformDnc, Workspace
 from control_plane.db.session import get_session, session_scope
-from control_plane.metering import pools
+from control_plane.metering import brakes, pools
 from control_plane.metering.ledger import LEDGER_TZ, ledger_day
 from control_plane.security import ratelimit
 from control_plane.services.telephony import TelephonyError, normalise_number
@@ -101,8 +101,38 @@ async def add_dnc(payload: DncIn, scope: Scope, session: AsyncSession = Depends(
     "/compliance/dnc/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None
 )
 async def remove_dnc(entry_id: str, session: AsyncSession = Depends(get_session)) -> None:
-    """Allow calls again. Somebody who opted out of the whole platform stays opted out."""
-    await session.delete(await require_scoped(session, DncEntry, entry_id))
+    """Take back an entry the workspace made itself. **409** for somebody who asked for
+    no more calls: that needs their consent, see ``/compliance/dnc/{entry_id}/consent``."""
+    entry = await require_scoped(session, DncEntry, entry_id)
+    if entry.source.startswith("opt_out"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "This person asked for no more calls. Record their consent to allow them again."
+        )
+    await session.delete(entry)
+
+
+class FreshConsentIn(BaseModel):
+    #: How they agreed.
+    method: Literal["written", "spoken", "in_person"]
+    #: What they said or wrote, and when. Kept for good.
+    evidence: str = Field(min_length=10, max_length=500)
+
+
+@router.post(
+    "/compliance/dnc/{entry_id}/consent", status_code=status.HTTP_204_NO_CONTENT, response_model=None
+)
+async def record_consent(
+    entry_id: str, payload: FreshConsentIn, scope: Scope, session: AsyncSession = Depends(get_session)
+) -> None:
+    """Somebody who asked for no more calls has agreed to them again.
+
+    Reopens the number for this workspace only. Whoever opted out of the whole
+    platform stays opted out.
+    """
+    await suppression.allow_again(
+        session, await require_scoped(session, DncEntry, entry_id), method=payload.method,
+        evidence=payload.evidence, actor=f"user:{scope.user_id}", now=system_clock.now(),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -285,7 +315,7 @@ async def usage(scope: Scope, session: AsyncSession = Depends(get_session)) -> U
         day=day,
         resets_at=datetime.combine(day + timedelta(days=1), time(), LEDGER_TZ),
         trust_level=workspace.trust_level,
-        dialing_paused=await costguard.dialing_paused(session),
+        dialing_paused=await brakes.dialing_paused(session),
         classes=classes,
     )
 
@@ -298,7 +328,7 @@ Usd = Annotated[float, Field(ge=0, le=1_000)]
 
 
 class PoolsIn(BaseModel):
-    """USD per day. A pool left out keeps its limit."""
+    """USD per day, except ``lifetime``. What is left out keeps its limit."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -306,6 +336,9 @@ class PoolsIn(BaseModel):
     sandbox: Usd | None = None
     approved: Usd | None = None
     platform: Usd | None = None
+    #: What the platform may spend ever, not per day. Raise it after topping up the
+    #: phone balance, by at most what was added.
+    lifetime: Usd | None = None
 
 
 class PoolOut(BaseModel):
@@ -321,15 +354,16 @@ class PoolsOut(BaseModel):
     dialing: dict[str, Any] | None
     calls: UsageMeter
     pools: dict[str, PoolOut]
+    lifetime: PoolOut
 
 
 async def _pools(session: AsyncSession) -> PoolsOut:
     now = system_clock.now()
     limits = await pools.pool_limits(session)
-    state = await pools.flag(session, costguard.PAUSED_FLAG)
+    state = await pools.flag(session, brakes.PAUSED_FLAG)
     return PoolsOut(
         day=ledger_day(now),
-        dialing_paused=await costguard.dialing_paused(session),
+        dialing_paused=await brakes.dialing_paused(session),
         dialing=state if isinstance(state, dict) else None,
         calls=UsageMeter(
             used=await pools.total(session, category=UsageCategory.CALLS, at=now, kinds=pools.PHONE_KINDS),
@@ -341,6 +375,9 @@ async def _pools(session: AsyncSession) -> PoolsOut:
             )
             for pool, limit in limits.items()
         },
+        lifetime=PoolOut(
+            limit_usd=await pools.lifetime_cap(session), used_usd=await pools.lifetime_spent(session)
+        ),
     )
 
 
@@ -351,12 +388,17 @@ async def get_pools(session: AsyncSession = Depends(get_session)) -> PoolsOut:
 
 
 @admin_router.put("/pools", response_model=PoolsOut)
-async def set_pools(payload: PoolsIn, session: AsyncSession = Depends(get_session)) -> PoolsOut:
-    """Change the daily budgets, from now on and until changed again."""
+async def set_pools(
+    payload: PoolsIn, admin: AdminScope, session: AsyncSession = Depends(get_session)
+) -> PoolsOut:
+    """Change the platform's budgets, from now on and until changed again."""
     await lock_lines(session)
+    wanted, now = payload.model_dump(exclude_none=True), system_clock.now()
+    logger.warning("budgets changed by %s: %s", admin.user_id or admin.source, wanted)
+    if (lifetime := wanted.pop("lifetime", None)) is not None:
+        await brakes.set_flag(session, pools.LIFETIME_FLAG, lifetime, at=now)
     limits = {str(pool): limit for pool, limit in (await pools.pool_limits(session)).items()}
-    limits |= payload.model_dump(exclude_none=True)
-    await costguard.set_flag(session, pools.POOLS_FLAG, limits, at=system_clock.now())
+    await brakes.set_flag(session, pools.POOLS_FLAG, limits | wanted, at=now)
     return await _pools(session)
 
 
@@ -369,7 +411,7 @@ async def pause_dialing(
     payload: PauseIn, admin: AdminScope, session: AsyncSession = Depends(get_session)
 ) -> PoolsOut:
     """Stop every new call on the platform. Calls in progress go on."""
-    await costguard.pause_dialing(
+    await brakes.pause_dialing(
         session, reason=payload.reason, actor=f"admin:{admin.user_id or admin.source}", at=system_clock.now()
     )
     return await _pools(session)
@@ -377,7 +419,7 @@ async def pause_dialing(
 
 @admin_router.post("/dialing/resume", response_model=PoolsOut)
 async def resume_dialing(admin: AdminScope, session: AsyncSession = Depends(get_session)) -> PoolsOut:
-    await costguard.resume_dialing(
+    await brakes.resume_dialing(
         session, actor=f"admin:{admin.user_id or admin.source}", at=system_clock.now()
     )
     return await _pools(session)
@@ -431,7 +473,7 @@ async def update_workspace(
     if payload.trust_level is not None:
         workspace.trust_level = payload.trust_level
     if payload.caps is not None:
-        await costguard.set_flag(
+        await brakes.set_flag(
             session, key, payload.caps.model_dump(exclude_none=True), at=system_clock.now()
         )
     logger.warning(
@@ -594,6 +636,24 @@ async def approve_transfer(call: WorkerCall, payload: TransferIn) -> TransferOut
         destination_e164=decision.destination_e164,
         reasons=[str(reason) for reason in decision.reasons],
     )
+
+
+class TransferFailedIn(BaseModel):
+    audit_id: int
+    error: str = Field(default="", max_length=200)
+
+
+class TransferFailedOut(BaseModel):
+    status: Literal["recorded"]
+
+
+@internal_router.post("/calls/{call_id}/transfer-failed", response_model=TransferFailedOut)
+async def report_failed_transfer(call: WorkerCall, payload: TransferFailedIn) -> TransferFailedOut:
+    """The carrier did not carry out a transfer that was allowed."""
+    async with session_scope() as session:
+        if not await transfer_failed(session, call, payload.audit_id, error=payload.error, now=system_clock.now()):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "this call has no such transfer")
+    return TransferFailedOut(status="recorded")
 
 
 class OptOutIn(BaseModel):

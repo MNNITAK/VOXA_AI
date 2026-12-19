@@ -198,6 +198,7 @@ async def resolve_inbound_call(
         )
     except InboundRejected as exc:
         logger.warning("inbound rejected for %s: %s", payload.dialled, exc)
+        await session.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # The worker uses the call token as soon as it has this response, which can
     # be before the session dependency commits.
