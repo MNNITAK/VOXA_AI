@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from control_plane.db import migrate
+from control_plane.tenancy.guard import install_guard
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,10 @@ engine = create_async_engine(
 )
 
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+# Every statement needs a scope (control_plane.tenancy): a tenant sees its own
+# workspace, system code says why it runs unscoped, and anything else raises.
+install_guard(SessionLocal, engine)
 
 
 async def init_db() -> None:

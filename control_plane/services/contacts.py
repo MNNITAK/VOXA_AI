@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Call, Contact
 from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.tenancy.queries import get_scoped
 from core.config.enums import ContactStage
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ async def record_call_result(
     if not call.contact_id:
         return None
 
-    contact = await session.get(Contact, call.contact_id)
+    contact = await get_scoped(session, Contact, call.contact_id)
     if contact is None:
         return None
 
@@ -292,7 +293,7 @@ async def _recount(session: AsyncSession, workspace_id: str) -> None:
     ).all()
 
     for contact_id, count, last_at in rows:
-        contact = await session.get(Contact, contact_id)
+        contact = await get_scoped(session, Contact, contact_id)
         if contact is not None:
             contact.call_count = int(count or 0)
             contact.last_contacted_at = last_at or contact.last_contacted_at

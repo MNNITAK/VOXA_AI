@@ -63,34 +63,8 @@ jobs:
       - name: pytest
         run: pytest -q
 
-  # Which suites owned by other workstreams exist yet. A job that depends on
-  # one shows as "Skipped" until then: not red, and not green either.
-  detect:
-    name: Detect optional suites
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      isolation: ${{ steps.find.outputs.isolation }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Look for the suites
-        id: find
-        run: |
-          report() { # output name, owner, found?
-            echo "$1=$3" >> "$GITHUB_OUTPUT"
-            [ "$3" = true ] || echo "::warning::$1 suite is not in this tree yet ($2 adds it); its job is skipped, not passed"
-          }
-          if compgen -G "tests/isolation/test_*.py" > /dev/null; then found=true; else found=false; fi
-          report isolation W0-T "$found"
-
   isolation:
     name: Isolation matrix
-    # W0-T: delete `needs` and `if` in the PR that adds the matrix, so that
-    # removing the suite later fails the check instead of skipping it. GitHub
-    # counts a skipped required check as passed; for the same reason the job
-    # runs when `detect` itself did not succeed.
-    needs: detect
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.isolation == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:

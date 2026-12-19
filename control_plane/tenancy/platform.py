@@ -5,8 +5,8 @@ Nested inside a tenant or system scope, it lifts the tenant filter for
 DNC, per-phone frequency caps, global pools). Under it the guard rejects any
 non-SELECT statement.
 
-Only the modules in :data:`ALLOWED_MODULES` may import it; an AST test (W0-T)
-enforces that.
+Only the modules in :data:`ALLOWED_MODULES` may import it; an AST test
+(``tests/isolation/test_guard.py``) enforces that.
 """
 
 from __future__ import annotations
