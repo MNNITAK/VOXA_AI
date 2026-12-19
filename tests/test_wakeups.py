@@ -8,7 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from control_plane.briefs import lifecycle
+from control_plane.briefs import analysis, lifecycle
 from control_plane.db.models import Agent, Call, CallBrief, Event, Task
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -148,6 +148,63 @@ async def test_a_voicemail_is_not_awake(clock):
     assert (await status_of(brief_id))[0] == "scheduled"
 
 
+@pytest.mark.parametrize("heard", [ASLEEP, AWAKE])
+async def test_a_wake_up_that_gives_up_late_tells_the_owner(clock, heard):
+    """The report comes after the grace: no more rings, and not a quiet "done"."""
+    person = await ready_person()
+    brief_id = await new_reminder(person, clock)
+    clock.advance(3600)
+    await ring(clock)
+    picked_up = clock.now()
+    clock.advance(20 * 60)
+    machine = {"outcome": "voicemail", "summary": "x"} if heard is AWAKE else {}
+    await report(brief_id, clock, transcript=heard, answered_at=picked_up, **machine)
+    assert await status_of(brief_id) == ("done", "NOT_AWAKE")
+    assert await notices(person) == ["You may have slept through your wake-up call"]
+    assert await ring(clock) == 0
+
+
+async def test_a_voice_that_could_not_be_judged_is_not_awake(clock):
+    """It may have been a machine: the owner hears of it, and nobody is rung again."""
+    person = await ready_person()
+    brief_id = await new_reminder(person, clock)
+    clock.advance(3600)
+    await ring(clock)
+    await report(brief_id, clock, transcript=AWAKE, answered_at=clock.now())
+    assert await status_of(brief_id) == ("in_progress", None)
+    _, call = (await attempts_of(brief_id))[-1]
+    with scoped(person):
+        await analysis.give_up(call.id, call.analysis_rev)
+    assert await status_of(brief_id) == ("done", "NOT_AWAKE")
+    assert await notices(person) == ["You may have slept through your wake-up call"]
+
+
+@pytest.mark.parametrize("late", [0, 8])
+async def test_the_grace_counts_from_the_planned_time(clock, late):
+    """However the tries are spaced, none rings more than 15 minutes after it."""
+    person = await ready_person()
+    brief_id = await new_reminder(person, clock)
+    async with system_session() as session:
+        brief = await session.get(CallBrief, brief_id)
+        retries = {"max": 9, "backoff_s": [240], "only_if": ["no_answer"]}
+        brief.spec = {**brief.spec, "schedule": {**brief.spec["schedule"], "retries": retries}}
+        brief.retry_max = 9
+    clock.advance(3600 + late * 60)
+    rang = []
+    with fake_telephony(clock=clock, default=Outcome.NO_ANSWER) as fake:
+        for _ in range(40):
+            before, at = len(fake.sip_requests), clock.now()
+            await Dialer(clock=clock).drain()
+            if len(fake.sip_requests) > before:
+                rang.append((at - SEVEN).total_seconds() / 60)
+            if (await status_of(brief_id))[0] == "dialing":
+                await report(brief_id, clock, status="no_answer")
+            clock.advance(60)
+    assert len(rang) >= 2 and max(rang) <= 15, rang
+    assert (await status_of(brief_id))[0] == "failed"
+    assert await notices(person) == ["You missed your wake-up call"]
+
+
 async def test_a_wake_up_never_rings_after_its_grace(clock):
     person = await ready_person()
     brief_id = await new_reminder(person, clock)
@@ -269,6 +326,22 @@ async def test_who_gets_up_after_all_is_not_called_again(clock):
     assert (await ask(call, "reminder-done"))["status"] == "ok"
     await report(brief_id, clock, transcript=AWAKE, answered_at=clock.now())
     assert await upcoming(person, clock) == []
+
+
+@pytest.mark.parametrize("said", ["reminder-done", "snooze"])
+@pytest.mark.parametrize("answered_", [True, False])
+async def test_a_worker_that_dies_after_the_answer_does_not_ring_again(clock, said, answered_):
+    person = await ready_person()
+    brief_id = await new_reminder(person, clock)
+    clock.advance(3600)
+    await ring(clock)
+    await ask(await live(brief_id), said)
+    times = {"answered_at": clock.now()} if answered_ else {"ended_reason": "unknown_outcome"}
+    status = "completed" if answered_ else "failed"
+    await report(brief_id, clock, status=status, transcript=[], source="reconciled", **times)
+    assert await status_of(brief_id) == ("done", None)
+    assert len(await upcoming(person, clock)) == (said == "snooze")  # the snoozed call only
+    assert await notices(person) == []
 
 
 async def test_only_the_calls_own_worker_may_snooze_and_only_a_reminder():

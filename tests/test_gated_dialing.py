@@ -261,7 +261,7 @@ async def test_a_reminder_is_not_repeated_the_next_morning(world, clock, outcome
 
 
 async def test_a_wake_up_outside_its_window_is_not_repeated_the_next_day(world, clock):
-    window = {"window": {"start": "11:00", "end": "11:40"}}
+    window = {"window": {"start": "11:00", "end": "11:34"}}
     brief_id = await make_brief(world, world.own_phone, kind="wakeup", schedule=window)
     assert await rings_for(clock, timedelta(hours=25), Outcome.BUSY) == [NOW]
     brief = await latest(brief_id)
@@ -277,10 +277,11 @@ async def test_a_daily_wake_up_that_was_missed_rings_again_the_next_day(world, c
 
 
 @pytest.mark.parametrize("state,minutes,rings", [
-    ("sip_requested", 20, True), ("sip_requested", 60, False), ("dispatched", 5, True), ("dispatched", 16, False),
+    ("sip_requested", 11, True), ("sip_requested", 20, False), ("dispatched", 5, True), ("dispatched", 16, False),
 ])
 async def test_an_outage_does_not_restart_the_grace_of_a_wake_up(world, clock, state, minutes, rings):
-    """The dialer died, and nobody looked at the call until much later."""
+    """The dialer died, and nobody looked at the call until much later. A dial without a
+    report is judged after ten minutes."""
     brief_id = await make_brief(world, world.own_phone, kind="wakeup")
     with world.scope():
         claim = await dialer.claim_brief(brief_id, clock=clock)

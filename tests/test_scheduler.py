@@ -816,14 +816,14 @@ async def test_unanswered_calls_are_tried_again_until_the_policy_ends(clock):
 
 
 async def test_a_retry_waits_for_calling_hours_unless_it_is_your_own_phone(clock):
-    """20:50 in India; the first backoff ends at 21:05."""
+    """20:57 in India; every first backoff ends after nine."""
     place = await make_workspace()
-    evening = NOON.replace(hour=20, minute=50)
+    evening = NOON.replace(hour=20, minute=57)
     clock.set(evening)
     own, work = [await make_brief(place, kind=k, at=evening) for k in ("wakeup", "followup")]
     with fake_telephony(clock=clock, default=Dial(Outcome.BUSY, ring_s=0)):
         await Dialer(clock=clock).drain()
-    assert (await brief_of(own)).next_attempt_at == evening + timedelta(minutes=15)
+    assert (await brief_of(own)).next_attempt_at == evening + timedelta(minutes=5)
     assert (await brief_of(work)).next_attempt_at == NOON.replace(hour=9) + timedelta(days=1)
 
 

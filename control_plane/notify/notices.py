@@ -127,8 +127,9 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     when = _when(p.get("run_at"), tz)
     code = str(p.get("failure_reason") or "unknown")
     of = f"Your {what}{f' of {when}' if when else ''}"
-    if code in ("MAX_ATTEMPTS", "NO_ANSWER", "BUSY", "DECLINED"):
-        tries = p.get("attempts_made")
+    tries = p.get("attempts_made")
+    rang_late = code == "MISSED" and type(tries) is int and tries > 0  # no time for another try
+    if rang_late or code in ("MAX_ATTEMPTS", "NO_ANSWER", "BUSY", "DECLINED"):
         rang = f"rang {tries} times" if type(tries) is int and tries > 1 else "rang"
         return Notice(f"You missed your {what}", f"{of} {rang}, but nobody picked up.")
     reason = {
