@@ -13,6 +13,11 @@ Newest first.
   tokens; dispatched once and only within the workspace.
 - webhooks: signed, sent to public, pinned addresses, retried for about 15 hours,
   then `dead`. A repeat keeps its event id and has a higher attempt number.
+- events and webhooks: workspaces take turns, so a bad event, a backlog or a slow
+  endpoint of one never holds up another. Bad events end as dead, endpoints that
+  are always slow are switched off.
+- retention: `EVENT_RETENTION_DAYS` (90) and `WEBHOOK_RECEIPT_RETENTION_DAYS` (180).
+- migration 0015.
 - notify: Telegram, email and the open dashboard, for locked PINs, broken
   connections, payments, failed wake-ups and more. Operators hear of dead jobs.
 - hooks: Razorpay payments are recorded instead of answered with 503.

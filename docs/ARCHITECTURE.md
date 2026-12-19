@@ -302,6 +302,7 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0011 | W0-1 | Events, webhooks, receipts. | — |
 | 0012 | W0-1 | Connectors. | — |
 | 0013 | W0-1 | `vector` extension; personal tables. | — |
+| 0015 | F5 | Event retries and dead state, `tx` columns, `consecutive_slow`, purge indexes. Re-parent on merge (0014 is F2's). | — |
 | 0014 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
 | 0015 | C2 | Knowledge. | — |
 | 0016 | C2 | Sim. | — |
@@ -710,14 +711,15 @@ Per-user accounts unless noted.
 
 **Dispatcher.**
 - Polls with SKIP LOCKED.
-- Internal handler jobs are keyed `{job}:{event_uid}`. An event is marked dispatched in the transaction that writes its deliveries and jobs, so a crash repeats all of it or none.
+- Internal handler jobs are keyed `{job}:{event_uid}`. An event is marked dispatched in the transaction that writes its deliveries and jobs, so a crash repeats all of it or none. Workspaces take turns. An event that cannot be dispatched is tried 6 times (5 s to 2 h apart), then it is dead and admins get `system.event_dead`.
 - Deliveries go only to subscriptions in the same workspace.
 
 **Delivery.**
 - Request: HMAC header `X-Voxa-Signature: v1=…` over `"{t}.{body}"`.
 - Also `X-Voxa-Event-Id` (the same on every repeat, and `id` in the body), `X-Voxa-Attempt`, `X-Voxa-Event`, `X-Voxa-Delivery`, `X-Voxa-Timestamp` (signed).
 - **At least once.** The attempt is counted before the request. After a crash the next one has the same event id and a higher attempt, so a receiver can drop repeats.
-- A workspace gets at most 3 of the 16 sending slots.
+- A workspace gets at most 3 of the 16 sending slots, running requests included. Free slots go to the workspace with the fewest running, then to the one whose last turn is longest ago.
+- An answer after more than 5 s is slow: the workspace gets one request at a time until one is quick, and 20 in a row switch the endpoint off.
 - Retries: 1 m, 5 m, 30 m, 2 h, 12 h, then dead. Auto-disable after 20 consecutive failures. Max 10 subscriptions per workspace.
 - **SSRF guard** (finding 23):
   - HTTPS only;
@@ -726,11 +728,15 @@ Per-user accounts unless noted.
   - no redirects;
   - 10 s timeout, 1 MB response cap.
 
+- `POST /webhooks/{id}/test`: 20 per hour and workspace.
+
+**Retention.** Events and their deliveries are deleted after `EVENT_RETENTION_DAYS` (90), receipts after `WEBHOOK_RECEIPT_RETENTION_DAYS` (180); 0 keeps them. What is still to be dispatched or delivered stays.
+
 **Inbound hooks.**
 - `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`. `hook_id` is `platform`, or the account id for a user's own keys, which can only speak for that user's workspace.
 - `/hooks/telegram`: secret header checked, dedupe on `update_id`. `/start <code>` links a private chat, `/stop` unlinks it.
 
-**Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs` (`telegram`, `email`, `dashboard`, `muted` event types), except `pin.locked`, which is always sent. One job per channel; a repeated Telegram message says that it is one, a repeated email has the same `Message-ID`. Stream message: `{"type": "workspace_event", "event": …, "notice": {title, body}?}`; `GET /events?after=` catches up.
+**Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs` (`telegram`, `email`, `dashboard`, `muted` event types), except `pin.locked`, which is always sent. One job per channel; a repeated Telegram message says that it is one, a repeated email has the same `Message-ID`. Stream message: `{"type": "workspace_event", "event": …, "notice": {title, body}?}`; `GET /events?after={last id}` catches up. Ids are not in commit order, so it may repeat events (tell them by `event_uid`) but never skips one.
 
 ---
 
