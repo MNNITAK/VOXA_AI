@@ -13,8 +13,8 @@ from typing import Any
 from core.briefs.plan import CallPlan
 from core.engine.events import Event, EventType
 from core.engine.session import VoiceSession
-from core.engine.tools.builtins import opt_out
-from core.nlp import optout
+from core.engine.tools.builtins import allow_calls, opt_out
+from core.nlp import optout, reconsent
 from worker.bridge import RETRY_DELAYS_S, ControlPlaneClient, ControlPlaneError
 from worker.transport import LiveKitTransport
 
@@ -82,6 +82,37 @@ class OptOutDesk:
         return done if self._recorded else "Tell the caller we will not call them again from this account."
 
 
+class ConsentDesk:
+    """Handler of the ``allow_calls`` builtin: the opposite request, by somebody who called us."""
+
+    def __init__(
+        self, session: VoiceSession, client: ControlPlaneClient, call_id: str, call_token: str
+    ) -> None:
+        self._session, self._client = session, client
+        self._call_id, self._call_token = call_id, call_token
+
+    async def handle(self, arguments: dict[str, Any], context: Any) -> str:  # noqa: ARG002
+        question, reply = reconsent.read((str(e.speaker), e.text) for e in self._session.context.transcript)
+        if not reply:
+            wanted = reconsent.question_for(self._session.context.active_language)
+            return (
+                f'Nothing is changed yet. Ask the caller, word for word: "{wanted}" '
+                f"After they answer, call {allow_calls.NAME} again."
+            )
+        if not reconsent.agrees(question, reply):
+            return "That was not a clear yes, so nothing was changed. Ask once more, or leave it."
+        try:
+            await self._client.post_private(
+                "/reconsent",
+                self._call_token,
+                {"call_id": self._call_id, "question": question[:1_000], "reply": reply[:2_000]},
+            )
+        except ControlPlaneError as exc:
+            logger.error("call %s: consent not recorded: %s", self._call_id, exc)
+            return "It could not be recorded, so this number still gets no calls. Say so and apologise."
+        return "It is recorded. Tell the caller that Voxa may call this number again."
+
+
 async def _report_disclosure(client: ControlPlaneClient, call_id: str, call_token: str) -> None:
     for delay in (*RETRY_DELAYS_S, None):
         try:
@@ -121,6 +152,9 @@ def install(
     desk = OptOutDesk(session, client, plan.call_id, call_token)
     session.tools.register(opt_out.NAME, desk.handle)
     session.events.subscribe(EventType.TURN_COMPLETED, desk.on_turn)
+    session.tools.register(
+        allow_calls.NAME, ConsentDesk(session, client, plan.call_id, call_token).handle
+    )
 
     async def on_event(event: Event) -> None:
         if event.type == EventType.DISCLOSURE_COMPLETED:

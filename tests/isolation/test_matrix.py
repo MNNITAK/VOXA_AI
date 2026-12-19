@@ -58,6 +58,8 @@ TESTED_IN_REFERENCES = {
     # test_compliance.py
     ("POST", f"{API}/compliance/dnc"),
     ("POST", f"{API}/compliance/check"),
+    # test_call_me.py
+    ("POST", f"{API}/personal/call-me"),
 }
 TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 

@@ -151,9 +151,13 @@ async def active_workspace(session: AsyncSession, workspace_id: str) -> Workspac
 
 async def admit(
     session: AsyncSession, *, call_id: str, direction: CallDirection, seconds: int, now: datetime,
-    caller: str | None = None,
+    caller: str | None = None, per_caller: int | None = None,
 ) -> Admission:
     """Decide and book a browser or an inbound call, which no dial gate sees.
+
+    ``per_caller`` is for a caller who has not proved who they are: the platform pays,
+    for that many calls a day from one number (§6.7). :func:`verified` moves the call
+    to its user's budget.
 
     Needs the workspace's scope, and no row lock held: it takes the global lock.
     What goes wrong in the checks is a refusal.
@@ -164,7 +168,8 @@ async def admit(
     try:
         async with session.begin_nested():
             admission = await _admit(
-                session, workspace_id, call_id=call_id, direction=direction, seconds=seconds, now=now
+                session, workspace_id, call_id=call_id, direction=direction, seconds=seconds, now=now,
+                caller=caller, per_caller=per_caller,
             )
     except Exception:  # noqa: BLE001
         logger.exception("call %s: could not decide whether to admit it", call_id)
@@ -182,8 +187,14 @@ async def admit(
     return admission
 
 
+def _unverified_key(caller: str | None) -> str:
+    """All withheld numbers count as one caller."""
+    return f"inbound:{caller or 'unknown'}"
+
+
 async def _admit(
-    session: AsyncSession, workspace_id: str, *, call_id: str, direction: CallDirection, seconds: int, now: datetime
+    session: AsyncSession, workspace_id: str, *, call_id: str, direction: CallDirection, seconds: int, now: datetime,
+    caller: str | None = None, per_caller: int | None = None,
 ) -> Admission:
     web = direction == CallDirection.WEB
     if await brakes.stopped(session, now):
@@ -193,6 +204,12 @@ async def _admit(
         return Admission(0, "WORKSPACE_SUSPENDED")
     approved = workspace.trust_level == TrustLevel.APPROVED
     pool = UsagePool.APPROVED if approved else UsagePool.SANDBOX
+    if per_caller is not None:
+        pool = UsagePool.PLATFORM
+        if not await ratelimit.hit(
+            session, _unverified_key(caller), limit=per_caller, window_s=ratelimit.DAY_S, now=now
+        ):
+            return Admission(0, "CALLER_CAP_CALLS")
     if web and not approved:
         # Every start counts, connected or not: each one opens a room.
         if not await ratelimit.hit(
@@ -202,6 +219,13 @@ async def _admit(
             return Admission(0, "USER_CAP_CALLS")
     if not await take_line(session):
         return Admission(0, "CONCURRENCY")
+    return await _book(session, workspace_id, call_id=call_id, pool=pool, web=web, seconds=seconds, now=now)
+
+
+async def _book(
+    session: AsyncSession, workspace_id: str, *, call_id: str, pool: UsagePool, web: bool, seconds: int, now: datetime
+) -> Admission:
+    """As much of ``seconds`` as the budgets allow. What the call had booked before is replaced."""
     left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id)
     shortest = min(seconds, MIN_CALL_S)
     if pools.affordable_seconds(left.pool_usd) < shortest or (not web and left.global_calls < 1):
@@ -219,6 +243,42 @@ async def _admit(
         source_kind=UsageSourceKind.WEB_CALL if web else UsageSourceKind.CALL,
     )
     return Admission(granted)
+
+
+async def verified(
+    session: AsyncSession, *, call_id: str, caller: str | None, seconds: int, started_at: datetime, now: datetime
+) -> Admission:
+    """The caller of a running, unverified call has proved to be the user: it goes on
+    at their own expense, for ``seconds`` counted from its start.
+
+    Like :func:`admit` it takes the global lock, so hold no row lock. Refused, the
+    call keeps the time and the booking it has.
+    """
+    workspace_id = require_tenant_scope().workspace_id
+    await session.flush()
+    await lock_lines(session)
+    try:
+        async with session.begin_nested():
+            if await brakes.stopped(session, now):
+                admission = Admission(0, "DIALING_PAUSED")
+            else:
+                admission = await _book(
+                    session, workspace_id, call_id=call_id, pool=UsagePool.SELF, web=False, seconds=seconds, now=started_at
+                )
+            # It was not a stranger's call after all.
+            await ratelimit.give_back(
+                session, _unverified_key(caller), window_s=ratelimit.DAY_S, now=started_at
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("call %s: could not move it to the user's budget", call_id)
+        admission = Admission(0, "GATE_ERROR")
+    await record_decision(
+        session, workspace_id=workspace_id, kind=str(CallDirection.INBOUND), verdict="allow" if admission else "block",
+        phone=(caller or "unknown")[:32], purpose=None, reasons=[] if admission else [admission.reason],
+        exempt=False, checks=[{"check": "pin_verified", "max_duration_s": admission.seconds}],
+        actor="system:inbound", call_id=call_id, occurred_at=now,
+    )
+    return admission
 
 
 async def may_connect(session: AsyncSession) -> bool:
@@ -258,5 +318,6 @@ __all__ = [
     "lines_full",
     "lines_in_use",
     "may_connect",
+    "verified",
     "web_calls_per_day",
 ]

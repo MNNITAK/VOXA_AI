@@ -155,6 +155,7 @@ class VoiceSession:
         self.call_id = call_id
         #: ``outbound``/``inbound``/``web`` when known; shapes the prompt.
         self.direction = direction
+        self._extra_context = extra_context
         self.config = config
         self.phone_number = phone_number
         self.metadata = metadata or {}
@@ -488,6 +489,22 @@ class VoiceSession:
     @property
     def pin_capture(self) -> bool:
         return self._pin_capture
+
+    def take_over(self, config: AgentConfig) -> None:
+        """Another agent goes on with this call, once the caller has been verified.
+
+        It brings its instructions, tools and time limit. What the call sounds like
+        and how it listens was set up at the start and stays, so ``config`` must have
+        the same providers and voice. What was said so far stays too.
+        """
+        self.config = config
+        self.context.system_prompt = build_system_prompt(
+            config, direction=self.direction, extra_context=self._extra_context
+        )
+        self.tools.set_tools(config.tools)
+        context = self.tools.context
+        context.agent_name, context.variables = config.name, config.variables
+        context.transfer_number = config.transfer_number
 
     def set_pin_capture(self, enabled: bool) -> None:
         """Keep a spoken PIN out of everything while digits are keyed in.

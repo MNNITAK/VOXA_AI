@@ -299,7 +299,7 @@ async def test_invalid_phone_number_is_rejected(client):
         f"{API}/calls", json={"agent_id": agents[0]["id"], "phone_number": "12345"}
     )
     assert response.status_code == 400
-    assert "E.164" in response.json()["detail"]
+    assert "ten digits" in response.json()["detail"]
 
 
 async def test_analytics_endpoints_return_shaped_data(client):

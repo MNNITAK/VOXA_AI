@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from core.config.enums import RoutingStrategy, UnknownCallerPolicy
 from core.config.schemas import AgentConfig, ProviderChain
 
 
@@ -105,6 +106,11 @@ class PhoneNumberOut(BaseModel):
     sip_trunk_id: str | None
     monthly_cost_usd: float
     is_active: bool
+    #: ``fixed_agent``: ``agent_id`` answers. ``by_caller_id``: the shared number, where a
+    #: user reaches their own assistant after their PIN. Set by an admin.
+    routing_strategy: RoutingStrategy
+    #: Who answers people we do not know, with ``by_caller_id``.
+    unknown_caller_policy: UnknownCallerPolicy
     created_at: datetime
 
 
@@ -126,6 +132,10 @@ class AdminPhoneNumberUpdate(BaseModel):
     #: True once the number is registered with the operator (DLT/header); false takes it back.
     registered: bool | None = None
     registration_ref: str | None = Field(default=None, max_length=255)
+    #: ``by_caller_id`` makes it the shared number: it then only calls users
+    #: themselves, and no longer third parties.
+    routing_strategy: RoutingStrategy | None = None
+    unknown_caller_policy: UnknownCallerPolicy | None = None
 
 
 class InboundResolveRequest(BaseModel):

@@ -30,6 +30,7 @@ from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.queries import get_scoped, locate, require_scoped
 from core.briefs.contract import BriefKind
 from core.config.enums import TrustLevel, UsageCategory, UsagePool
+from core.nlp import reconsent
 from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
@@ -686,3 +687,38 @@ async def opt_out(
     except suppression.NoNumber as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return OptOutOut(scope="platform" if everywhere else "workspace")
+
+
+class ReconsentIn(BaseModel):
+    call_id: str = Field(max_length=36)
+    #: What the agent asked, and what the person said next, from the transcript.
+    question: str = Field(max_length=1_000)
+    reply: str = Field(max_length=2_000)
+
+
+class ReconsentOut(BaseModel):
+    status: Literal["recorded"]
+
+
+@internal_router.post("/reconsent", response_model=ReconsentOut)
+async def consent_again(
+    payload: ReconsentIn,
+    session: AsyncSession = Depends(get_session),
+    x_call_token: Annotated[str | None, Header()] = None,
+) -> ReconsentOut:
+    """Somebody who had stopped our calls rang the shared number and wants them again.
+    Their reply is judged here, and only to our own question (§6.3)."""
+    call = await require_call(payload.call_id, session, x_call_token)
+    if (call.call_metadata or {}).get("route") != "info":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only a call to the platform's own agent can do this")
+    if not reconsent.agrees(payload.question, payload.reply):
+        raise HTTPException(422, "that is not a clear yes to the question")
+    try:
+        recorded = await suppression.consent_again(
+            call.id, question=payload.question, reply=payload.reply, now=system_clock.now()
+        )
+    except suppression.NoNumber as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if not recorded:
+        raise HTTPException(422, "that is not a clear yes to the question")
+    return ReconsentOut(status="recorded")

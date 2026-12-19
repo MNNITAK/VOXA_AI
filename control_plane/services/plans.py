@@ -16,7 +16,8 @@ from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, User, Workspace
 from control_plane.security.calltoken import mint_call_token
 from control_plane.tenancy import system_scope
-from core.briefs.plan import CallPlan
+from core.briefs.plan import CallGuards, CallPlan
+from core.config.enums import Principal
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
 from core.engine.tools.builtins import opt_out, transfer
@@ -95,23 +96,42 @@ def with_call_rules(config: AgentConfig) -> AgentConfig:
     return config.model_copy(update={"tools": [*tools, opt_out.CONFIG]})
 
 
-async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) -> str:
+async def compile_config(
+    session: AsyncSession, call: Call, config: AgentConfig, workspace: Workspace | None = None, *,
+    connectors: bool = True,
+) -> AgentConfig:
+    """``config`` as this call may run it: no tools its workspace may not have, those
+    every phone call needs, and the connector tools of whoever it is with."""
+    workspace = workspace or await _workspace(session, call)
+    config = await runnable_config(session, workspace, config)
+    config = with_call_rules(config) if call.phone_number else without_transfers(config)
+    return await with_connector_tools(session, call, config) if connectors else config
+
+
+async def _workspace(session: AsyncSession, call: Call) -> Workspace | None:
+    return (
+        await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
+    ).scalar_one_or_none()
+
+
+async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *, pin_first: bool = False) -> str:
     """Store the call's plan on its row and return a fresh call token.
+
+    ``pin_first``: nothing of the user's is in it, not even which accounts they have
+    connected, and the worker asks for the PIN at once.
 
     The caller must commit before handing the token to anyone: the worker
     looks the call up from another connection.
     """
-    workspace = (
-        await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
-    ).scalar_one_or_none()
-    config = await runnable_config(session, workspace, config)
+    workspace = await _workspace(session, call)
     metadata = without_plan(call.call_metadata)
-    config = with_call_rules(config) if call.phone_number else without_transfers(config)
-    config = await with_connector_tools(session, call, config)
+    config = await compile_config(session, call, config, workspace, connectors=not pin_first)
 
     plan = CallPlan(
         call_id=call.id,
         workspace_id=call.workspace_id,
+        user_id=call.principal_user_id,
+        principal=call.principal or Principal.THIRD_PARTY,
         direction=str(call.direction),
         purpose="service",
         timezone=(workspace.timezone if workspace else None) or get_settings().default_timezone,
@@ -120,6 +140,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
         agent_config=config.model_dump(mode="json"),
         variables=coerce_variables(call.variables or {}),
         max_duration_s=min(config.max_call_duration_s, 900),
+        guards=CallGuards(pin_required=pin_first),
         metadata=metadata,
     )
     token, token_hash = mint_call_token()

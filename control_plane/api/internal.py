@@ -31,6 +31,7 @@ from control_plane.db.models import Call
 from control_plane.db.session import get_session, session_scope
 from control_plane.security.calltoken import call_token_matches
 from control_plane.services import credentials as credential_service
+from control_plane.services import selftest
 from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
@@ -207,6 +208,17 @@ async def resolve_inbound_call(
     # be before the session dependency commits.
     await session.commit()
     return assignment
+
+
+class Heartbeat(BaseModel):
+    #: Whether the worker is registered with LiveKit; null when it cannot tell.
+    registered: bool | None = None
+
+
+@router.post("/worker/heartbeat", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+async def worker_heartbeat(payload: Heartbeat, session: AsyncSession = Depends(get_session)) -> None:
+    """Sent every 15 s by each worker's main process. The number self-test reads it."""
+    await selftest.record_heartbeat(session, registered=payload.registered, now=system_clock.now())
 
 
 # --------------------------------------------------------------------------- #

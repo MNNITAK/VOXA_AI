@@ -239,7 +239,13 @@ class TelephonyClient:
         rules = await client.sip.list_sip_dispatch_rule(api.ListSIPDispatchRuleRequest())
         return {
             "trunks": [
-                {"id": t.sip_trunk_id, "name": t.name, "numbers": list(t.numbers)}
+                {
+                    "id": t.sip_trunk_id,
+                    "name": t.name,
+                    "numbers": list(t.numbers),
+                    "allowed_addresses": list(t.allowed_addresses),
+                    "auth": bool(t.auth_username),
+                }
                 for t in trunks.items
             ],
             "rules": [
@@ -247,10 +253,24 @@ class TelephonyClient:
                     "id": r.sip_dispatch_rule_id,
                     "name": r.name,
                     "trunk_ids": list(r.trunk_ids),
+                    "agents": [a.agent_name for a in r.room_config.agents],
                 }
                 for r in rules.items
             ],
         }
+
+    async def allow_addresses(self, trunk_id: str, addresses: list[str]) -> list[str]:
+        """Let only these addresses send calls to an inbound trunk. Returns what is set now."""
+        from livekit.protocol.models import ListUpdate
+        from livekit.protocol.sip import SIPInboundTrunkUpdate, UpdateSIPInboundTrunkRequest
+
+        trunk = await self._client().sip.update_sip_inbound_trunk(
+            UpdateSIPInboundTrunkRequest(
+                sip_trunk_id=trunk_id,
+                update=SIPInboundTrunkUpdate(allowed_addresses=ListUpdate(set=addresses)),
+            )
+        )
+        return list(trunk.allowed_addresses)
 
     async def hangup(self, room_name: str) -> bool:
         """Force a call to end by deleting its room. Never raises.

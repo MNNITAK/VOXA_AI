@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from core.briefs.plan import CallPlan
+from core.config.schemas import AgentConfig, merge_variables
 from core.engine.events import Event, EventType
 from core.engine.session import SessionState, VoiceSession
 from core.engine.tools.bridge import ConnectorBridge, PinCollector
@@ -159,6 +160,17 @@ class CallerSpeech:
         return began
 
 
+def config_of(plan: CallPlan) -> AgentConfig:
+    """The agent as this plan wants it."""
+    config = AgentConfig.model_validate(plan.agent_config)
+    if plan.variables:
+        config.variables = merge_variables(config.variables, plan.variables)
+    config.max_call_duration_s = min(config.max_call_duration_s, plan.max_duration_s)
+    if plan.first_message is not None:
+        config.first_message = plan.first_message
+    return config
+
+
 def install(
     session: VoiceSession,
     room: Any,
@@ -174,8 +186,15 @@ def install(
 
     backend = CallTools(client, plan.call_id, call_token)
     speaker = Speaker(session)
+
+    async def submit_pin(digits: str) -> dict[str, Any]:
+        result = await backend.submit_pin(digits)
+        if result.get("ok") and (unlocked := result.get("plan")):
+            session.take_over(config_of(CallPlan.from_wire(unlocked)))
+        return result
+
     collector = PinCollector(
-        backend.submit_pin,
+        submit_pin,
         set_pin_capture=session.set_pin_capture,
         say=speaker.say,
         add_system_note=session.add_system_note,

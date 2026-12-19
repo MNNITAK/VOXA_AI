@@ -45,6 +45,7 @@ from control_plane.api import (
     meta,
     monitor,
     numbers,
+    personal,
     providers,
     public,
     vad,
@@ -101,6 +102,7 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "internal_compliance": Mounted(compliance.internal_router, auth="S", prefix=INTERNAL_PREFIX),
     "admin_events": Mounted(webhooks.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "briefs": Mounted(briefs.router),
+    "personal": Mounted(personal.router),
     "webhooks": Mounted(webhooks.router),
     "events": Mounted(webhooks.events_router),
     "public": Mounted(public.router, auth="public"),
@@ -127,7 +129,8 @@ class Planned:
 PLANNED_ROUTERS: dict[str, Planned] = {
     # GET /me exists; approval requests, export and deletion do not yet.
     "account": Planned(("/me", "/account"), owner="unassigned"),
-    "personal": Planned(("/personal",), owner="P1"),
+    # Call-me exists; the rest of P1 does not yet.
+    "personal_rest": Planned(("/personal",), owner="P1"),
     "leads": Planned(("/leads",), owner="C2"),
     "knowledge": Planned(("/knowledge", "/builder"), owner="C2"),
     "admin": Planned(("/admin",), owner="F1", auth="A"),

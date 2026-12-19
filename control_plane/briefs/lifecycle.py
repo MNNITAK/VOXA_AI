@@ -446,6 +446,8 @@ async def settle_overdue(session: AsyncSession, call_id: str, *, now: datetime) 
 
 async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | None) -> UsagePool:
     """The daily budget a call draws from (§6.7)."""
+    if call.direction == CallDirection.INBOUND and (pool := (call.call_metadata or {}).get("pool")):
+        return UsagePool(pool)  # on the shared number it depends on the PIN
     purpose = attempt.effective_purpose if attempt else None
     if purpose == "personal_self":
         return UsagePool.SELF

@@ -26,9 +26,12 @@ from control_plane.api.schemas import (
 )
 from control_plane.db.models import Agent, PhoneNumber, Workspace
 from control_plane.db.session import get_session
+from control_plane.services import selftest
+from control_plane.services.selftest import SelfTest
 from control_plane.services.telephony import TelephonyError, normalise_number, telephony
 from control_plane.tenancy import with_scope
 from control_plane.tenancy.queries import locate, require_scoped
+from core.config.enums import RoutingStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,13 @@ async def update_number(
             setattr(number, field, value)
 
     return number
+
+
+@router.get("/{number_id}/selftest", response_model=SelfTest)
+async def test_number(number_id: str, session: AsyncSession = Depends(get_session)) -> SelfTest:
+    """Would a call to this number be answered? Checks every hop it passes; calls nobody."""
+    number = await require_scoped(session, PhoneNumber, number_id)
+    return (await selftest.run(session, number)).for_customer()
 
 
 # --------------------------------------------------------------------------- #
@@ -126,8 +136,9 @@ async def register_number(
     admin: AdminScope,
     session: AsyncSession = Depends(get_session),
 ) -> PhoneNumber:
-    """Record a number's registration and outbound trunk. Without both the gate
-    refuses every call from it to anybody but the workspace's own user."""
+    """Record a number's registration and outbound trunk, and choose how its incoming
+    calls are routed. Without both of the first two the gate refuses every call from it
+    to anybody but the workspace's own user."""
     number = await locate(session, PhoneNumber, number_id)
     if number is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"number {number_id} not found")
@@ -137,8 +148,22 @@ async def register_number(
         number.registration_ref = payload.registration_ref.strip() or None
     if payload.registered is not None:
         number.registered_at = datetime.now(timezone.utc) if payload.registered else None
-    logger.info("number %s: registration changed by %s", number.e164, admin.user_id or admin.source)
+    if payload.routing_strategy is not None:
+        number.routing_strategy = payload.routing_strategy
+        number.is_shared = payload.routing_strategy == RoutingStrategy.BY_CALLER_ID
+    if payload.unknown_caller_policy is not None:
+        number.unknown_caller_policy = payload.unknown_caller_policy
+    logger.info("number %s: changed by %s", number.e164, admin.user_id or admin.source)
     return number
+
+
+@admin_router.get("/{number_id}/selftest", response_model=SelfTest)
+async def test_any_number(number_id: str, session: AsyncSession = Depends(get_session)) -> SelfTest:
+    """The same check with what to fix at LiveKit and on the server."""
+    number = await locate(session, PhoneNumber, number_id)
+    if number is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"number {number_id} not found")
+    return await selftest.run(session, number)
 
 
 @admin_router.delete(

@@ -1,7 +1,7 @@
 """Builtin tools: one module per tool, each exporting ``HANDLER`` and ``CONFIG``.
 
-Registered here (and only here) by name. ``confirm``, ``pin`` and ``opt_out``
-need a handler per call, which the worker registers.
+Registered here (and only here) by name. ``confirm``, ``pin``, ``opt_out``
+and ``allow_calls`` need a handler per call, which the worker registers.
 """
 
 from __future__ import annotations

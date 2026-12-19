@@ -176,7 +176,7 @@ register(
     "number",
     Resource(
         factory=create_number,
-        routes=(("PATCH", f"{API}/numbers/{{id}}"),),
+        routes=(("PATCH", f"{API}/numbers/{{id}}"), ("GET", f"{API}/numbers/{{id}}/selftest")),
         listings=(f"{API}/numbers",),
         path_params=("number_id",),
         bodies={("PATCH", f"{API}/numbers/{{id}}"): {"label": "taken over"}},
@@ -386,6 +386,7 @@ register(
 async def create_dnc_entry(client: AsyncClient) -> str:
     """With the decision, the consent and the spending a call to this number leaves behind."""
     from control_plane.db.models import ComplianceAudit, ConsentRecord, UsageLedger
+    from control_plane.metering.ledger import ledger_day
 
     number, now = phone(), datetime.now(UTC)
     audit = ComplianceAudit(
@@ -393,7 +394,7 @@ async def create_dnc_entry(client: AsyncClient) -> str:
     )
     consent = ConsentRecord(phone=number, kind="marketing", status="withdrawn", evidence={"reply": CANARY})
     usage = UsageLedger(
-        day=now.date(), pool="self", category="usd", amount=0.01, source_kind="call",
+        day=ledger_day(now), pool="self", category="usd", amount=0.01, source_kind="call",
         source_id=f"{CANARY}{number}",
     )
     for row in (audit, consent, usage):
