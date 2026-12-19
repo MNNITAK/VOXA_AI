@@ -45,6 +45,7 @@ def _config(directory: Path, values: dict[str, str]) -> subprocess.CompletedProc
         text = re.sub(rf"^#? ?{name}=.*$", "", text, flags=re.M) + f"\n{name}={value}\n"
     (directory / ".env").write_text(text)
     env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_CONFIG") if k in os.environ}
+    env["DOCKER_HOST"] = "unix:///nonexistent"  # `config` needs no daemon
     files = ["-f", "docker-compose.yml", "-f", "docker-compose.prod.yml"]
     return subprocess.run(
         ["docker", "compose", *files, "--profile", "*", "config", "--format", "json"],
