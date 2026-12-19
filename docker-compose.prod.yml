@@ -86,6 +86,8 @@ services:
     cpu_shares: 1024
     mem_limit: 1g
     shm_size: 256m
+    # Every service needs it, so it is the last one to be killed.
+    oom_score_adj: -600
     stop_grace_period: 60s
 
   migrate:
