@@ -11,7 +11,7 @@ import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -19,6 +19,9 @@ from control_plane.api.registry import mount_routers
 from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
 from control_plane.services.telephony import telephony
+from control_plane.tenancy.guard import CrossTenantReference
+from control_plane.tenancy.middleware import ScopeMiddleware
+from control_plane.tenancy.queries import NotFound
 from core.config.settings import get_settings
 from core.utils.logging import configure_logging
 
@@ -101,7 +104,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Outside every router: each request starts with no tenant and leaves none behind.
+app.add_middleware(ScopeMiddleware)
+
 mount_routers(app)
+
+
+@app.exception_handler(NotFound)
+async def not_found(_: Request, exc: NotFound) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+@app.exception_handler(CrossTenantReference)
+async def foreign_reference(_: Request, exc: CrossTenantReference) -> JSONResponse:
+    """The guard stopped a link to another workspace's row. The route should
+    have looked the id up with ``require_scoped``, so it is logged as a bug."""
+    logger.error("unchecked reference refused: %s", exc)
+    return JSONResponse({"detail": "not found"}, status_code=404)
 
 
 @app.get("/health", tags=["meta"])

@@ -4,16 +4,20 @@ Three kinds of caller reach this API and they must not be confused with one
 another:
 
 * a **tenant** - a customer signed in to the dashboard. Established by
-  :func:`resolve_scope` from their verified token.
-* a **platform admin** - you. Reads across all workspaces on purpose, which is
-  the deliberate exception to that filtering and therefore its own dependency
-  rather than a flag checked inside a tenant-scoped handler.
+  :func:`resolve_scope` from their verified token. Platform admins are tenants
+  too, confined to their own workspace like everyone else.
+* a **platform admin** on an ``/admin`` route. Works across all workspaces on
+  purpose, which is the deliberate exception and therefore its own dependency
+  (:func:`require_platform_admin`) rather than a flag checked inside a
+  tenant-scoped handler.
 * a **service** - the worker. Internal, not a person: ``SERVICE_TOKEN`` opens
   ``/internal/v1``, and anything about one call also needs that call's token
   (:func:`require_call`).
 
 ``api/registry.py`` attaches one of these to every router, so a new route is
-authenticated without its author doing anything.
+authenticated without its author doing anything. Each also enters the matching
+tenancy scope, which is what confines the route's queries: a handler reached
+without one of them cannot read a tenant table at all.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane import tenancy
 from control_plane.auth import get_auth_provider
 from control_plane.auth.base import AuthError
 from control_plane.crypto import hash_api_key
@@ -34,7 +39,11 @@ from control_plane.db.session import get_session
 from control_plane.security.calltoken import call_token_matches
 from control_plane.security.client_ip import resolve_client_ip
 from control_plane.security.service import secret_matches
+from control_plane.services.bootstrap import valid_timezone
 from control_plane.services.users import resolve_user, workspace_for_identity
+from control_plane.tenancy import system_scope
+from control_plane.tenancy.middleware import enter_scope
+from control_plane.tenancy.queries import locate
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -60,10 +69,11 @@ class TenantScope:
     Frozen so a handler cannot widen its own scope part-way through a request.
     """
 
+    #: Empty only for ``ADMIN_API_KEY``, which has no workspace and opens
+    #: nothing but ``/admin``.
     workspace_id: str
     source: str
     user_id: str | None = None
-    role: str = ""
     is_platform_admin: bool = False
 
 
@@ -80,7 +90,9 @@ def _bearer(authorization: str | None) -> str | None:
     return token.strip()
 
 
-async def _scope_from_identity(session: AsyncSession, token: str) -> TenantScope:
+async def _scope_from_identity(
+    session: AsyncSession, token: str, timezone: str | None
+) -> TenantScope:
     provider = get_auth_provider()
     assert provider is not None  # caller checked
 
@@ -99,32 +111,19 @@ async def _scope_from_identity(session: AsyncSession, token: str) -> TenantScope
             status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled."
         )
 
-    # Platform staff are excluded from provisioning: they legitimately have no
-    # organisation, and giving them a personal tenant would hide the fact that
-    # their reach comes from the admin dependency, not from a workspace.
     workspace = await workspace_for_identity(
         session,
         identity,
-        auto_provision=get_settings().auto_provision_workspace
-        and not user.is_platform_admin,
+        user,
+        auto_provision=get_settings().auto_provision_workspace,
+        timezone=valid_timezone(timezone),
     )
     if workspace is None:
-        # A platform admin legitimately has no organisation of their own, so
-        # they are scoped to the default workspace and rely on the admin
-        # dependency for cross-tenant reads. A customer without a mapped
-        # workspace has nothing to read yet, and must not be handed someone
-        # else's - so this is a 403, never a fallback.
-        if user.is_platform_admin:
-            return TenantScope(
-                workspace_id=DEFAULT_WORKSPACE_ID,
-                source=SOURCE_IDENTITY,
-                user_id=user.id,
-                role=identity.org_role,
-                is_platform_admin=True,
-            )
+        # Never a fallback to some other workspace: guessing a tenant is how
+        # one customer ends up reading another's data.
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No workspace is linked to your organisation yet.",
+            detail="There is no workspace for this account yet.",
         )
 
     if not workspace.is_active:
@@ -136,7 +135,6 @@ async def _scope_from_identity(session: AsyncSession, token: str) -> TenantScope
         workspace_id=workspace.id,
         source=SOURCE_IDENTITY,
         user_id=user.id,
-        role=identity.org_role,
         is_platform_admin=user.is_platform_admin,
     )
 
@@ -162,19 +160,20 @@ async def _scope_from_workspace_key(session: AsyncSession, raw_key: str) -> Tena
     return TenantScope(workspace_id=workspace.id, source=SOURCE_WORKSPACE_KEY)
 
 
-async def resolve_scope(
+async def identify(
     session: AsyncSession = Depends(get_session),
-    x_api_key: str | None = Header(default=None),
-    authorization: str | None = Header(default=None),
+    x_api_key: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
+    x_timezone: Annotated[str | None, Header()] = None,
 ) -> TenantScope:
-    """Establish the calling tenant, in order of specificity.
+    """Establish who is calling, in order of specificity.
 
     1. A verified bearer token, when an identity provider is configured.
     2. A workspace API key.
-    3. ``ADMIN_API_KEY``, for operator scripts - scoped to the default
-       workspace and treated as platform staff.
+    3. ``ADMIN_API_KEY``, for operator scripts: platform staff, no workspace.
     4. Nothing at all, only where :attr:`Settings.open_access` says so: local
-       development with no identity provider configured.
+       development with no identity provider configured. Served as an admin in
+       the ``default`` workspace.
 
     Anything else is a 401.
 
@@ -183,21 +182,20 @@ async def resolve_scope(
     """
     settings = get_settings()
 
-    token = _bearer(authorization)
-    if token and get_auth_provider() is not None:
-        return await _scope_from_identity(session, token)
+    # Who someone is has to be looked up before there is a workspace to
+    # confine the lookup to.
+    with system_scope("sign-in"):
+        token = _bearer(authorization)
+        if token and get_auth_provider() is not None:
+            return await _scope_from_identity(session, token, x_timezone)
 
-    if x_api_key:
-        scope = await _scope_from_workspace_key(session, x_api_key)
-        if scope is not None:
-            return scope
+        if x_api_key:
+            scope = await _scope_from_workspace_key(session, x_api_key)
+            if scope is not None:
+                return scope
 
     if secret_matches(x_api_key, settings.admin_api_key):
-        return TenantScope(
-            workspace_id=DEFAULT_WORKSPACE_ID,
-            source=SOURCE_ADMIN_KEY,
-            is_platform_admin=True,
-        )
+        return TenantScope(workspace_id="", source=SOURCE_ADMIN_KEY, is_platform_admin=True)
 
     if settings.open_access:
         return TenantScope(
@@ -209,20 +207,36 @@ async def resolve_scope(
     raise _unauthorised("Sign in to continue.")
 
 
-async def require_platform_admin(
-    scope: TenantScope = Depends(resolve_scope),
-) -> TenantScope:
-    """Gate cross-tenant routes.
+async def resolve_scope(scope: TenantScope = Depends(identify)) -> TenantScope:
+    """Confine the rest of the request to the caller's workspace."""
+    if not scope.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The operator key has no workspace: it opens /admin routes only.",
+        )
+    enter_scope(
+        tenancy.Scope(
+            workspace_id=scope.workspace_id,
+            user_id=scope.user_id,
+            is_admin=scope.is_platform_admin,
+        )
+    )
+    return scope
+
+
+async def require_platform_admin(scope: TenantScope = Depends(identify)) -> TenantScope:
+    """Gate ``/admin`` routes, and let them work across workspaces.
 
     A separate dependency rather than a role check inside a tenant handler: the
     two answer different questions, and conflating them is how an admin bypass
     becomes a tenant bypass. A route either filters by workspace or it does not,
-    and that is visible in its signature.
+    and that is visible in which table of ``api/registry.py`` it sits.
     """
     if not scope.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Platform administrators only."
         )
+    enter_scope(tenancy.SystemScope(reason=f"admin:{scope.user_id or scope.source}"))
     return scope
 
 
@@ -239,6 +253,7 @@ async def require_service_token(
         logger.error("SERVICE_TOKEN is not set: refusing an internal request")
     if not secret_matches(x_service_token, expected):
         raise _unauthorised("Invalid or missing service credentials.")
+    enter_scope(tenancy.SystemScope(reason="internal"))
 
 
 async def require_call(
@@ -249,11 +264,12 @@ async def require_call(
     """The call in the path, if ``X-Call-Token`` is the token minted for it.
 
     An unknown call and a wrong token get the same answer, so call ids cannot
-    be probed.
+    be probed. From here on the request acts in that call's workspace.
     """
-    call = await session.get(Call, call_id)
+    call = await locate(session, Call, call_id)
     if call is None or not call_token_matches(x_call_token, call.call_token_hash):
         raise _unauthorised("Invalid or missing call token.")
+    enter_scope(tenancy.Scope(workspace_id=call.workspace_id))
     return call
 
 

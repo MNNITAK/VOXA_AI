@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import Scope
 from control_plane.api.schemas import AgentCreate, AgentOut, AgentUpdate
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
+from control_plane.db.models import Agent, Call
 from control_plane.db.session import get_session
 from control_plane.services import credentials as credential_service
+from control_plane.tenancy import require_tenant_scope
+from control_plane.tenancy.queries import require_scoped
 from core.config.prompt import build_first_message, build_system_prompt, missing_variables
 from core.config.schemas import AgentConfig
 
@@ -25,7 +28,9 @@ async def _with_readiness(session: AsyncSession, agent: Agent) -> AgentOut:
     out = AgentOut.model_validate(agent)
     readiness = await credential_service.agent_readiness(session, agent.config or {})
     out.ready = readiness["ready"]
-    out.missing_credentials = readiness["missing_credentials"]
+    # Which provider keys the platform holds is the admin's business (§2.2).
+    if require_tenant_scope().is_admin:
+        out.missing_credentials = readiness["missing_credentials"]
     return out
 
 
@@ -43,7 +48,7 @@ async def list_agents(
 
 @router.post("", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
 async def create_agent(
-    payload: AgentCreate, session: AsyncSession = Depends(get_session)
+    payload: AgentCreate, scope: Scope, session: AsyncSession = Depends(get_session)
 ) -> AgentOut:
     config = payload.config
     # Keep the display name and the name the agent uses on the call in sync;
@@ -51,9 +56,7 @@ async def create_agent(
     config.name = payload.name
 
     agent = Agent(
-        # TEMPORARY(W0-T): routers are not scoped yet; the scope's workspace
-        # replaces this explicit default when every router takes `Scope`.
-        workspace_id=DEFAULT_WORKSPACE_ID,
+        workspace_id=scope.workspace_id,
         name=payload.name,
         description=payload.description,
         config=config.model_dump(mode="json"),
@@ -69,9 +72,7 @@ async def create_agent(
 
 @router.get("/{agent_id}", response_model=AgentOut)
 async def get_agent(agent_id: str, session: AsyncSession = Depends(get_session)) -> AgentOut:
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {agent_id} not found")
+    agent = await require_scoped(session, Agent, agent_id)
     return await _with_readiness(session, agent)
 
 
@@ -79,9 +80,7 @@ async def get_agent(agent_id: str, session: AsyncSession = Depends(get_session))
 async def update_agent(
     agent_id: str, payload: AgentUpdate, session: AsyncSession = Depends(get_session)
 ) -> AgentOut:
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {agent_id} not found")
+    agent = await require_scoped(session, Agent, agent_id)
 
     if payload.name is not None:
         agent.name = payload.name
@@ -102,9 +101,7 @@ async def update_agent(
 
 @router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)) -> None:
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {agent_id} not found")
+    agent = await require_scoped(session, Agent, agent_id)
 
     call_count = (
         await session.execute(select(func.count(Call.id)).where(Call.agent_id == agent_id))
@@ -125,9 +122,7 @@ async def duplicate_agent(
     agent_id: str, session: AsyncSession = Depends(get_session)
 ) -> AgentOut:
     """Clone an agent - the usual way to build a variant for A/B testing."""
-    source = await session.get(Agent, agent_id)
-    if source is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {agent_id} not found")
+    source = await require_scoped(session, Agent, agent_id)
 
     config = dict(source.config)
     config["name"] = f"{source.name} (copy)"

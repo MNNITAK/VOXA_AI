@@ -15,6 +15,7 @@ from control_plane.db.models import Agent, Call, Campaign, CampaignContact
 from control_plane.db.session import get_session
 from control_plane.services import calls as call_service
 from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.tenancy.queries import NotFound, require_scoped
 from core.config.enums import CallStatus, CampaignStatus
 
 logger = logging.getLogger(__name__)
@@ -32,9 +33,7 @@ async def list_campaigns(session: AsyncSession = Depends(get_session)) -> list[C
 async def create_campaign(
     payload: CampaignCreate, session: AsyncSession = Depends(get_session)
 ) -> Campaign:
-    agent = await session.get(Agent, payload.agent_id)
-    if agent is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"agent {payload.agent_id} not found")
+    agent = await require_scoped(session, Agent, payload.agent_id)
 
     campaign = Campaign(
         workspace_id=agent.workspace_id,
@@ -100,9 +99,7 @@ def _add_contacts(
 async def get_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
-    campaign = await session.get(Campaign, campaign_id)
-    if campaign is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "campaign not found")
+    campaign = await require_scoped(session, Campaign, campaign_id)
 
     status_rows = await session.execute(
         select(CampaignContact.status, func.count(CampaignContact.id))
@@ -135,6 +132,7 @@ async def list_contacts(
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    await require_scoped(session, Campaign, campaign_id)
     query = select(CampaignContact).where(CampaignContact.campaign_id == campaign_id)
     if contact_status:
         query = query.where(CampaignContact.status == contact_status)
@@ -174,9 +172,7 @@ async def start_campaign(
     10,000-row campaign does not try to open 10,000 SIP legs at once. The
     scheduler (or the operator) calls this repeatedly to drain the list.
     """
-    campaign = await session.get(Campaign, campaign_id)
-    if campaign is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "campaign not found")
+    campaign = await require_scoped(session, Campaign, campaign_id)
     if campaign.status == CampaignStatus.COMPLETED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "campaign is already complete")
 
@@ -227,7 +223,7 @@ async def start_campaign(
             contact.status = call.status
             contact.last_call_id = call.id
             results.append({"phone_number": contact.phone_number, "call_id": call.id})
-        except (ValueError, TelephonyError) as exc:
+        except (NotFound, ValueError, TelephonyError) as exc:
             contact.status = CallStatus.FAILED
             results.append({"phone_number": contact.phone_number, "error": str(exc)})
 
@@ -238,9 +234,7 @@ async def start_campaign(
 async def pause_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
-    campaign = await session.get(Campaign, campaign_id)
-    if campaign is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "campaign not found")
+    campaign = await require_scoped(session, Campaign, campaign_id)
     campaign.status = CampaignStatus.PAUSED
     return {"status": campaign.status}
 
@@ -249,9 +243,7 @@ async def pause_campaign(
 async def resume_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
-    campaign = await session.get(Campaign, campaign_id)
-    if campaign is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "campaign not found")
+    campaign = await require_scoped(session, Campaign, campaign_id)
     campaign.status = CampaignStatus.RUNNING
     return {"status": campaign.status}
 
@@ -260,7 +252,5 @@ async def resume_campaign(
 async def delete_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> None:
-    campaign = await session.get(Campaign, campaign_id)
-    if campaign is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "campaign not found")
+    campaign = await require_scoped(session, Campaign, campaign_id)
     await session.delete(campaign)

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.auth.base import AuthIdentity
 from control_plane.db.models import User, Workspace
+from control_plane.services.bootstrap import ensure_bootstrap
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +41,12 @@ async def resolve_user(session: AsyncSession, identity: AuthIdentity) -> User:
         email=identity.email,
         name=identity.name,
     )
-    session.add(user)
     try:
-        await session.flush()
+        # A savepoint, so losing the race does not expire what the request has
+        # already loaded.
+        async with session.begin_nested():
+            session.add(user)
     except IntegrityError:
-        await session.rollback()
         return (
             await session.execute(select(User).where(User.external_id == identity.external_id))
         ).scalar_one()
@@ -70,19 +72,11 @@ def _refresh_profile(user: User, identity: AuthIdentity) -> None:
         user.name = identity.name
 
 
-#: Prefix for the synthetic organisation id given to a user who has none.
-#:
-#: A one-tap Google sign-in creates no organisation, so ``org_id`` is ``None`` -
-#: which A3 refuses, correctly, because it cannot tell which tenant the caller
-#: means. Treating that person as the sole member of their own organisation
-#: gives them a real tenant key without a schema change, and keeps one code path
-#: for both cases.
-#:
-#: Cannot collide with a real Clerk organisation (those are ``org_…``), and is
-#: derived from the *verified* subject, so it is no more forgeable than the
-#: token itself. If the user later creates a genuine organisation they get a
-#: separate workspace, which is the correct outcome - a personal sandbox and a
-#: company account are not the same tenant.
+#: ``workspaces.clerk_org_id`` of a user's one workspace: this prefix plus the
+#: verified subject. The product has no organisations (BETA_SCOPE), so any
+#: organisation a token names is ignored: two people in the same Clerk
+#: organisation are still two strangers here. Cannot collide with a real Clerk
+#: organisation id (``org_…``).
 PERSONAL_ORG_PREFIX = "user:"
 
 
@@ -100,71 +94,68 @@ def _workspace_name(identity: AuthIdentity) -> str:
     return "New workspace"
 
 
-async def provision_workspace(session: AsyncSession, identity: AuthIdentity) -> Workspace:
-    """Create the empty workspace a first-time sign-in lands in.
+async def workspace_for_identity(
+    session: AsyncSession,
+    identity: AuthIdentity,
+    user: User,
+    *,
+    auto_provision: bool,
+    timezone: str | None = None,
+) -> Workspace | None:
+    """The one workspace of this user, created and filled on first sign-in.
 
-    This is onboarding, not a relaxation of A3's rule. What that rule forbids is
-    falling back to an *existing* workspace holding someone else's data; minting
-    a brand-new empty one for a brand-new organisation cannot leak anything,
-    because there is nothing in it yet.
+    Returns ``None`` when provisioning is off and there is none. The caller
+    refuses the request then; it must never fall back to another workspace.
 
-    Idempotent under concurrency for the same reason :func:`resolve_user` is -
-    two browser tabs finishing sign-in together is normal traffic. The loser of
-    the race reads the winner's row, which the unique index on ``clerk_org_id``
-    guarantees exists.
+    Platform admins are ordinary users here. What they may do across workspaces
+    comes from ``/admin`` routes, not from which workspace they land in.
     """
-    org_id = identity.org_id or personal_org_id(identity.external_id)
+    org_id = personal_org_id(identity.external_id)
+    workspace = await _by_org(session, org_id)
+    if workspace is None and auto_provision:
+        workspace = await _provision(session, identity, user, org_id, timezone)
+    # A suspended workspace is refused by the caller; do not write to it.
+    if workspace is not None and workspace.is_active:
+        if await ensure_bootstrap(session, workspace, user, timezone=timezone):
+            # Now, not when the request ends: parallel first requests are
+            # waiting on these rows, and the request itself may take a while.
+            await session.commit()
+    return workspace
 
-    workspace = Workspace(name=_workspace_name(identity), clerk_org_id=org_id)
-    session.add(workspace)
+
+async def _provision(
+    session: AsyncSession,
+    identity: AuthIdentity,
+    user: User,
+    org_id: str,
+    timezone: str | None,
+) -> Workspace:
+    """A new sandbox workspace.
+
+    Two browser tabs finishing sign-in together is normal traffic. The unique
+    index on ``clerk_org_id`` makes one of them wait, lose and read the winner.
+    """
+    workspace = Workspace(
+        name=_workspace_name(identity),
+        clerk_org_id=org_id,
+        owner_user_id=user.id,
+        timezone=timezone,
+        settings={},
+    )
     try:
-        await session.flush()
+        async with session.begin_nested():
+            session.add(workspace)
     except IntegrityError:
-        await session.rollback()
-        existing = await workspace_for_org(session, org_id)
+        existing = await _by_org(session, org_id)
         if existing is None:  # pragma: no cover - the index makes this impossible
             raise
         return existing
 
-    logger.info("workspace provisioned %s for org %s", workspace.id, org_id)
+    logger.info("workspace provisioned %s for user %s", workspace.id, user.id)
     return workspace
 
 
-async def workspace_for_identity(
-    session: AsyncSession, identity: AuthIdentity, *, auto_provision: bool
-) -> Workspace | None:
-    """The workspace this identity acts in, created on first sign-in if allowed.
-
-    Returns ``None`` when provisioning is off and nothing is mapped - the caller
-    decides whether that is a 403, because the answer differs for a customer and
-    for platform staff.
-    """
-    workspace = await workspace_for_org(session, identity.org_id)
-    if workspace is not None or not auto_provision:
-        return workspace
-
-    # Without this second lookup a user with no provider organisation would be
-    # handed a brand-new workspace on *every* sign-in, silently stranding the
-    # previous one and everything in it.
-    org_id = identity.org_id or personal_org_id(identity.external_id)
-    if org_id != identity.org_id:
-        existing = await workspace_for_org(session, org_id)
-        if existing is not None:
-            return existing
-
-    return await provision_workspace(session, identity)
-
-
-async def workspace_for_org(session: AsyncSession, org_id: str | None) -> Workspace | None:
-    """The workspace an identity provider organisation maps to.
-
-    Returns ``None`` when the caller has selected no organisation, or when the
-    organisation has no workspace yet - both are real states during onboarding,
-    and neither may fall back to a default workspace. Guessing a tenant is how
-    one customer ends up reading another's data.
-    """
-    if not org_id:
-        return None
+async def _by_org(session: AsyncSession, org_id: str) -> Workspace | None:
     return (
         await session.execute(select(Workspace).where(Workspace.clerk_org_id == org_id))
     ).scalar_one_or_none()

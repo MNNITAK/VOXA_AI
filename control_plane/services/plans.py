@@ -8,6 +8,7 @@ legacy ``launch()``, browser calls and inbound calls have no brief, so their
 
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Call, Workspace
@@ -28,7 +29,9 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     The caller must commit before handing the token to anyone: the worker
     looks the call up from another connection.
     """
-    workspace = await session.get(Workspace, call.workspace_id)
+    workspace = (
+        await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
+    ).scalar_one_or_none()
     metadata = without_plan(call.call_metadata)
 
     plan = CallPlan(

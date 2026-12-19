@@ -24,6 +24,7 @@ from control_plane.db.session import get_session
 from control_plane.services import calls as service
 from control_plane.services.monitor import hub
 from control_plane.services.telephony import TelephonyError, telephony
+from control_plane.tenancy.queries import NotFound, require_scoped
 from core.config.enums import CallStatus
 
 logger = logging.getLogger(__name__)
@@ -210,10 +211,7 @@ async def list_calls(
 
 @router.get("/{call_id}", response_model=CallDetail)
 async def get_call(call_id: str, session: AsyncSession = Depends(get_session)) -> Call:
-    call = await session.get(Call, call_id)
-    if call is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} not found")
-    return call
+    return await require_scoped(session, Call, call_id)
 
 
 @router.post("/{call_id}/retry", response_model=CallOut, status_code=status.HTTP_201_CREATED)
@@ -229,15 +227,13 @@ async def hangup_call(
     call_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
     """End a live call from the monitoring view."""
-    call = await session.get(Call, call_id)
-    if call is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} not found")
+    call = await require_scoped(session, Call, call_id)
     if not call.room_name:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "call has no active room")
 
     await telephony.hangup(call.room_name)
     call.status = CallStatus.CANCELED
-    await hub.end_call(call_id, {"reason": "operator_hangup"})
+    await hub.end_call(call_id, {"reason": "operator_hangup"}, workspace_id=call.workspace_id)
     return {"call_id": call_id, "status": "hangup_requested"}
 
 
@@ -263,7 +259,7 @@ async def retry_all_failed(
             results.append(
                 {"original_call_id": original.id, "new_call_id": retry.id, "status": retry.status}
             )
-        except (ValueError, TelephonyError) as exc:
+        except (NotFound, ValueError, TelephonyError) as exc:
             results.append({"original_call_id": original.id, "error": str(exc)})
 
     return {"eligible": len(rows), "retried": len(results), "results": results}

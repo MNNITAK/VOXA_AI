@@ -42,14 +42,15 @@ class MonitorTicket(BaseModel):
 
 
 @router.get("/active")
-async def active_calls() -> dict[str, Any]:
-    """Snapshot of every call currently in progress."""
-    return {"calls": hub.active_calls(), "count": hub.active_count}
+async def active_calls(scope: Scope) -> dict[str, Any]:
+    """Snapshot of the workspace's calls currently in progress."""
+    calls = hub.active_calls(scope.workspace_id)
+    return {"calls": calls, "count": len(calls)}
 
 
 @router.get("/active/{call_id}")
-async def active_call(call_id: str) -> dict[str, Any]:
-    payload = hub.get(call_id)
+async def active_call(call_id: str, scope: Scope) -> dict[str, Any]:
+    payload = hub.get(call_id, scope.workspace_id)
     if payload is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} is not live")
     return payload
@@ -68,15 +69,17 @@ async def create_ticket(scope: Scope) -> MonitorTicket:
 
 @stream_router.websocket("/stream")
 async def stream(websocket: WebSocket, ticket: str | None = Query(default=None)) -> None:
-    """Control plane → dashboard. Streams every live call event."""
-    # TEMPORARY(W0-T): the ticket knows its workspace; the hub does not filter
-    # by it yet, so every signed-in user still sees every live call.
-    if tickets.consume(ticket) is None:
+    """Control plane → dashboard. Streams the live events of one workspace.
+
+    The ticket decides which. An admin's is their own, like everyone's.
+    """
+    granted = tickets.consume(ticket)
+    if granted is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await websocket.accept()
-    queue = await hub.subscribe()
+    queue = await hub.subscribe(granted.workspace_id)
 
     async def heartbeat() -> None:
         while True:

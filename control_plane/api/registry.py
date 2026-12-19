@@ -12,6 +12,12 @@ adding a router edits only this file's tables and never ``main.py``.
 
 Authentication is attached here, per row, from its ``auth`` class. The default
 is "signed-in user", so a new router is closed until its row says otherwise.
+
+The same dependency enters the tenancy scope, so a handler needs no filtering of
+its own. A row without one (``H``, ``public``, ``ws``) has **no** scope: its
+queries raise ``ScopeMissing`` until the handler has worked out whose request it
+is and entered ``with_scope``. ``tests/isolation`` fails for any mounted route
+it has not been told how to check.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from control_plane.api import (
     contacts,
     credentials,
     internal,
+    me,
     meta,
     monitor,
     numbers,
@@ -40,13 +47,14 @@ from control_plane.api import (
 from control_plane.api.deps import require_platform_admin, require_service_token, resolve_scope
 
 API_PREFIX = "/api/v1"
+ADMIN_PREFIX = f"{API_PREFIX}/admin"
 INTERNAL_PREFIX = "/internal/v1"
 
 #: What each auth class of §12 requires before a handler runs.
 _AUTH: dict[str, list[Any]] = {
-    "U": [Depends(resolve_scope)],
-    "A": [Depends(require_platform_admin)],
-    "S": [Depends(require_service_token)],
+    "U": [Depends(resolve_scope)],  # the caller's workspace
+    "A": [Depends(require_platform_admin)],  # system scope: every workspace
+    "S": [Depends(require_service_token)],  # system scope, or the call's (WorkerCall)
     # Signed hook: the handler verifies the sender's signature.
     "H": [],
     # Public on purpose. Listed in §9.2 and pinned by tests/test_access.py.
@@ -67,7 +75,7 @@ class Mounted:
 EXISTING_ROUTERS: dict[str, Mounted] = {
     "meta": Mounted(meta.router),
     "agents": Mounted(agents.router),
-    "credentials": Mounted(credentials.router),
+    "me": Mounted(me.router),
     "calls": Mounted(calls.router),
     "contacts": Mounted(contacts.router),
     "numbers": Mounted(numbers.router),
@@ -79,6 +87,9 @@ EXISTING_ROUTERS: dict[str, Mounted] = {
     "vad": Mounted(vad.router),
     "monitor": Mounted(monitor.router),
     "monitor_stream": Mounted(monitor.stream_router, auth="ws"),
+    "admin_credentials": Mounted(credentials.router, auth="A", prefix=ADMIN_PREFIX),
+    "admin_providers": Mounted(providers.admin_router, auth="A", prefix=ADMIN_PREFIX),
+    "admin_numbers": Mounted(numbers.admin_router, auth="A", prefix=ADMIN_PREFIX),
     "public": Mounted(public.router, auth="public"),
     "internal": Mounted(internal.router, auth="S", prefix=INTERNAL_PREFIX),
     "internal_ingest": Mounted(internal.ingest_router, auth="ws", prefix=INTERNAL_PREFIX),
@@ -98,7 +109,8 @@ class Planned:
 
 
 PLANNED_ROUTERS: dict[str, Planned] = {
-    "me": Planned(("/me", "/account"), owner="W0-T"),
+    # GET /me exists; approval requests, export and deletion do not yet.
+    "account": Planned(("/me", "/account"), owner="unassigned"),
     "briefs": Planned(("/briefs",), owner="F5"),
     "compliance": Planned(("/compliance", "/usage"), owner="F3"),
     "connectors": Planned(("/connectors", "/tool-policies", "/tool-audit"), owner="F4a"),
