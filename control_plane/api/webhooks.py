@@ -17,7 +17,7 @@ from control_plane.crypto import VaultError, decrypt, encrypt, mask
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import get_session
 from control_plane.events import webhooks
-from control_plane.events.types import SUBSCRIBABLE
+from control_plane.events.types import SUBSCRIBABLE, EventType
 from control_plane.services.live_events import event_view
 from control_plane.tenancy.queries import NotFound, require_scoped, tenant_key
 from core.utils.clock import system_clock
@@ -312,7 +312,8 @@ async def list_events(
     """Newest first: everything that happened in the workspace."""
     filters = []
     if event_type and event_type.endswith(".*"):
-        filters.append(Event.type.startswith(event_type[:-1], autoescape=True))
+        family = event_type[:-2]
+        filters.append(Event.type.in_([t.value for t in EventType if t.family == family]))
     elif event_type:
         filters.append(Event.type == event_type)
     if subject_id:

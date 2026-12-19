@@ -22,6 +22,8 @@ from tests.isolation.registry import API, CANARY, RESOURCE_FACTORIES
 #: workspace's rows because they read none. Say why.
 NO_TENANT_DATA = {
     ("GET", f"{API}/me"): "the caller, checked in test_references.py",
+    ("GET", f"{API}/briefs/presets"): "constants",
+    ("GET", f"{API}/webhooks/event-types"): "constants",
     ("GET", f"{API}/meta/enums"): "constants",
     ("GET", f"{API}/meta/languages"): "constants",
     ("GET", f"{API}/meta/defaults"): "constants",
@@ -44,6 +46,9 @@ TESTED_IN_REFERENCES = {
     ("POST", f"{API}/calls/batch"),
     ("POST", f"{API}/calls/retry-failed"),
     ("POST", f"{API}/campaigns"),
+    ("POST", f"{API}/briefs"),
+    ("POST", f"{API}/briefs/bulk"),
+    ("POST", f"{API}/webhooks"),
 }
 TESTED_IN_STREAMS = {("POST", f"{API}/monitor/tickets")}
 

@@ -385,7 +385,7 @@ async def _cancel_occurrences(session: AsyncSession, series: CallBrief, now: dat
             .where(
                 CallBrief.parent_brief_id == series.id,
                 CallBrief.status == BriefStatus.SCHEDULED,
-                CallBrief.idempotency_key.startswith(f"occ:{series.id}:", autoescape=True),
+                CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
             )
             .with_for_update()
         )
@@ -456,7 +456,7 @@ async def rerun(
     earlier = (
         await session.execute(
             select(CallBrief)
-            .where(CallBrief.idempotency_key.startswith(prefix, autoescape=True))
+            .where(CallBrief.idempotency_key.like(f"{prefix}%"))
             .order_by(CallBrief.created_at.desc())
         )
     ).scalars().all()

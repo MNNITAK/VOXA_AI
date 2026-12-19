@@ -10,10 +10,14 @@ from control_plane.services.calls import launch
 from tests.db import system_session
 from tests.isolation.registry import (
     API,
+    brief_body,
     create_agent,
+    create_brief,
     create_call,
+    create_campaign,
     create_contact,
     create_number,
+    create_webhook,
     phone,
 )
 
@@ -198,3 +202,46 @@ def test_agent_options_cannot_redirect_the_platforms_keys():
     assert options(region="centralindia") == {"region": "centralindia"}
     for host in ("evil.example/", "x.evil.example#", "a@b", "", "x\n"):
         assert options(region=host) == {}
+
+
+async def test_another_users_rows_cannot_be_put_in_a_brief(a, b):
+    from control_plane.db.models import CallBrief, UserPhone
+
+    async with system_session() as session:
+        theirs = UserPhone(workspace_id=a.workspace_id, user_id=a.user_id, e164=phone())
+        session.add(theirs)
+    contact = await create_contact(a)
+    references = {
+        "agent": {"agent_id": await create_agent(a)},
+        "contact": {"target": {"phone": phone(), "contact_id": contact}},
+        "campaign": {"campaign_id": await create_campaign(a)},
+        "parent": {"parent_brief_id": await create_brief(a)},
+        "escalation phone": {"constraints": {"escalation_phone_id": theirs.id}},
+        "webhook": {"on_complete": [{"type": "send_webhook", "subscription_id": await create_webhook(a)}]},
+    }
+    mine = await create_brief(b)
+    for name, over in references.items():
+        body = await brief_body(b, **over)
+        assert (await b.post(f"{API}/briefs", json=body)).status_code == 404, name
+        bulk = (await b.post(f"{API}/briefs/bulk", json={"briefs": [body]})).json()
+        assert (bulk["created"], bulk["rejected"]) == (0, 1), name
+        if name not in ("campaign", "parent"):  # fixed once the brief exists
+            changed = await b.patch(f"{API}/briefs/{mine}", json={"version": 1, **over})
+            assert changed.status_code == 404, name
+    async with system_session() as session:
+        rows = await session.execute(select(CallBrief.id).where(CallBrief.workspace_id == b.workspace_id))
+        assert rows.scalars().all() == [mine]
+
+
+async def test_the_same_idempotency_key_in_two_workspaces_is_two_briefs(a, b):
+    made = [await c.post(f"{API}/briefs", json=await brief_body(c, idempotency_key="order-1")) for c in (a, b)]
+    assert [m.status_code for m in made] == [201, 201]
+    assert made[0].json()["id"] != made[1].json()["id"]
+
+
+async def test_ten_webhooks_of_one_user_leave_room_for_another(a, b):
+    for _ in range(10):
+        await create_webhook(a)
+    body = {"url": "https://hooks.example.com/x", "event_types": ["*"]}
+    assert (await a.post(f"{API}/webhooks", json=body)).status_code == 409
+    assert (await b.post(f"{API}/webhooks", json=body)).status_code == 201
