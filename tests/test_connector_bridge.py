@@ -325,6 +325,46 @@ async def test_an_answer_after_the_agent_said_something_else_does_not_count():
     assert talk.sends == []
 
 
+@pytest.mark.parametrize("first", ["ji", "um", "please"])
+async def test_a_yes_to_another_question_is_not_added_to_the_reply(first):
+    """"Shall I send it?" - "Ji." - "Do you also want the weather?" - "Haan." """
+    talk = Conversation()
+    await talk.send()
+    talk.ask()
+    talk.caller(first)
+    talk.agent()
+    talk.caller("haan")
+    assert "asked again" in await talk.confirm()
+    assert talk.backend.answers == [first] and talk.sends == []
+    talk.ask()
+    talk.caller("haan")
+    assert await talk.confirm() == "Done."
+
+
+async def test_a_yes_survives_a_filler_but_not_second_thoughts():
+    for later, sent in (("", True), ("yes", True), ("no wait", False), ("make it 500", False)):
+        talk = Conversation()
+        await talk.send()
+        talk.ask()
+        talk.caller("yes")
+        talk.agent()  # "One moment."
+        if later:
+            talk.caller(later)
+        result = await talk.confirm()
+        assert (result == "Done.") is sent and bool(talk.sends) is sent, later
+
+
+async def test_more_words_without_a_known_start_undo_a_yes():
+    talk = Conversation()
+    await talk.send()
+    talk.ask()
+    talk.caller("yes")
+    talk.now += 1
+    talk.bridge.caller_spoke("but make it 500", None)
+    assert "asked again" in await talk.confirm()
+    assert talk.sends == []
+
+
 async def test_waiting_is_not_an_attempt():
     """Item 5: however often the model calls confirm_action, the question is asked once."""
     talk = Conversation()

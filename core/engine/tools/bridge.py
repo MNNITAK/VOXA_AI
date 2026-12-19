@@ -82,7 +82,8 @@ class _Pending:
     delivered_at: float | None = None
     #: The caller spoke over it.
     overlapped: bool = False
-    #: The agent said something else after it, so a yes may answer that.
+    #: The agent said something else after it, so a yes may answer that. Closed
+    #: for good: what the caller says next can only take an earlier yes back.
     stale: bool = False
     #: What the caller said afterwards.
     replies: list[str] = field(default_factory=list)
@@ -153,7 +154,7 @@ class ConnectorBridge:
     def agent_spoke(self) -> None:
         """The agent began to say something. After it, a yes may be an answer to that instead."""
         pending = self._pending
-        if pending and pending.delivered_at is not None and not pending.replies:
+        if pending and pending.delivered_at is not None :
             pending.stale = True
 
     def caller_spoke(self, text: str, began: float | None) -> None:
@@ -164,18 +165,24 @@ class ConnectorBridge:
         pending = self._pending
         if pending is None or not pending.started:
             return
-        if pending.delivered_at is not None and began is not None and began >= pending.delivered_at:
-            if not pending.stale:
-                pending.replies.append(text)
+        answer = classify(text)
+        if pending.stale:
+            if answer is not Answer.YES:
+                pending.replies.clear()  # "no wait", or a change: ask once more
             return
-        # Spoken over the read-back. They cannot have agreed to all of it, but
-        # they can have refused it.
-        if classify(text) is Answer.NO:
+        if pending.delivered_at is not None and began is not None and began >= pending.delivered_at:
+            pending.replies.append(text)
+            return
+        # Spoken over the read-back, or nobody knows when. They cannot have
+        # agreed to all of it, but they can have refused it.
+        if answer is Answer.NO:
             self._pending = None
             self._refused = True
             self._spawn(self._backend.confirm_tool(pending.token, text))
         else:
             pending.overlapped = True
+            if answer is not Answer.YES:
+                pending.replies.clear()
 
     # -- what the model asks for ---------------------------------------------
 
