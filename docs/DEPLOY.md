@@ -287,6 +287,10 @@ script had to say is also in `~/voxa-backups/last-failure.log`, for when the ter
 If it asks for `git switch --detach <commit>` first, do that. The next deploy starts with
 `git switch main` again, so you cannot get stuck there.
 
+A release from before the scheduler does not know that service, and its scripts would leave
+it running and **calling people**. The message then also names the services to stop: run that
+command **before** `git switch --detach`. To check: `docker ps` must list no `scheduler`.
+
 To change a database password: edit the URL in `.env` and run `deploy/deploy.sh`.
 `POSTGRES_PASSWORD` is only read when the volume is created; changing it needs
 `\password voiceos` in psql too.

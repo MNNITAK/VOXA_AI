@@ -61,7 +61,7 @@ case "$*" in
   "inspect -f {{.Config.Image}} {{if"*)
     image=voxa-ai-app; [ "$last" != dashboard ] || image=voxa-ai-dashboard
     echo "$image:$(cat "$FAKE/up/$last") healthy" ;;
-  "ps "*Label*) printf 'postgres\\ncontrol-plane\\n' ;;
+  "ps "*Label*) printf 'postgres\\ncontrol-plane\\n%s' "$FAKE_EXTRA" ;;
   "ps "*) ;;
   "inspect -f {{range .Mounts"*) echo "$pg" ;;
   inspect*) echo old-image ;;
@@ -426,6 +426,28 @@ def test_rollback_returns_to_the_last_release_that_worked(server, again) -> None
     assert not [call for call in server.calls() if "pg_restore" in call or " build " in call]
     # And what was rolled back is not offered as the next way back.
     assert "no earlier release" in server.run("rollback.sh", answers="rollback\n").stderr
+
+
+def test_a_rollback_stops_what_the_older_release_does_not_know(server) -> None:
+    """Its scheduler would go on dialling."""
+    compose = server.root / "docker-compose.yml"
+    new = compose.read_text()
+    _ok(server.deploy())
+    (server.fake / "up" / "dialler").write_text("x")
+    server.commit()
+    _ok(server.deploy())
+    _ok(server.run("rollback.sh", answers="rollback\n", FAKE_EXTRA="dialler\n"))
+    assert "[" + server.release + "] stop dialler" in server.calls()
+
+    compose.write_text(new + "# a release with other compose files\n")
+    server.git("add", "-A")
+    server.commit()
+    _ok(server.deploy())
+    server.forget_calls()
+    told = server.run("rollback.sh", answers="rollback\n", FAKE_EXTRA="dialler\n").stderr
+    assert "git switch --detach" in told and told.rstrip().endswith("stop dialler")
+    assert "dialler" not in server.run("rollback.sh", answers="rollback\n").stderr
+    assert not [call for call in server.calls() if " stop " in call]
 
 
 def test_rollback_restores_the_dump_from_before_the_schema_change(server) -> None:
