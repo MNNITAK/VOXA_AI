@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -186,7 +188,7 @@ def test_a_dead_provider_ends_the_call_in_bounded_time(connect_s):
 
     result = during(trouble, after=[Silence(120)])
     speaking = len(cannot_hear("en-IN").split()) * 0.32
-    assert 8 <= gave_up_after(result) <= 12 + speaking + 1
+    assert 8 <= gave_up_after(result) <= 14 + speaking + 1
 
 
 @pytest.mark.parametrize("life_s", [0.0, 2.0, 4.5, 7.0])
@@ -225,7 +227,7 @@ def test_a_hanging_first_connection_ends_in_bounded_time():
     )
     result = run_virtual(call.run)
     assert result.payload["status"] == "failed" and result.agent_said("can't hear you")
-    assert result.duration_s < 20
+    assert result.duration_s < 22
 
 
 def test_every_spoken_indian_language_has_its_own_apology():
@@ -364,4 +366,23 @@ def test_the_warning_says_why_there_is_no_backup():
         assert stt_backup_warning(config, usable)["code"] == code
     for language in ("en", "hi"):
         path = Path(__file__).parents[1] / f"dashboard/messages/{language}.json"
-        assert set(json.loads(path.read_text())["warnings"]) == {"title", *cases}
+        assert set(json.loads(path.read_text())["warnings"]) == {"title", "unknown", *cases}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_dashboard_survives_missing_and_unknown_warnings():
+    script = """
+      import { warningTexts } from "./dashboard/lib/warnings.ts";
+      const t = (key, values) => `${key}:${values.provider}`;
+      const off = { code: "stt_backup_off", provider: "Sarvam AI", language: "Hindi" };
+      console.log(JSON.stringify([
+        undefined, null, [], [off], [{ code: "new" }, { code: "title" }], ["an old sentence"],
+      ].map((warnings) => warningTexts(t, warnings))));
+    """
+    run = subprocess.run(
+        ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+        cwd=Path(__file__).parents[1], capture_output=True, text=True, timeout=60,
+    )
+    if "bad option" in run.stderr:
+        pytest.skip("node is too old to run TypeScript")
+    assert json.loads(run.stdout) == [[], [], [], ["stt_backup_off:Sarvam AI"], ["unknown:"], ["unknown:"]], run.stderr

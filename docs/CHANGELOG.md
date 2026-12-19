@@ -9,9 +9,12 @@ Newest first.
   no backup. A Deepgram key under Credentials switches it on from the next call,
   also for agents saved with Sarvam alone.
 - engine: after 8 s of caller audio that no STT stream could take, or 10 s of voice
-  lost to streams that keep breaking, the agent apologises in the call's language
-  and hangs up; the call is recorded as failed. Reconnecting waits at most 2 s
-  between attempts (was 15 s).
+  into streams that keep breaking, the agent makes one more attempt; if that fails too
+  it apologises in the call's language and hangs up, and the call is recorded as
+  failed. Reconnecting never stops before that, waits at most 2 s between attempts
+  (was 15 s), and a stream open for 10 s counts as working.
+- dashboard: provider warnings are translated, and unknown or missing ones no
+  longer break the page.
 - bench: `bench.live_latency` (real providers, behind a flag and a spending cap)
   and `bench.worker_load` (CPU and memory per call). See docs/LOAD.md.
 - metrics: `lone_backchannels`, also logged.

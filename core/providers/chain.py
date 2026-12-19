@@ -329,6 +329,7 @@ class ProviderChainRuntime(Generic[P]):
         *,
         budget_ms: float | None = None,
         max_retries: int | None = None,
+        last_resort: bool = False,
     ) -> ChainResult[T]:
         """Run ``operation`` against the ladder until one link succeeds.
 
@@ -336,13 +337,22 @@ class ProviderChainRuntime(Generic[P]):
         long ladder of slow links can blow the caller's patience even though no
         single link exceeded its own timeout. ``max_retries`` replaces each link's
         own; the budget is only checked between links.
+
+        ``last_resort`` gives every link its turn, whatever happened before: the
+        pinned one first, benched ones too, and none more than its share of the
+        budget (or 3 s), so that a hanging one leaves time for the next.
         """
         attempts: list[Attempt] = []
         started = time.perf_counter()
         links = self._ordered_links()
+        share_s: float | None = None
+        if last_resort:
+            links += [(i, l) for i, l in enumerate(self.chain.links) if l.enabled and (i, l) not in links]
+            if budget_ms is not None:
+                share_s = min(3.0, budget_ms / 1000 / len(links))
         # Skipping a benched provider is for getting to the next one sooner. With
         # nobody left it would only prolong the outage by the cooldown.
-        last_resort = all(
+        last_resort = last_resort or all(
             BREAKERS.get(str(self.modality), link, self.chain).is_open for _, link in links
         )
 
@@ -368,7 +378,7 @@ class ProviderChainRuntime(Generic[P]):
             timeout_s = link.timeout_ms / 1000.0
             if budget_ms is not None:
                 remaining = (budget_ms - (time.perf_counter() - started) * 1000) / 1000.0
-                timeout_s = max(0.25, min(timeout_s, remaining))
+                timeout_s = max(0.25, min(timeout_s, remaining, share_s or remaining))
 
             retries = link.max_retries if max_retries is None else max_retries
             for retry in range(retries + 1):
@@ -417,7 +427,7 @@ class ProviderChainRuntime(Generic[P]):
                             ].provider,
                             to_provider=link.provider,
                         )
-                    if self.chain.sticky_failover and index > 0:
+                    if self.chain.sticky_failover and (index > 0 or self._pinned is not None):
                         self._pinned = index
 
                     return ChainResult(
