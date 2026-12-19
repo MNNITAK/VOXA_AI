@@ -240,9 +240,15 @@ async def test_a_no_books_nothing(provider):  # noqa: F811
 # --------------------------------------------------------------------------- #
 
 
+#: What every business agent has without being asked (B1).
+OURS = {"knowledge.search", "callback.request"}
+
+
 async def test_callers_never_reach_private_data_whatever_the_agent_lists(provider):  # noqa: F811
     """Every tool of every connector, all of them named in the agent's settings."""
     tools = {t.name: t for cls in registry.CONNECTORS.values() if cls.built for t in cls().tools()}
+    for ours in OURS:  # approved facts and a callback: for callers, and nobody's account
+        assert not tools.pop(ours).personal
     open_to_callers = {n for n, t in tools.items() if not t.personal}
     assert open_to_callers == {
         "appointment.find_times", "appointment.book", "payment_link.create", "sheets.append_row",
@@ -274,7 +280,7 @@ async def test_callers_never_reach_private_data_whatever_the_agent_lists(provide
         async with system_session() as session:
             config = AgentConfig(name="A", third_party_tools=sorted(tools))
             offered = await compiler.tool_configs(session, await session.get(Call, call[0]), config)
-        assert {c["name"] for c in offered} == {*BOOKING, "weather.forecast", "confirm_action"}
+        assert {c["name"] for c in offered} == {*BOOKING, *OURS, "weather.forecast", "confirm_action"}
 
 
 async def test_nothing_is_on_by_default(provider):  # noqa: F811
@@ -290,7 +296,8 @@ async def test_nothing_is_on_by_default(provider):  # noqa: F811
             assert (await run(client, call, name, arguments))["status"] == "denied", name
         async with system_session() as session:
             stored = await session.get(Call, call[0])
-            assert await compiler.tool_configs(session, stored, AgentConfig(name="A")) == []
+            configs = await compiler.tool_configs(session, stored, AgentConfig(name="A"))
+        assert {c["name"] for c in configs} == OURS
 
 
 # --------------------------------------------------------------------------- #
