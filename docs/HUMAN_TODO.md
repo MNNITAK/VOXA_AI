@@ -125,6 +125,10 @@ connector shows as "not set up" and nothing else is affected.
       4. Audience → **Publish app** ("In production"). In "Testing", connections stop
          working after 7 days.
       5. Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`.
+      6. When Calendar, Contacts and Gmail are built: enable **Google Calendar API**,
+         **People API** and **Gmail API**, and add the scopes `calendar.events`,
+         `contacts.readonly` and `gmail.send` under Data access. Leave out
+         `gmail.compose` and `gmail.readonly`: they need a security assessment.
 - [ ] **Telegram bot.**
       1. In Telegram, message @BotFather: `/newbot`. Set `TELEGRAM_BOT_TOKEN` and
          `TELEGRAM_BOT_USERNAME` (without `@`).

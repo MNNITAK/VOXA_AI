@@ -75,7 +75,7 @@ bench/ engine_latency.py live_latency.py knowledge_latency.py baseline.json
 - `worker` may import only `core`, plus HTTP calls to `/internal`.
 - Allowed chain: `api` → domain packages → `db.models`. Nothing imports `api`.
 - Leaf modules: `tenancy`, `jobs`, `metering`, `events.outbox`, `compliance.audit`, `security`.
-- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`, plus leaf modules, `events` and `db` (`scripts/lint_bans.py`).
+- `scheduler` → `briefs`, `compliance`, `services.telephony`, `jobs`, plus leaf modules, `events` and `db` (`scripts/lint_bans.py`). `scheduler/features.py` reads what each feature adds (§15.3).
 - `services.telephony` → `compliance.permit` only (for the `AttemptJournal` protocol).
 - `auth` and `crypto` are leaf modules too. `db.models` is the bottom layer; the rest of `db` may import leaf modules (the tenancy guard) but no domain package.
 - The contracts live in `pyproject.toml` (`lint-imports`). **A new package under `control_plane/` must be placed in a layer there**; planned packages are already listed as optional.
@@ -282,11 +282,12 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 - **deferred_batches**, **deferred_task_runs**.
 - `CREATE EXTENSION vector`.
 
-**Business (C2: 0014–0016)**
-- **leads**: as before, plus `is_demo bool`, `auto_recalls_total int`.
-- **lead_score_history**.
+**Business (C2: 0017–0019)**
+- **leads**: one per contact, and one more for self-demos. UNIQUE `(workspace_id, contact_id, is_demo)`. Latest score, temperature, why, next action and signals; stage, tags, notes; `interactions`, `no_answer_streak`; `followup_state`/`_step`, `next_followup_at`, `auto_recalls_total`. `call_briefs.lead_id` points here (SET NULL).
+- **lead_score_history**: UNIQUE `(lead_id, call_id, analysis_rev)`, so a repeated job writes once.
 - **followup_runs**: UNIQUE `(lead_id, rule, step)`.
-- **knowledge_sources**, **knowledge_chunks** (`workspace_id`, `agent_id`), **agent_fact_sheets**.
+- **lead_policies**: a workspace's own weights and follow-up rules. No row means the defaults.
+- **knowledge_sources** (the upload itself until the ingest job has read it, `rev`), **knowledge_chunks** (`workspace_id`, `agent_id`; tsv, trigrams on `question`, `embedding vector(384)`), **agent_fact_sheets** (a draft and the approved text). `agent_id` NULL: for every agent of the workspace. `pg_trgm`.
 - **sim_runs**, **sim_results**.
 
 ### 3.3 Revision order and backfills
@@ -305,9 +306,10 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0014 | F2 | `call_briefs.priority`, `deferred_since`, `failing_since`; `brief_attempts.refused_at`. | — |
 | 0015 | F5 | Event retries and dead state, `tx` columns, `consecutive_slow`, purge indexes. | — |
 | 0016 | F5 | Deliveries in flight, `answered_at`, `trouble_since`, purge index for jobs. | — |
-| 0017 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
-| 0018 | C2 | Knowledge. | — |
-| 0019 | C2 | Sim. | — |
+| 0017 | C2 | Leads, score history, follow-up runs, policies; `call_briefs.lead_id` becomes a foreign key. | An unscored lead per contact a business agent has called or talked to. Not for the personal assistant's calls, calls with the owner or to their own phones, or erased calls. |
+| 0018 | C2 | `pg_trgm`; knowledge sources, passages, fact sheets. | — |
+| 0019 | C2 | Quality checks: runs and results. | — |
+| 0021– | Wave 2 | Ranges per feature in §15.3. | — |
 
 ---
 
@@ -492,7 +494,7 @@ If a room cannot be deleted, cancelling again tries again, and so does the recon
 - **No free channel at the carrier** (SIP 503 or 429 within 5 s, so nothing rang): `wakeup` and `reminder` try again after about 15 s, 30 s, 60 s, then every 2 minutes (each ±40 %, so that they do not all come back together) for up to 15 minutes, then fail as `LINES_BUSY`. The 5 s run until the SIP response arrives, whatever the worker reports; any sign of ringing rules it out. The attempt gets `refused_at`; it counts neither as an attempt nor in `usage_ledger`, and no frequency cap may count it. A later 503 may have rung, so it is not repeated.
 
 ### 5.6 Jobs
-`FOR UPDATE SKIP LOCKED`, 60 s leases with a 20 s heartbeat, idempotency keys. `dead` jobs emit `system.job_dead`. The lowest `priority` runs first (10 for security alerts, 100 by default); among equals the workspaces take turns, fewest running first, and one workspace never fills every slot of a runner. Finished jobs are deleted after `JOB_RETENTION_DAYS`.
+`FOR UPDATE SKIP LOCKED`, 60 s leases with a 20 s heartbeat, idempotency keys. `dead` jobs emit `system.job_dead`. The lowest `priority` runs first (10 for security alerts, 100 by default); among equals the workspaces take turns, fewest running first, and one workspace never fills every slot of a runner. Work of minutes (ingest, simulated calls) has a runner of its own with one slot. Finished jobs are deleted after `JOB_RETENTION_DAYS`.
 
 ### 5.7 Finalise (one-way upgrade; finding 16)
 `finalise(call_id, payload, source)` with `source ∈ {reported, reconciled}`:
@@ -706,13 +708,13 @@ Per-user accounts unless noted.
 | W1-5 | `webhook` | Per-endpoint secret | tier per config; HMAC; pinned-IP SSRF guard | none |
 | W1-6 | `sheets` | Google OAuth `drive.file` | `sheets.append_row` (write), `sheets.read_range` (read); one spreadsheet, made on connecting | Shared Google app |
 | W1-7 | `spotify` | OAuth; flag `CONNECTOR_SPOTIFY=false` | play/queue/pause (write) | Spotify app + extended quota |
-| W2-8..11 | `gcal`, `gmail` (draft/send; `email.summaries` behind `GMAIL_READ=false`), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
+| W2-8..11 | `gcal`, `gmail` (`email.send`; `email.draft` and `email.summaries` behind `GMAIL_READ=false`, as both need restricted scopes), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
 | W2-12 | `rail` | Platform RapidAPI | read, graceful failure | RapidAPI |
 | W2-13 | `notion` | User token | read/write | none |
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
-| int | `voxa_personal` | Principal + PIN | note/task/reminder/wakeup/defer | — |
-| int | `voxa_business` | — | `knowledge_search`, `book_appointment`, `send_payment_link`, `request_callback` | — |
+| int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
+| int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1); booking and payment links (B7) | — |
 
 ---
 
@@ -813,10 +815,10 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   - **Account:** Usage & limits, Compliance, Export my data, Delete account.
   - **Admin:** Users & approvals, DIDs & registration, Global pools & kill switch, Providers & keys, Platform DNC, Health.
   - The pages that predate this list keep a place in it: Contacts, Campaigns and Voices under Business; Logs and System settings under Admin.
-- `lib/nav.ts` is the single source for the menu. An item with `status: "planned"` opens an honest "coming soon" page from the catch-all `app/[...slug]`. To ship a page, add `app/<href>/page.tsx` (it wins over the catch-all) and set the status to `existing`.
+- `lib/nav.ts` is the single source for the menu. Pages that are not built are not in the menu and answer 404. To ship one, add `app/<href>/page.tsx` and its id to `pages` in `features/<id>.ts` (§15.3), or set its status to `existing`.
 - The menu shows Admin when `GET /me` says `is_platform_admin`. Everyone else gets a notice on admin pages, which then send no request. The platform supplies provider keys, so other users see no provider setup. The API enforces access either way.
 - `GET /me` is `Me` in `dashboard/lib/types.ts`. `GET /usage` is not built; `Usage` there is the shape the page expects.
-- i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both files in `dashboard/messages/` must have the same keys; the type check enforces it.
+- i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both languages in `dashboard/messages/` must have the same keys; a feature's texts are in `messages/features/`; the type check enforces it.
 - Times are shown and entered in the browser's time zone. Every API request carries it as `X-Timezone`; a new workspace takes its `timezone` from that header.
 - A person signed in without an account (403 `signup_closed`, 429 `signup_limit`) gets a screen that says why, instead of the shell.
 - `/legal` is a public placeholder that says no terms or privacy policy are published yet.
@@ -907,6 +909,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Quality check runs a `sim.batch` with sim pool and per-user caps.
 
 **B3 — Lead scoring**
+- The model only reads signals out of the conversation (`leads/schemas.py: LeadSignals`); `leads/scoring.py` does the arithmetic, so the same signals always give the same score.
 - Weights: intent 25, timeline 20, budget 15, authority 10, urgency 10, engagement 10, sentiment 5, objections −5 each (capped at −15).
 - Override rules:
 
@@ -958,9 +961,10 @@ All routes are under `/api/v1` except `/internal`.
 | compliance | `GET/POST/DELETE /compliance/dnc` U (workspace entries); `GET /compliance/audit`, `/compliance/consents` U; `POST /compliance/check` U; `GET /usage` U |
 | connectors | `GET /connectors` U; `POST /connectors/{id}/connect` U; `GET /connectors/{id}/oauth/start` U; `POST /connectors/oauth/complete` U (state + cookie); `POST /connectors/{id}/test` U; `DELETE /connectors/{id}/accounts/{acc}` U; `GET/PUT /tool-policies` U; `GET /tool-audit` U |
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
-| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET /personal/reminders` U; `POST /personal/call-me` U; deferred U; `POST /personal/telegram/link` U |
-| leads | list/detail/patch U; `call-now\|schedule\|mark-lost` U; import/export U; scoring/follow-up policy U |
-| knowledge / builder | as previously listed, U |
+| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); deferred U; `POST /personal/telegram/link` U |
+| leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) |
+| knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
+| builder | `GET /builder/templates`, `/builder/personas` U; `POST /builder/draft` U; `GET/POST /builder/quality-checks` U; `GET /builder/quality-checks/{id}`, `POST …/cancel` U (B2) |
 | numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U/A; loopback A |
 | monitor | `POST /monitor/tickets` U; WS stream (workspace-filtered); `GET /monitor/active` U |
 | analytics | U |
@@ -1065,11 +1069,65 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 | 1 | F7 | `feat/f7-pipeline-fixes` | STT backup warning, live benchmark incl. load mode | W0-4 | report |
 | 1 | F8 | `feat/f8-inbound-routing` | by_caller_id (0013 exists now), pre-PIN plan, platform-pool inbound charge, Voxa info agent + re-consent, self-test (DTMF), call-me | W0-T, F2 | routing + PIN + spoof tests |
 | 1 | F1 + F6 | `feat/f1-public-access`, `feat/f6-dashboard-shell` | Caddy (XFF overwrite), compose + CPU limits + embedder service, migrate, backups; Next shell, nav, i18n, usage page, +91 notice, tz from browser | W0-2, W0-T | ports; trusted IP chain test |
-| 2a | C2 | `chore/c2-contracts` | migrations 0014–0016, stubs | Wave 1 | `check` clean |
-| 2a | P1, P3, B1, B2, B3, F4c, F4d | as named | P1: OTP verification path + takeover flow + `bootstrap:{ws}` personal seeding; B1: knowledge + brochure seeding; others per §11/§7 | C2, F3, F4a | P-1, P-6, takeover tests; B-1 + p95; B-2 |
+| 2a | C2 | `chore/c2-contracts` | migrations 0017–0019, §15.3 | Wave 1 | `check` clean; unbuilt routes are 404 |
+| 2a | P1, P3, B1, B2, B3, F4c, F4d | §15.3 | P1: OTP verification path + takeover flow + `bootstrap:{ws}` personal seeding; B1: knowledge + brochure seeding; others per §11/§7 | C2, F3, F4a | P-1, P-6, takeover tests; B-1 + p95; B-2 |
 | 2b | P4, P5, B4, B5, B6, P2 | as named | §11 | P3, F2, F3, B3 | P-3..P-5; B-3 (self-demo); follow-up caps and supersede tests |
 | 2c | P6, B7 | as named | §11 | P5, B6 | |
 | 3 | H1–H4 | `chore/hardening-*` | red team, audit, **VM upgrade + live-under-load gate**, docs, deploy | all | zero High findings; gates pass before sign-up opens |
+
+### 15.3 Feature contracts and ownership (C2)
+
+The schemas, routes, tables, tools, jobs, events and settings of P1, P3, B1, B2, B3, F4c and F4d exist, empty and out of sight. A builder fills in **their own files** and edits none of the shared ones.
+
+**How a feature goes live**
+
+| What | Where it is agreed | What the builder does |
+|---|---|---|
+| Route | `api/<feature>.py`, bodies `todo()` | Write the body and delete `@unbuilt`. Until then it is an unknown path (404) and not in `/openapi.json`. `python -m control_plane.api.planned` prints the schema with everything |
+| Isolation check | `tests/isolation/resources/<id>.py`, already filled in | Nothing: a route joins the matrix when it is mounted. Where the file says `test_references.py`, add that test in your own `tests/isolation/test_<feature>.py` |
+| Job, event consumer, emitted event | `FEATURE` in `<package>/feature.py` (P3: `personal/voice_feature.py`) | Add it to `jobs`, or `slow_jobs` if it takes minutes (one runs at a time, and a restart repeats it); `consumers`; `emits`, without which users cannot subscribe to the event |
+| Connector or tool | `connectors/adapters/<id>.py` | Write the bodies and delete `built = False`. `internal = True` ones need no connecting: `accounts.ensure_internal()` gives every workspace its account when a call is planned |
+| Setting | `core/config/settings.py`, `.env.example` | Read it. All have safe defaults |
+| Page | `lib/nav.ts` | Add `app/<href>/page.tsx` and its id to `pages` in `dashboard/features/<id>.ts`. Texts go to `messages/features/<id>.{en,hi}.json`, read with `useTranslations("<id>")`; requests to `features/<id>.api.ts`, with the helpers exported by `lib/api.ts` |
+| Table | models and 0017–0019 | Use it. A change needs a migration from your range |
+
+A schema may change while its feature is being built; its file says who owns it. Others import schemas and service signatures, never another feature's internals.
+
+**Ownership.** "Also" lists shared files a feature has to touch and who else does. Everything not listed is off limits: ask the orchestrator.
+
+| Feature, branch | Files it may edit | Also | Migrations | Acceptance tests |
+|---|---|---|---|---|
+| **P1** `feat/p1-personal-core` | `api/personal.py`, `personal/{schemas,notes,tasks,feature}.py` and new files there, `verification/*`, `tests/isolation/resources/p1.py`, `dashboard/features/p1*`, its pages | `services/bootstrap.py` (sample content) | 0021–0022 | P-1: "note these three points" is stored and found by word, and by meaning once the embedder runs; phones: 5 wrong codes, expiry, caps, takeover with notice, block, release and 72 h; PIN set, changed, reset; another user's note, task and phone are 404 |
+| **P1b** `feat/p1-verification-call`, after F3 and P1 | `verification/*` | `scheduler/dialer.py` (claims only briefs today; nothing else may call `place_call`), `worker/agent.py` and a new `worker/scripted.py` | — | the code is in no row, log, event or transcript; gate rows 12–13 (§6.2); no LLM or STT in the call; a crash at every dial step never rings twice |
+| **P3** `feat/p3-personal-tools` | `api/reminders.py`, `personal/{reminders,voice_feature}.py`, `core/nlp/timeparse.py`, `connectors/adapters/voxa_personal.py`, `tests/isolation/resources/p3.py`, `dashboard/features/p3*`, its page | — | 0023 | P-2 and P-6 in the simulator; 100 phrases in Hindi, English and Hinglish, "kal subah" at 00:30 among them; the read-back is absolute; no brief without a yes |
+| **B1** `feat/b1-knowledge` | `api/knowledge.py`, `knowledge/*`, `embedder/*`, `bench/knowledge_latency.py`, `connectors/adapters/voxa_business.py`, `tests/isolation/resources/b1.py`, `dashboard/features/b1*`, its page | the `embedder` service in `docker-compose.prod.yml`; `services/plans.py` (the approved fact sheet in the prompt); `requirements*.txt` | 0024–0025 | B-1: fees and dates come from the brochure, an unknown question ends in a callback; p95 < 300 ms with 20 workspaces, also during an ingest; a private address is never fetched; another workspace's text is never found |
+| **B2** `feat/b2-builder` | `api/builder.py`, `builder/*`, `core/sim/personas.py`, `tests/isolation/resources/b2.py`, `dashboard/features/b2*`, `app/start/build`, `app/agents/new/wizard` | — | 0026 | an agent from each template passes its own quality check; a check stops at `SIM_RUN_USD`, can be cancelled, and goes on after a restart without repeating a result; the sixth draft of a day is refused |
+| **B3** `feat/b3-leads` | `api/leads.py`, `leads/*` except follow-up, `tests/isolation/resources/b3.py`, `dashboard/features/b3*`, its page | `core/engine/analysis.py` (signals in the one analysis request) | 0027–0028 | B-2, the part without the recall: the score changes sensibly over three simulated calls and says why; every override; two jobs at once score once; CSV in and out |
+| **F4c** `feat/f4-google-calendar-contacts` | `connectors/adapters/{gcal,gcontacts}.py`, their tests | — | 0029 | fake Google: events across time zones, the same action twice adds one event, three Rahuls are asked about, a revoked grant |
+| **F4d** `feat/f4-gmail` | `connectors/adapters/gmail.py`, its tests | — | 0030 | P-4 with a fake Gmail: read back in full, sent once, audited; no scope beyond `gmail.send` while `GMAIL_READ=false` |
+| **B4** | `leads/followup.py`, `api/lead_actions.py`, a second `Feature` | `scheduler/features.py`, `api/registry.py` (one line each) | 0031–0032 | caps and supersede tests of §11.2 |
+| **P4, P5, P2, B5–B7, P6** | to be agreed when they start | | from 0033 | §15.2 |
+
+**Migrations.** 0020 is the integrator's. Number yours from your range, so that two branches never use the same number, and set `down_revision` to the head you branched from; the integrator re-parents the second one to arrive. Unused numbers stay unused.
+
+**What can start when**
+- At once: **B1**, **B2**, **B3**, **F4c**, **F4d**, and **P1** without its verification call.
+- After F3 is merged and P1's service exists: **P1b**. It also changes files that belong to F2 and the worker.
+- After P1's notes and tasks: **P3**. `core/nlp/timeparse.py` and its tests can start at once. `email.send` to a person by name needs F4c and F4d.
+- Later: **B4** (B3, F3), **B5** (B3), **P5** (P3), **P4** (P3, and an executor that accepts `run_id`), **B7** (F4c, B1), **B6** (F2, F3), **P6** (P5).
+
+**Where the plan and the code differ** (checked against F2, F3, F4, F5)
+- **F8 is not built.** Inbound calls are routed to the number's agent, not by caller ID, and there is no `POST /personal/call-me`. P-6 and everything where the user rings the assistant can be shown only in the simulator or a browser call until it is.
+- **Verification calls** pass the gate, but nothing places them: the dialer claims briefs only, and no worker speaks a `scripted_tts` plan. That is P1b.
+- **Budgets are far smaller** than in §6.7's first version (F3): $0 for approved workspaces until an admin opens that pool, $0.30 a day for every sandbox together, 5 lines, 300 s per call. So 5 lines keep 3 for wake-ups; a brief's `max_duration_s` above 300 has no effect; a quality check gets 2 cents.
+- **Follow-up calls are `promotional`**, which needs `COMPLIANCE_ALLOW_PROMOTIONAL=true`, an imported DND register and the approved pool. Until then B4 and the recall in B-2 can be shown only as a self-demo.
+- **Transfers are off** (`TRANSFERS_ENABLED=false`). B7's warm transfer waits for a bridged second leg; `console` calls give the helpline number instead.
+- `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
+- **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
+- **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
+- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks, connectors, tool policies or notices, though their APIs are done (P2, B6, B7).
+- `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
+- `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 
 ---
 
@@ -1112,7 +1170,8 @@ New or changed variables are in bold.
 | Per-user caps | **SELF_DAILY_CALLS=20, SELF_DAILY_MINUTES=40, SELF_DAILY_USD=0.40, SANDBOX_DAILY_USD=0.25, APPROVED_DAILY_CALLS=50, APPROVED_DAILY_MINUTES=120, APPROVED_DAILY_USD=3, WS_DAILY_UNIQUE_TARGETS=30, MAX_CONCURRENT_CALLS, PERSONAL_RESERVE_PCT=50, MAX_CALL_SECONDS, MAX_NEW_WORKSPACES_PER_DAY** |
 | Verification | **VERIFY_PER_TARGET_DAILY=2, VERIFY_PER_WS_DAILY=3, CLAIM_COOLING_OFF_H=72** |
 | PIN | **PIN_MIN_DIGITS=6, PIN_DAILY_MAX_FAILS=20** |
-| LLM / embeddings | **ANALYSIS_LLM=groq:openai/gpt-oss-20b, EMBEDDER_URL=http://embedder:8100** |
+| LLM / embeddings | **ANALYSIS_LLM=groq:openai/gpt-oss-20b, EMBEDDER_URL=http://embedder:8100, EMBEDDER_TIMEOUT_MS=150, SCORING_LLM, BUILDER_LLM, KNOWLEDGE_LLM** (blank: ANALYSIS_LLM) |
+| Feature limits | **NOTES_MAX=2000, TASKS_MAX_OPEN=500, REMINDERS_MAX_ACTIVE=50, KNOWLEDGE_MAX_SOURCES=20, KNOWLEDGE_MAX_BYTES=5242880, LEADS_IMPORT_MAX_ROWS=2000, BUILDER_DAILY_DRAFTS=5, SIM_MAX_CALLS=10, SIM_DAILY_RUNS=3, SIM_RUN_USD=0.02** |
 | Connectors (app-level) | **TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_USERNAME, GOOGLE_OAUTH_CLIENT_ID/SECRET, SPOTIFY_CLIENT_ID/SECRET, PLATFORM_RAPIDAPI_KEY, PLATFORM_RAZORPAY_KEY_ID/SECRET/WEBHOOK_SECRET** (test mode) |
 | Flags | **GMAIL_READ=false, CONNECTOR_SWIGGY=false, COMPLIANCE_ALLOW_PROMOTIONAL=false** |
 | Misc | SMTP_*, **HELPLINE_NUMBER=14416, HEALTHCHECK_PING_URL, BACKUP_GCS_BUCKET, BACKUP_KEEP_DAYS=14, BACKUP_PING_URL, ADMIN_TELEGRAM_CHAT_ID, SIM_NIGHTLY_USD=2** |
