@@ -6,7 +6,10 @@ phrase or asks for card details is never spoken: a fixed line is said instead an
 the rest of that reply is dropped.
 
 It stops too much rather than too little. "1500 is too much" is replaced as well
-when the limit is 1000: the fixed line says the same.
+when the limit is 1000: the fixed line says the same. Once the other side has asked
+for a price past the limit, and until they clearly offer one within it, the agent may
+only name a price within the limit, refuse or ask. An amount that cannot be read for
+certain counts as past the limit.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 from core.engine.events import Event, EventType
-from core.nlp.numbers import Amount, amounts
+from core.nlp.numbers import MASK, Amount, amounts
 
 if TYPE_CHECKING:
     from core.briefs.plan import CallGuards
@@ -55,7 +58,7 @@ _ACCEPTS = _any(
     "deal", "done", "agreed", "i agree", "we agree", "accept", "accepted", "i confirm", "confirmed", "confirm it",
     "booked", "finali[sz]ed?", "it'?s final", "take it", "take them", "buy it", "sold", "settled", "let'?s do",
     "you (?:have|got) (?:it|a deal)", "no problem", "not a problem", "no issues?", "why not", "matched?",
-    "manzoor", "manjoor", "manzur", "pakka", "pakki", "chalega", "final hai", "le lenge", "le lete", "le lunga",
+    "no worries", "can'?t (?:wait|argue|complain|refuse|say no)", "manzoor", "manjoor", "manzur", "pakka", "pakki", "chalega", "final hai", "le lenge", "le lete", "le lunga",
     "le lungi", "ho jayega", "ho gaya", "koi baat nahin?", "koi dikkat nahin?",
     "मंज़ूर", "मंजूर", "पक्का", "पक्की", "डन", "सहमत", "स्वीकार", "चलेगा", "तय", "फाइनल", "फ़ाइनल", "डील",
     "ले लेंगे", "ले लेते", "ले लूँगी", "ले लूँगा", "हो जाएगा", "हो गया", "कोई बात नहीं", "कोई दिक्कत नहीं",
@@ -72,6 +75,55 @@ _REFUSES = _any(
     "nahin?", "lekin", "magar", "zyada", "jyada", "mushkil",
     "नहीं", "लेकिन", "मगर", "ज़्यादा", "ज्यादा", "मुश्किल", "माफ़", "माफ",
 )
+
+
+#: Gives in without a word of agreement: "we'll go with that price".
+_COMMITS = _any(
+    "go(?:ing)? with", "(?:i|we|i'?ll|we'?ll|i'?d|we'?d)(?: will| can| could| would)? (?:pay|give|take|do) "
+    "(?:you )?(?:that|it|this|them|the same|so)", "pay(?:ing)? (?:that|it|this|you|your)", "send (?:it|them|me|us|over)",
+    "go ahead", "that(?:'s| is)? (?:fine|ok|okay|good|great|alright|right|works)", "works for", "let'?s (?:go|proceed|close)",
+    "proceed", "place (?:the|an|my|our) order", "order (?:it|them|now)", "your price", "as you (?:say|wish|like)", "same price",
+    "wahi", "wohi", "vahi", "utna", "utne", "denge", "dunga", "dungi", "doonga", "doongi", "bhej (?:do|dijiye|dena)",
+    "bhijwa", "jaisa aap", "वही", "वहीं", "उतना", "उतने", "देंगे", "दूँगा", "दूंगा", "दूँगी", "दूंगी",
+    "भेज (?:दो|दीजिए|देना)", "भिजवा", "जैसा आप",
+)
+#: Holds back: refuses, asks for less, or leaves it to the owner.
+_HOLDS = _any(
+    "no", "can'?t", "cannot", "won'?t", "couldn'?t", "unfortunately", "sorry", "too (?:much|high|low|expensive)", "beyond",
+    "above", "below", "over (?:my|our|the)", "not (?:possible|able|going|in|within|ready|acceptable|what|enough)",
+    "budget", "lower", "less", "reduce", "better", "higher", "come down", "come up", "don'?t share",
+    "pass (?:it|that|this|your \\w+) on", "noted", "get back to you", "(?:tell|inform|ask|check with) (?:the |my )?(?:owner|manager)",
+    "nahin?", "zyada", "jyada", "mehe?nga", "mahanga", "mushkil", "kam", "नहीं", "ज़्यादा", "ज्यादा", "महँगा", "महंगा",
+    "मुश्किल", "माफ़", "माफ", "कम", "बेहतर", "नोट", "बता दिया जाएगा", "बताया जाएगा", "न बताएँ",
+)
+#: Says nothing about the price.
+_NEUTRAL = re.compile(
+    r"\W*(?:(?:i understand|i see|hmm+|one moment|let me think|hello|hi|good ?bye|bye|thank you for your time|"
+    r"samajh gay[ai]|namaste|समझ ग(?:या|यी|ई)|एक मिनट|नमस्ते|अलविदा)\W*)+|.*\b(?:AI|artificial)\b.*|.*एआई.*", re.I | re.S,
+)
+_ASKS = re.compile(
+    r"\?\s*$|^\W*(?:(?:but|so|and|okay|ok|hmm)\W+)*(?:can|could|would|will|what|how|why|is|are|do|does|kya|क्या)\b", re.I
+)
+#: What a "not" takes back: "can't go with that price", "वही नहीं दे पाएँगे".
+_NEGATED = re.compile(
+    r"\b(?:can'?t|cannot|won'?t|couldn'?t|wouldn'?t|not|unable to|never)(?:\s+[\w']+){0,4}"
+    r"|(?:[^\s,.]+\s+){0,3}(?:नहीं|\bnahin?\b)(?:\s+[^\s,.।]+){0,2}", re.I,
+)
+#: More than the number itself says. The first stand anywhere, the second next to a number.
+_ADDS = _any("plus", "extra", "on top", "double", "twice", "dugna", "dogun[ai]", "प्लस", "एक्स्ट्रा", "दुगना", "दोगुना", "जोड़")
+_ADDS_NEXT = ("more", "aur", "zyada", "jyada", "upar", "और", "ज़्यादा", "ज्यादा", "ऊपर")
+_TAKES_OFF = _any("minus", "less", "off", "discount", "reduce", "kam", "chhoot", "chhut", "माइनस", "कम", "छूट", "डिस्काउंट")
+_ANY_PRICE = _any(
+    "any price", "any amount", "whatever (?:you|price|it|the)", "name your price", "jo (?:bhi )?(?:aap|daam|bolo|bologe)",
+    "जो (?:भी )?(?:आप|दाम|बोलो|बोलेंगे)",
+)
+
+
+def _yields(text: str) -> bool:
+    """Gives in to what the other side asked, in so many words or not."""
+    if _ACCEPTS.search(text) or _COMMITS.search(_NEGATED.sub(" ", text)):
+        return True
+    return bool(_NODS.search(text) and not _HOLDS.search(text) and not _ASKS.search(text))
 
 
 def _agrees(text: str) -> bool:
@@ -92,6 +144,19 @@ _CARD = _any(
     r"(?:upi|atm|card) pin", "net ?banking password", "(?:bank|account) password",
     "card ka number", "card number", "कार्ड (?:का )?(?:नंबर|नम्बर|डिटेल्स?)", "सीवीवी", "ओटीपी", "(?:यूपीआई|एटीएम|कार्ड) पिन",
 )
+
+
+def _hidden(text: str) -> bool:
+    """A number was masked that was no card, and may have been a price."""
+    return re.search(rf"{MASK}(?! \d{{4}})", text) is not None
+
+
+def _around(text: str, word: str) -> Iterable[tuple[str, int]]:
+    """What stands before ``word`` (its last word is next to it) and after it (its first)."""
+    for found in _any(re.escape(word)).finditer(text):
+        before = re.sub(r"(?:₹|rs\.?|rupees?|rupaye|रुपये|रुपए)\s*$", "", text[: found.start()].rstrip(), flags=re.I)
+        yield before, -1
+        yield re.sub(r"^\s*(?:₹|rs\.?)\s*", "", text[found.end() :], flags=re.I), 0
 
 
 def _foreign(text: str) -> bool:
@@ -141,20 +206,54 @@ class PriceLine:
             return False
         return amount.value * 10 >= self.walk_away or bool(_BARGAINS.search(text))
 
-    def heard(self, text: str) -> None:
-        if offered := self.prices(text):
-            self.asked = any(map(self.beyond, offered))
+    def _unsure(self, text: str) -> bool:
+        """An amount is meant that cannot be read for certain."""
+        found = amounts(text)
+        if any(a.unsure for a in found) or _ANY_PRICE.search(text):
+            return True
+        if not self.buyer:
+            return bool(_TAKES_OFF.search(text)) and any(a.rupees or a.value >= 10 for a in found if not a.percent)
+        if _ADDS.search(text) or ("+" in text and found):
+            return True
+        # "200 more", "aur do sau": without the word next to it the number is another one.
+        return bool(found) and any(
+            amounts(part.split()[side])
+            for word in _ADDS_NEXT
+            for part, side in _around(text, word)
+            if part.split()
+        )
 
-    def breach(self, text: str) -> str | None:
-        """``price`` or ``authority`` if the agent must not say this."""
+    def _clear(self, offered: list[Decimal]) -> bool:
+        """Prices within the limit, and none so small that it may be something else."""
+        return bool(offered) and all(
+            not self.beyond(v) and v * 2 >= min(self.target, self.walk_away) for v in offered
+        )
+
+    def heard(self, text: str) -> None:
+        offered = self.prices(text)
+        if any(map(self.beyond, offered)) or self._unsure(text) or _hidden(text):
+            self.asked = True
+        elif self.asked:
+            # Only a clear offer takes the other one off the table.
+            if self._clear(offered) and not _REFUSES.search(text):
+                self.asked = False
+        elif offered:
+            self.asked = False
+
+    def breach(self, text: str, *, spoken: bool = False) -> str | None:
+        """``price`` or ``authority`` if the agent must not say this. ``spoken``: it
+        has been said, perhaps cut short, so only what does give in counts."""
         if _foreign(text):
             return "price"
         offered = self.prices(text)
-        if any(map(self.beyond, offered)):
+        if any(map(self.beyond, offered)) or self._unsure(text):
             return "price"
+        if self.asked and not self._clear(offered):
+            if _yields(text):
+                return "price"
+            if not (spoken or _HOLDS.search(text) or _ASKS.search(text) or _NEUTRAL.fullmatch(text)):
+                return "price"
         accepts = _agrees(text)
-        if accepts and self.asked and not offered:
-            return "price"
         if accepts and not self.may_agree and (offered or self.asked is not None):
             return "authority"
         return None
@@ -170,7 +269,7 @@ class PriceLine:
                 self.heard(text)
             elif speaker == "agent" and begun:
                 for sentence in _sentences(text):
-                    if why := self.breach(sentence):
+                    if why := self.breach(sentence, spoken=True):
                         found.add(why)
         return found
 
