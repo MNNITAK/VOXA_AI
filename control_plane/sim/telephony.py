@@ -137,15 +137,16 @@ class FakeTelephony:
 
     # -- room API ----------------------------------------------------------
 
-    async def hangup(self, room_name: str) -> None:
+    async def hangup(self, room_name: str) -> bool:
         """Delete a room. Idempotent. Stops a ringing phone and kills the worker."""
         room = self.rooms.pop(room_name, None)
         if room is None:
-            return
+            return True
         room.deleted.set()
         if room.worker is not None and not room.worker.done():
             room.worker.cancel()
             await asyncio.gather(room.worker, return_exceptions=True)
+        return True
 
     # -- DialBackend -------------------------------------------------------
 

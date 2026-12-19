@@ -15,6 +15,8 @@ A live call without a        The worker died: failed, ``worker_lost``.
 heartbeat, and no room
 Queued or scheduled, with    Failed, ``expired``. Nothing would dial it.
 no brief that is waiting
+Cancelled, but the room      The room is deleted again: the first try may
+is not known to be gone      have failed, and the worker still talks.
 A live brief whose call      Settled: the report it waited for (the SIP
 ended a while ago            code, the analysis) is not coming.
 ===========================  ==============================================
@@ -66,7 +68,7 @@ _LIVE = (CallStatus.DIALING, CallStatus.RINGING, CallStatus.IN_PROGRESS, CallSta
 
 class Rooms(Protocol):
     async def room_exists(self, room_name: str) -> bool | None: ...
-    async def hangup(self, room_name: str) -> None: ...
+    async def hangup(self, room_name: str) -> bool: ...
 
 
 async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_clock) -> int:
@@ -82,7 +84,23 @@ async def reconcile_once(*, rooms: Rooms = telephony, clock: Clock = system_cloc
                 settled += await _settle(call_id, rooms, clock)
         except Exception:  # noqa: BLE001 - one bad row must not stop the others
             logger.exception("could not reconcile call %s", call_id)
+    await _hang_up_cancelled(rooms)
     return settled + await _settle_briefs(now)
+
+
+async def _hang_up_cancelled(rooms: Rooms) -> None:
+    with system_scope("scheduler.reconcile"):
+        async with session_scope() as session:
+            calls = (
+                await session.execute(
+                    select(Call.id, Call.room_name)
+                    .where(Call.final_source == FinalSource.NONE, Call.status == CallStatus.CANCELED)
+                    .order_by(Call.started_at)
+                    .limit(BATCH)
+                )
+            ).all()
+    for call_id, room in calls:
+        await rooms.hangup(room or build_room_name(call_id))
 
 
 async def _settle_briefs(now: datetime) -> int:
@@ -91,15 +109,18 @@ async def _settle_briefs(now: datetime) -> int:
             found = (
                 await session.execute(
                     select(Call.id, Call.workspace_id)
-                    .join(BriefAttempt, BriefAttempt.id == Call.attempt_id)
-                    .join(CallBrief, CallBrief.id == BriefAttempt.brief_id)
+                    .join(CallBrief, CallBrief.id == Call.brief_id)
+                    .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
                     .where(
                         CallBrief.status.in_((BriefStatus.DIALING, BriefStatus.IN_PROGRESS)),
                         Call.final_source != FinalSource.NONE,
                         Call.finalised_at < now - timedelta(seconds=DECISION_S),
                         # Only its last call speaks for a brief.
                         ~select(later.id)
-                        .where(later.brief_id == CallBrief.id, later.attempt_no > BriefAttempt.attempt_no)
+                        .where(
+                            later.brief_id == CallBrief.id,
+                            later.attempt_no > func.coalesce(BriefAttempt.attempt_no, 0),
+                        )
                         .exists(),
                     )
                     .order_by(Call.finalised_at)

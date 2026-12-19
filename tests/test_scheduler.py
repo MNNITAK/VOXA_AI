@@ -682,6 +682,42 @@ async def test_a_cancel_mid_call_hangs_up_and_keeps_the_transcript(monkeypatch, 
     assert (call.status, call.transcript, (await status_of(brief_id))[0]) == ("canceled", HEARD, "cancelled")
 
 
+async def test_a_cancel_whose_room_could_not_be_deleted_is_repeated(monkeypatch, clock):
+    """By a second click, and by the reconciler although the worker is still talking."""
+    place = await make_workspace()
+    clicked, left = [await make_brief(place) for _ in range(2)]
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        rooms = {b: (await attempts_of(b))[0][1].room_name for b in (clicked, left)}
+        deleted = []
+
+        async def away(room):
+            return False
+
+        async def back(room):
+            deleted.append(room)
+            return True
+
+        monkeypatch.setattr(cancelling.telephony, "hangup", away)
+        for brief_id in (clicked, left):
+            await cancel(place, brief_id, clock)
+        monkeypatch.setattr(cancelling.telephony, "hangup", back)
+        await cancel(place, clicked, clock)
+        assert deleted == [rooms[clicked]]
+        async with system_session() as session:
+            await session.execute(update(Call).where(Call.brief_id == left).values(last_heartbeat_at=clock.now()))
+        clock.advance(20)
+        await reconcile_once(clock=clock)
+        assert rooms[left] in deleted
+        await report(left, clock, status="completed", transcript=HEARD)
+        await report(clicked, clock, status="completed", transcript=HEARD)
+        deleted.clear()
+        await cancel(place, clicked, clock)
+        await reconcile_once(clock=clock)
+        assert deleted == [] and len(fake.sip_requests) == 2
+    assert (await status_of(left))[0] == (await status_of(clicked))[0] == "cancelled"
+
+
 async def test_a_waiting_brief_or_call_is_cancelled(clock):
     place = await make_workspace()
     brief_id = await make_brief(place)
@@ -764,6 +800,59 @@ async def test_the_sip_code_decides_when_the_worker_reports_first(clock, code, s
         fake._ring = ring
         await Dialer(clock=clock).drain()
     assert (await status_of(brief_id))[0] == state
+
+
+@pytest.mark.parametrize("worker_first", [False, True])
+async def test_a_wake_up_without_a_free_channel_is_tried_again_until_one_is(clock, worker_first):
+    """The carrier refuses at once, so nothing rang and no attempt is used up."""
+    place = await make_workspace()
+    own, work = await make_brief(place, retry_max=0), await make_brief(place, kind="followup", retry_max=0)
+    with fake_telephony(clock=clock) as fake:
+        codes = iter([503, 503, 503, 200])
+
+        async def ring(room, dial, journal):
+            if room.plan.kind != "wakeup":
+                return 503
+            code = next(codes)
+            if worker_first and code == 503:
+                await report(own, clock, status="failed")
+                assert (await status_of(own))[0] == "dialing"
+            return code
+
+        fake._ring = ring
+        waits = []
+        for _ in range(3):
+            await Dialer(clock=clock).drain()
+            brief = await brief_of(own)
+            assert (brief.status, brief.attempts_made) == ("scheduled", 0)
+            waits.append(await due_in(own, clock))
+            clock.advance(waits[-1])
+        await Dialer(clock=clock).drain()
+    assert waits == [15, 30, 60]
+    assert (await status_of(own))[0] == "in_progress" and (await brief_of(own)).attempts_made == 1
+    assert await status_of(work) == ("failed", "FAILED")
+
+
+async def test_a_wake_up_stops_trying_for_a_channel_after_its_window(clock):
+    place = await make_workspace()
+    brief_id = await make_brief(place)
+    with fake_telephony(clock=clock, default=Dial(Outcome.PROVIDER_ERROR, ring_s=0)) as fake:
+        while (await status_of(brief_id))[0] == "scheduled":
+            await Dialer(clock=clock).drain()
+            if (await status_of(brief_id))[0] == "scheduled":
+                clock.advance(await due_in(brief_id, clock))
+        assert len(fake.sip_requests) == 10
+    assert await status_of(brief_id) == ("failed", "LINES_BUSY")
+    assert clock.now() - NOON <= timedelta(minutes=15)
+
+
+async def test_a_phone_that_may_have_rung_is_not_rung_again_for_a_503(clock):
+    place = await make_workspace()
+    brief_id = await make_brief(place)
+    with fake_telephony(clock=clock, default=Dial(Outcome.PROVIDER_ERROR, ring_s=8)) as fake:
+        await Dialer(clock=clock).drain()
+        assert len(fake.sip_requests) == 1
+    assert await status_of(brief_id) == ("failed", "FAILED")
 
 
 async def test_an_answer_that_is_heard_of_late_stops_the_retry(clock):
@@ -933,6 +1022,27 @@ async def test_scheduled_calls_from_before_briefs_are_closed_and_not_dialled(clo
     async with system_session() as session:
         row = await session.get(Call, old.id)
     assert (row.status, row.ended_reason) == ("failed", "expired")
+
+
+@pytest.mark.parametrize("ended_before", [False, True])
+async def test_a_brief_left_dialling_by_the_version_before_is_closed(clock, ended_before):
+    """Its call has no attempt. With ``ended_before``, that version expired the call itself."""
+    place = await make_workspace()
+    brief_id = await make_brief(place, kind="followup", created_by="api", retry_max=2)
+    then = NOON - timedelta(hours=3)
+    await change(brief_id, clock, status="dialing", next_attempt_at=None)
+    async with system_session() as session:
+        session.add(Call(
+            workspace_id=place[0], agent_id=place[1], brief_id=brief_id, direction="outbound",
+            phone_number=f"+{next(_numbers)}", created_at=then,
+            **({"status": "failed", "ended_reason": "expired", "final_source": "reconciled", "ended_at": then,
+                "finalised_at": then} if ended_before else {"status": "queued"}),
+        ))
+    with fake_telephony(clock=clock) as fake:
+        await reconcile_once(clock=clock)
+        assert await status_of(brief_id) == ("failed", "EXPIRED")
+        await Dialer(clock=clock).drain()
+        assert fake.sip_requests == []
 
 
 async def test_a_brief_of_a_campaign_keeps_the_campaign_up_to_date_without_its_retries(clock):

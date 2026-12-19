@@ -350,7 +350,7 @@ def _close_attempt(call: Call, attempt: BriefAttempt | None, *, sip_call_id: str
         attempt.sip_status_code = call.sip_status_code
         attempt.sip_call_id = sip_call_id or attempt.sip_call_id
         attempt.error = call.error
-    if call.final_source == FinalSource.RECONCILED or call.status != CallStatus.DECLINED:
+    if call.final_source == FinalSource.RECONCILED or call.status not in settle.UNSURE:
         attempt.lease_until = None
 
 

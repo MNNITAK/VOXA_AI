@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
@@ -32,7 +32,8 @@ async def cancel_brief(
 ) -> list[str]:
     """Cancel in ``session``'s transaction. Returns the rooms to delete **after the commit**.
 
-    A brief that has ended stays as it is, and answers ``[]``. Cancelling a
+    A brief that has ended stays as it is. One that was cancelled before answers
+    the rooms that are still open, should deleting them have failed. Cancelling a
     series cancels the occurrences that have not ended. Raises ``NotFound``.
     """
     live = (
@@ -42,6 +43,8 @@ async def cancel_brief(
     ).scalars().all()
     locked = [await lifecycle.lock_call(session, call_id) for call_id in live]
     brief = await require_scoped(session, CallBrief, brief_id, for_update=True)
+    if brief.status == BriefStatus.CANCELLED:
+        return await _open_rooms(session, brief_id)
     if BriefStatus(brief.status) in TERMINAL_BRIEF_STATUSES:
         return []
     brief.status = next_brief_status(brief.status, BriefEvent.CANCEL)
@@ -91,14 +94,32 @@ async def cancel_brief(
     return rooms
 
 
+async def _open_rooms(session: AsyncSession, brief_id: str) -> list[str]:
+    """Of the calls of a cancelled brief, or series, that nobody has reported the end of."""
+    calls = await session.execute(
+        select(Call)
+        .join(CallBrief, CallBrief.id == Call.brief_id)
+        .where(
+            or_(CallBrief.id == brief_id, CallBrief.parent_brief_id == brief_id),
+            CallBrief.status == BriefStatus.CANCELLED,
+            Call.status == CallStatus.CANCELED,
+            Call.final_source == FinalSource.NONE,
+        )
+    )
+    return [call.room_name or build_room_name(call.id) for call in calls.scalars()]
+
+
 async def cancel_and_hang_up(
     session: AsyncSession, brief_id: str, *, now: datetime, reason: str = "cancelled"
-) -> None:
-    """:func:`cancel_brief` for a route. Commits, then ends the live call."""
+) -> bool:
+    """:func:`cancel_brief` for a route. Commits, then ends the live call.
+
+    False: a room could not be deleted, so somebody may still be talking. The
+    reconciler tries again every 30 s, and so does cancelling once more.
+    """
     rooms = await cancel_brief(session, brief_id, now=now, reason=reason)
     await session.commit()
-    for room in rooms:
-        await telephony.hangup(room)
+    return all([await telephony.hangup(room) for room in rooms])
 
 
 __all__ = ["cancel_and_hang_up", "cancel_brief"]

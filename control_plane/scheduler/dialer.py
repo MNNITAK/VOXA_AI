@@ -76,7 +76,7 @@ POLL_S = 1.0
 #: ``NOTIFY`` channel of the briefs API for "this one is due now".
 BRIEF_DUE = "brief_due"
 #: How late a brief may still be dialled, e.g. after an outage (§5.3).
-GRACE_PERSONAL_S = 15 * 60.0
+GRACE_PERSONAL_S = settle.PERSONAL_GRACE_S
 GRACE_S = 6 * 3600.0
 #: Nobody expects a call they asked for an hour ago.
 GRACE_LAUNCHED_S = 3600.0
