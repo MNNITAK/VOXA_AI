@@ -643,6 +643,7 @@ class VoiceSession:
             decision = self.barge_in.evaluate(
                 vad_result,
                 self.turn_detector.current_text,
+                interim=self.turn_detector.has_interim,
                 played_ms=self.playback.played_ms,
                 agent_text=self._attempted_text,
             )

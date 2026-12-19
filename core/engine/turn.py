@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -405,6 +406,11 @@ class TurnDetector:
         return " ".join(p for p in parts if p).strip()
 
     @property
+    def has_interim(self) -> bool:
+        """Is the end of :attr:`current_text` still being recognised?"""
+        return bool(self._interim)
+
+    @property
     def has_pending_text(self) -> bool:
         return bool(self.current_text)
 
@@ -485,6 +491,19 @@ def ends_in_number(text: str) -> bool:
 #: Words, for comparing a transcript against the agent's own speech.
 _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
+#: Punctuation between or around words, hyphens included ("uh-huh").
+_SEPARATORS = re.compile(r"[\s.,!?;:\"'“”‘’…।॥۔؟،。，！？、‐‑–—-]+")
+_STRETCHED = re.compile(r"(.)\1{2,}")
+
+#: Agreement this long is no longer a listening noise.
+MAX_BACKCHANNEL_WORDS = 6
+
+
+def _spoken_words(text: str) -> list[str]:
+    """Words for comparison: one spelling per sound, whatever the STT wrote."""
+    text = unicodedata.normalize("NFC", text.lower()).replace("\u200c", "").replace("\u200d", "")
+    return [_STRETCHED.sub(r"\1\1", word) for word in _SEPARATORS.split(text) if word]
+
 
 @dataclass
 class BargeInDecision:
@@ -525,7 +544,7 @@ class BargeInGate:
 
     def __init__(self, config: BargeInConfig) -> None:
         self.config = config
-        self._backchannels = {p.lower().strip() for p in config.backchannel_phrases}
+        self._backchannels = {tuple(_spoken_words(p)) for p in config.backchannel_phrases} - {()}
         self._triggered = False
 
     def evaluate(
@@ -533,6 +552,7 @@ class BargeInGate:
         vad: VADResult,
         transcript_text: str = "",
         *,
+        interim: bool = False,
         played_ms: float = 0.0,
         agent_text: str = "",
     ) -> BargeInDecision:
@@ -565,7 +585,7 @@ class BargeInGate:
 
         text = transcript_text.strip()
         if text:
-            if self.is_backchannel(text):
+            if self.is_backchannel(text, interim=interim):
                 return BargeInDecision()
             if self.config.min_words and len(text.split()) < self.config.min_words:
                 return BargeInDecision()
@@ -615,14 +635,28 @@ class BargeInGate:
             return False
         return len(heard_words & agent_words) / len(heard_words) >= overlap
 
-    def is_backchannel(self, text: str) -> bool:
-        """Is ``text`` only a listening noise ("mm-hm", "haan")?"""
-        cleaned = text.lower().strip(" .,!?。！？।॥").strip()
-        if cleaned in self._backchannels:
+    def is_backchannel(self, text: str, *, interim: bool = False) -> bool:
+        """Is ``text`` nothing but listening noises ("mm-hm", "accha theek hai")?
+
+        With ``interim``, more words may follow, so a last phrase that is only
+        begun ("theek" of "theek hai") counts too. If the next word makes it
+        something else, that is an interruption then.
+        """
+        words = tuple(_spoken_words(text))
+        if not words or len(words) > MAX_BACKCHANNEL_WORDS:
+            return False
+        #: Positions up to which the words split into whole phrases.
+        reachable = {0}
+        for end in range(1, len(words) + 1):
+            if any(words[start:end] in self._backchannels for start in reachable):
+                reachable.add(end)
+        if len(words) in reachable:
             return True
-        # "yeah yeah", "ok ok" - repeated acknowledgement is still listening.
-        words = cleaned.split()
-        return bool(words) and len(words) <= 2 and all(w in self._backchannels for w in words)
+        return interim and any(
+            phrase[: len(words) - start] == words[start:]
+            for start in reachable
+            for phrase in self._backchannels
+        )
 
     def arm(self) -> None:
         """Re-arm for a new agent utterance."""

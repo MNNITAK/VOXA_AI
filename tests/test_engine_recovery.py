@@ -269,3 +269,30 @@ def test_a_failing_tick_does_not_stop_the_monitor():
 
     result = run_virtual(sim([Silence(900)], on_session=on_session).run, limit_s=1_000)
     assert prompts(result) == ["prompt", "prompt", "hangup"]
+
+
+# --------------------------------------------------------------------------- #
+#  Backchannels
+# --------------------------------------------------------------------------- #
+
+
+LONG = "We are open from nine in the morning until six in the evening on every single weekday this month."
+
+
+@pytest.mark.parametrize("word", ["theek hai", "uh-huh", "ஆமாம்", "haan haan haan", "accha theek hai"])
+def test_the_agent_talks_on_through_a_listening_noise(word):
+    result = run_virtual(
+        sim(["When are you open?", Interrupt(word, after_s=1.0), Silence(8), HangUp()],
+            brain=ScriptedAgent([LONG])).run
+    )
+    assert result.agent_said("this month") and not result.of_type(EventType.USER_INTERRUPTED_AGENT)
+    assert result.lines("user") == ["When are you open?"]
+
+
+@pytest.mark.parametrize("words", ["theek nahi hai, ruko", "haan lekin suno"])
+def test_an_objection_that_starts_like_agreement_interrupts(words):
+    result = run_virtual(
+        sim(["When are you open?", Interrupt(words, after_s=1.0), Silence(3), HangUp()],
+            brain=ScriptedAgent([LONG])).run
+    )
+    assert result.of_type(EventType.USER_INTERRUPTED_AGENT) and result.lines("user")[-1] == words
