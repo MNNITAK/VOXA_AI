@@ -1,11 +1,13 @@
-"""B2 in the background: what it runs and emits. Filled in with the feature."""
+"""B2 in the background: what it runs and emits."""
 
 from __future__ import annotations
 
+from control_plane.builder.quality import SIM_BATCH_JOB, run_quality_check
+from control_plane.events.types import EventType
 from control_plane.jobs.features import Feature
 
-#: A slow job. Payload ``{"run_id"}``; key ``tenant_key(f"sim:{run_id}")``. A restart
-#: cancels and repeats it, so it goes on after the last stored result.
-SIM_BATCH_JOB = "sim.batch"
-
-FEATURE = Feature("B2")
+FEATURE = Feature(
+    "B2",
+    slow_jobs={SIM_BATCH_JOB: run_quality_check},
+    emits=frozenset({EventType.QUALITY_CHECK_COMPLETED}),
+)
