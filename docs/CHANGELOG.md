@@ -4,6 +4,22 @@ Newest first.
 
 ## Unreleased
 
+### Added (P4 overnight lists)
+- "I'm going to sleep, do these for me": a list given in a call (`overnight.add`) or on
+  `/personal/overnight` (English and Hindi) is stored as tasks and worked through in the
+  background. Each action is read back in full with the user's own words of permission.
+- Looking things up needs no yes. Sending or creating happens only after a yes to exactly that
+  action and those arguments, once; a permission that is not in the call's transcript does
+  not count. Anything else is held and can be allowed in the morning.
+- connectors: `connectors/deferred.py` is a second way in to the executor, by `run_id`, with the
+  same accounts, settings, limits and audit. Only tools marked `deferrable` can be used: none
+  that leads to a phone call or a payment, and no webhooks.
+- A morning report at the end of quiet hours, or 7:00: done, needs you, not done. Event
+  `deferred.report_ready`, with a notice by Telegram and email.
+- It stops at `OVERNIGHT_RUN_USD` and `OVERNIGHT_DAILY_USD`, on the kill switch and on "Stop", and
+  goes on after a restart without sending anything twice.
+- api: `/personal/overnight`. Migration 0038.
+
 ### Added (B7 actions for business agents)
 - agents: a section where the owner chooses what an agent may do for callers, in English
   and Hindi. **Changed:** weather, flights and payment links are now off for callers until
