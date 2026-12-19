@@ -162,6 +162,12 @@ A backchannel heard while the agent is still audible is not a caller turn
 either: committing it would cut the agent off just the same. Once the agent has
 finished, the same word is an answer and commits normally.
 
+A backchannel said over a question is its answer only if it began in the last
+second of the question as the caller heard it, which is a transport queue later
+than we sent it (and in the second half of a short question). Anything earlier
+could approve something the caller had not heard yet, so it is dropped and the
+silence prompt asks again.
+
 ### Speech that is fully generated but still playing
 
 Generation and synthesis usually outrun playback, so the session is back in

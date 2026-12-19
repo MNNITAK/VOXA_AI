@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from enum import Enum
 from typing import Any
@@ -112,8 +113,10 @@ PIN_CAPTURE_LIMIT_S = 45.0
 #: How long after the agent finishes a question a "haan" said during it is taken
 #: as the answer, unless the caller says more.
 HELD_ANSWER_MS = 700.0
-#: A "haan" this soon after a question starts reacts to what came before it.
-HELD_ANSWER_REACTION_MS = 300.0
+#: A "haan" said over a question answers it only if it starts this close to the
+#: question's end as the caller heard it (and in its second half, if it is short).
+#: Earlier, it is about something else, and could approve what was not yet heard.
+ANSWER_WINDOW_MS = 1_000.0
 
 
 _SENTENCE_END = frozenset(".!?।॥。！？؟۔…")
@@ -269,10 +272,11 @@ class VoiceSession:
         self._pin_active_at = 0.0
         #: The call was handed to somebody else, who is still on the line.
         self.transferred = False
-        #: ``played_ms`` when the caller last started speaking.
+        #: How much of the agent's utterance the caller had heard when they last
+        #: started speaking. Infinite if it was over.
         self._speech_onset_ms = 0.0
         #: A backchannel set aside while the agent was asking something:
-        #: ``(text, language, played_ms at its onset)``.
+        #: ``(text, language, _speech_onset_ms)``.
         self._held_answer: tuple[str, str | None, float] | None = None
         #: What one input frame costs on the STT provider currently serving.
         self._stt_pricing = Pricing()
@@ -662,7 +666,7 @@ class VoiceSession:
         if vad_result.speech_started:
             self.events.emit(EventType.USER_SPEECH_STARTED, energy=round(vad_result.energy, 4))
             self._silence_prompts_sent = 0
-            self._speech_onset_ms = self.playback.played_ms
+            self._speech_onset_ms = self._heard_ms(before_ms=vad_result.speech_duration_ms)
             self._held_answer = None
         elif vad_result.speech_ended:
             self.events.emit(EventType.USER_SPEECH_ENDED)
@@ -705,12 +709,18 @@ class VoiceSession:
             return
         decision = self.turn_detector.evaluate()
         if decision.should_commit:
-            if self._agent_audible and self.barge_in.is_backchannel(decision.text):
+            backchannel = self.barge_in.is_backchannel(decision.text)
+            if backchannel and self._agent_audible:
                 # "Haan" while the agent talks means "go on", so it is not a
                 # turn: committing it would cut the agent off. Once the agent
                 # has finished, the same word is an answer.
                 self.turn_detector.reset()
                 self._held_answer = (decision.text, decision.language, self._speech_onset_ms)
+                return
+            if backchannel and self._answers_question(self._speech_onset_ms) is False:
+                # The question ended before the "haan" was recognised, but the
+                # caller had not heard it when they said it.
+                self.turn_detector.reset()
                 return
             await self._on_turn_committed(
                 decision.text, decision.reason, decision.language, decision.endpoint_ms
@@ -729,22 +739,48 @@ class VoiceSession:
             return
         text, language, onset_ms = self._held_answer or ("", None, 0.0)
         self._held_answer = None
-        question_ms = self._question_start_ms()
-        if question_ms is None:
-            return
-        if question_ms and onset_ms < question_ms + HELD_ANSWER_REACTION_MS:
-            return
-        await self._on_turn_committed(text, "held_backchannel", language)
+        if self._answers_question(onset_ms):
+            await self._on_turn_committed(text, "held_backchannel", language)
 
-    def _question_start_ms(self) -> float | None:
-        """Where in the last utterance its closing question began, if it has one."""
+    def _heard_ms(self, *, before_ms: float = 0.0) -> float:
+        """How much of this utterance the caller had heard ``before_ms`` ago.
+
+        Less than we have played: the transport has a queue of its own. Infinite
+        once everything has come out of it.
+        """
+        queued_ms = TRANSPORT_QUEUE_S * 1000
+        if self.state is SessionState.LISTENING and not self.playback.is_draining:
+            queued_ms -= (time.monotonic() - self.playback.drained_at) * 1000
+            if queued_ms + before_ms <= 0:
+                return math.inf
+        return self.playback.played_ms - queued_ms - before_ms
+
+    def _answers_question(self, onset_ms: float) -> bool | None:
+        """Had the caller heard the agent's closing question at ``onset_ms``?
+
+        None if the agent did not close with a question. False if it did but its
+        timing is unknown: better to ask again than to act on a guess.
+        """
         texts = [s["text"].rstrip(" \"'”’)") for s in self._segments]
         if not texts or not texts[-1].endswith(("?", "？", "؟")):
             return None
-        first = len(texts) - 1
-        while first and texts[first - 1][-1:] not in _SENTENCE_END:
-            first -= 1
-        return sum(s["audio_ms"] for s in self._segments[:first])
+        if onset_ms == math.inf:
+            return True
+        if any(s["audio_ms"] <= 0 for s in self._segments):
+            return False
+
+        question_ms = 0.0
+        for text, segment in zip(reversed(texts), reversed(self._segments), strict=True):
+            body = text if question_ms else text[:-1]
+            if question_ms and text[-1:] in _SENTENCE_END:
+                break
+            # One segment may hold several sentences: go by their length.
+            start = max(body.rfind(mark) for mark in _SENTENCE_END) + 1
+            question_ms += segment["audio_ms"] * (1 - start / max(1, len(text)))
+            if start:
+                break
+        end_ms = sum(s["audio_ms"] for s in self._segments)
+        return onset_ms >= end_ms - min(ANSWER_WINDOW_MS, question_ms / 2)
 
     # ------------------------------------------------------------------ #
     #  Audio output

@@ -55,8 +55,9 @@ Newest first.
   the silence hangup and the maximum duration.
 - engine: "theek hai", "uh-huh", "haan haan haan" and similar no longer
   interrupt. New default phrases do not reach agents already saved.
-- engine: a "haan" early in a question is used as the answer if the caller adds
-  nothing, instead of being dropped.
+- engine: a "haan" in the last second of a question is used as the answer if the
+  caller adds nothing. One said earlier, before the caller had heard what was
+  asked, never is; the silence prompt asks again.
 - engine: no silence prompts during PIN capture, which now expires; key presses
   reset the idle clock.
 - worker: a call the engine ends is hung up on the callee's side too, once the

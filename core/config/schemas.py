@@ -310,7 +310,7 @@ class BargeInConfig(_Base):
             "athe", "sheri", "അതെ", "ശരി",
             "haa", "હા", "સારું",
             # Other spellings of the same sounds, as STT writes them.
-            "yep", "yup", "mm hmm", "mhmm", "alright",
+            "yep", "yup", "mm hmm", "mhmm", "alright", "bilkul", "बिल्कुल", "बिलकुल",
             "theek", "thik", "thik ache", "han", "haan jee",
             "ठीक", "हां जी", "हाँजी", "हांजी", "हूँ", "हूं", "ठीक आहे",
             "aama", "aamaam", "aamam", "seri", "ஆமாம்", "ஆம்", "ம்ம்", "சரிங்க",
