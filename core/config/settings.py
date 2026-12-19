@@ -143,8 +143,13 @@ class Settings(BaseSettings):
     trusted_proxies: str = ""
     #: Comma-separated Clerk ``azp`` values accepted on JWTs (S5).
     auth_authorized_parties: str = ""
-    #: Open Google sign-up. False keeps the beta invite-only (§16.1).
-    signup_open: bool = False
+    #: May a stranger create an account? Read :attr:`signup_allowed`: unset means
+    #: only in local development. Existing users are never affected.
+    signup_open: bool | None = None
+    #: Comma-separated Clerk user ids (``user_…``) that may sign up even while it
+    #: is closed or today's limit is reached; the owner's own goes here.
+    signup_allowed_users: str = ""
+    #: New accounts in any 24 hours, over the whole platform.
     max_new_workspaces_per_day: int = 100
 
     # -- domain --------------------------------------------------------------
@@ -251,6 +256,7 @@ class Settings(BaseSettings):
         return v
 
     @field_validator(
+        "signup_open",
         "master_key",
         "api_key",
         "livekit_url",
@@ -316,6 +322,14 @@ class Settings(BaseSettings):
     @property
     def authorized_party_list(self) -> list[str]:
         return self._csv(self.auth_authorized_parties)
+
+    @property
+    def signup_allowed(self) -> bool:
+        return self.is_local if self.signup_open is None else self.signup_open
+
+    @property
+    def signup_allowed_user_list(self) -> list[str]:
+        return self._csv(self.signup_allowed_users)
 
     @property
     def allowed_dial_prefix_list(self) -> list[str]:

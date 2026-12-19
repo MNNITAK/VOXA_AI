@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from control_plane.api.schemas import (
 from control_plane.db.models import Agent, Call, Contact
 from control_plane.db.session import get_session
 from control_plane.services import contacts as contact_service
+from control_plane.tenancy.queries import require_scoped
 from core.config.enums import ContactStage
 
 logger = logging.getLogger(__name__)
@@ -110,9 +111,7 @@ async def pipeline(session: AsyncSession = Depends(get_session)) -> dict[str, An
 async def get_contact(
     contact_id: str, session: AsyncSession = Depends(get_session)
 ) -> ContactDetail:
-    contact = await session.get(Contact, contact_id)
-    if contact is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"contact {contact_id} not found")
+    contact = await require_scoped(session, Contact, contact_id)
 
     calls = (
         await session.execute(
@@ -179,9 +178,7 @@ async def _field_schema(
 async def update_contact(
     contact_id: str, payload: ContactUpdate, session: AsyncSession = Depends(get_session)
 ) -> Contact:
-    contact = await session.get(Contact, contact_id)
-    if contact is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"contact {contact_id} not found")
+    contact = await require_scoped(session, Contact, contact_id)
 
     for field in ("name", "email", "company", "tags", "stage", "notes", "next_action"):
         value = getattr(payload, field)
@@ -208,7 +205,5 @@ async def update_contact(
 
 @router.delete("/{contact_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_contact(contact_id: str, session: AsyncSession = Depends(get_session)) -> None:
-    contact = await session.get(Contact, contact_id)
-    if contact is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"contact {contact_id} not found")
+    contact = await require_scoped(session, Contact, contact_id)
     await session.delete(contact)

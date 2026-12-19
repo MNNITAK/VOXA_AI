@@ -99,7 +99,7 @@ async def test_provider_catalogue_is_populated(client):
 
 
 async def test_provider_health_reports_breakers(client):
-    data = (await client.get(f"{API}/providers/health")).json()
+    data = (await client.get(f"{API}/admin/providers/health")).json()
     assert "breakers" in data and "unhealthy" in data
 
 
@@ -116,7 +116,7 @@ async def test_recommended_chain_is_language_aware(client):
 async def test_chain_test_reports_missing_credentials_rather_than_failing(client):
     """An unconfigured chain must give a clear diagnosis, not a 500."""
     response = await client.post(
-        f"{API}/providers/test-chain",
+        f"{API}/admin/providers/test-chain",
         json={
             "modality": "tts",
             "chain": {"links": [{"provider": "elevenlabs", "model": "eleven_flash_v2_5"}]},
@@ -202,7 +202,7 @@ async def test_invalid_agent_config_is_rejected(client):
 async def test_credentials_are_stored_encrypted_and_never_returned(client):
     secret = "sk-test-abcdefghijklmnop1234"
     stored = await client.put(
-        f"{API}/credentials",
+        f"{API}/admin/credentials",
         json={"provider": "deepgram", "secret": secret, "label": "Test key"},
     )
     assert stored.status_code == 200
@@ -212,7 +212,7 @@ async def test_credentials_are_stored_encrypted_and_never_returned(client):
     assert body["hint"].endswith("1234")
     assert secret not in stored.text, "the plaintext secret must never be returned"
 
-    listing = (await client.get(f"{API}/credentials")).json()
+    listing = (await client.get(f"{API}/admin/credentials")).json()
     assert secret not in str(listing)
 
     entry = next(e for e in listing if e["provider"] == "deepgram")
@@ -220,12 +220,12 @@ async def test_credentials_are_stored_encrypted_and_never_returned(client):
     # The catalogue lists unconfigured providers too, so the UI can offer them.
     assert any(e["configured"] is False for e in listing)
 
-    assert (await client.delete(f"{API}/credentials/deepgram")).status_code == 204
+    assert (await client.delete(f"{API}/admin/credentials/deepgram")).status_code == 204
 
 
 async def test_unknown_provider_credential_is_rejected(client):
     response = await client.put(
-        f"{API}/credentials", json={"provider": "not-a-real-provider", "secret": "x"}
+        f"{API}/admin/credentials", json={"provider": "not-a-real-provider", "secret": "x"}
     )
     assert response.status_code == 400
     assert "not a registered provider" in response.json()["detail"]
@@ -271,7 +271,7 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     # make the agent runnable.
     for provider, secret in (("groq", "gsk-test-key"), ("sarvam", "sv-test-key")):
         stored = await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": secret}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": secret}
         )
         assert stored.status_code == 200, stored.text
 
@@ -365,7 +365,7 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
     agent_id = await _dental_agent(client)
 
     registered = await client.post(
-        f"{API}/numbers",
+        f"{API}/admin/numbers",
         json={"e164": "+14155550111", "label": "Clinic main line", "agent_id": agent_id},
     )
     assert registered.status_code == 201, registered.text
@@ -402,7 +402,7 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
 
 async def test_inbound_to_an_unassigned_number_is_refused(client):
     """Answering with an arbitrary agent would leak across customers."""
-    await client.post(f"{API}/numbers", json={"e164": "+14155550222", "label": "Unassigned"})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550222", "label": "Unassigned"})
 
     refused = await client.post(
         RESOLVE,
@@ -423,7 +423,7 @@ async def test_inbound_to_an_unassigned_number_is_refused(client):
 async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     agent_id = await _dental_agent(client)
     await client.post(
-        f"{API}/numbers", json={"e164": "+14155550444", "agent_id": agent_id}
+        f"{API}/admin/numbers", json={"e164": "+14155550444", "agent_id": agent_id}
     )
 
     call_ids = []
@@ -466,7 +466,7 @@ async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
     monkeypatch.setattr(telephony, "place_call", never_called)
 
     agent_id = await _dental_agent(client)
-    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
 
     resolved = (
         await client.post(
@@ -511,8 +511,8 @@ async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(
     monkeypatch.setattr(telephony, "place_call", capture)
 
     agent_id = await _dental_agent(client)
-    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
-    await client.post(f"{API}/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
     await client.post(
         RESOLVE,
         headers=SERVICE,
@@ -573,13 +573,13 @@ async def test_launch_variable_precedence_is_agent_contact_call_override(client,
     config = {**agent["config"], "variables": {"a": "agent", "b": "agent", "c": "agent", "d": "agent"}}
     updated = await client.patch(f"{API}/agents/{agent_id}", json={"config": config})
     assert updated.status_code == 200, updated.text
-    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
 
     from control_plane.db.models import Agent
-    from control_plane.db.session import session_scope
     from control_plane.services import contacts
+    from tests.db import system_session
 
-    async with session_scope() as session:
+    async with system_session() as session:
         workspace_id = (await session.get(Agent, agent_id)).workspace_id
         contact = await contacts.resolve(session, "+14155557171", workspace_id=workspace_id)
         contact.fields = {"b": 2, "c": 2, "d": 2}
@@ -609,7 +609,7 @@ async def test_launch_variable_precedence_is_agent_contact_call_override(client,
 
 async def test_inbound_variables_are_coerced_and_carry_the_contact_timezone(client):
     agent_id = await _dental_agent(client)
-    await client.post(f"{API}/numbers", json={"e164": "+14155550987", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550987", "agent_id": agent_id})
     ring = {"dialled": "+14155550987", "caller": "+14155557272", "room_name": "coerce-1"}
     await client.post(RESOLVE, headers=SERVICE, json=ring)
     contact_id = (
@@ -618,9 +618,9 @@ async def test_inbound_variables_are_coerced_and_carry_the_contact_timezone(clie
     await client.patch(f"{API}/contacts/{contact_id}", json={"fields": {"age": 42, "vip": True}})
 
     from control_plane.db.models import Contact
-    from control_plane.db.session import session_scope
+    from tests.db import system_session
 
-    async with session_scope() as session:
+    async with system_session() as session:
         (await session.get(Contact, contact_id)).timezone = "Asia/Dubai"
 
     body = (
@@ -634,7 +634,7 @@ async def test_inbound_variables_are_coerced_and_carry_the_contact_timezone(clie
 
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
-    await client.post(f"{API}/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
     await client.post(
         RESOLVE,
         headers=SERVICE,
@@ -703,14 +703,14 @@ async def test_dental_template_produces_a_working_receptionist(client):
     # than answering into silence.
     for provider in ("deepgram", "groq"):
         await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": f"test-{provider}"}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": f"test-{provider}"}
         )
     # Re-fetched, not read off the creation response: readiness is a function
     # of the credentials that exist *now*, and those were added just above.
     fresh = (await client.get(f"{API}/agents/{agent_id}")).json()
     assert fresh["ready"] is True, fresh["missing_credentials"]
 
-    await client.post(f"{API}/numbers", json={"e164": "+14155550777", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550777", "agent_id": agent_id})
     resolved = await client.post(
         RESOLVE,
         headers=SERVICE,
@@ -751,9 +751,9 @@ async def test_inbound_matches_however_the_carrier_formats_the_number(client):
     agent_id = await _dental_agent(client)
     for provider in ("deepgram", "groq"):
         await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": f"test-{provider}"}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": f"test-{provider}"}
         )
-    await client.post(f"{API}/numbers", json={"e164": "+918071582859", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+918071582859", "agent_id": agent_id})
 
     for dialled in ("+918071582859", "918071582859", "08071582859", "8071582859"):
         response = await client.post(
@@ -780,10 +780,10 @@ async def test_deleting_a_campaign_and_agent_keeps_their_briefs(client):
     here used to surface as a 204 whose delete was silently rolled back.
     """
     from control_plane.db.models import CallBrief, Campaign
-    from control_plane.db.session import session_scope
+    from tests.db import system_session
 
     agent_id = await _dental_agent(client)
-    async with session_scope() as session:
+    async with system_session() as session:
         campaign = Campaign(workspace_id="default", name="Recall", agent_id=agent_id)
         session.add(campaign)
         await session.flush()
@@ -803,7 +803,7 @@ async def test_deleting_a_campaign_and_agent_keeps_their_briefs(client):
     assert (await client.delete(f"{API}/agents/{agent_id}")).status_code == 204
     assert (await client.get(f"{API}/agents/{agent_id}")).status_code == 404
 
-    async with session_scope() as session:
+    async with system_session() as session:
         kept = await session.get(CallBrief, brief_id)
         assert kept is not None
         assert (kept.campaign_id, kept.agent_id) == (None, None)

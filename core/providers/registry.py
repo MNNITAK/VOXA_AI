@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
@@ -132,6 +133,22 @@ class ChainedCredentialResolver:
 # --------------------------------------------------------------------------- #
 
 
+def link_options(link: ProviderLink) -> dict[str, Any]:
+    """A link's options without the ones that choose which server gets the key.
+
+    Options come from agent configs, which any user writes, while the keys are
+    the platform's. Honouring ``base_url`` here would send them to whoever asks;
+    Azure's ``region`` is part of a host name and has the same effect.
+    """
+    options = {
+        k: v for k, v in link.options.items() if k not in {"base_url", "credential", "model"}
+    }
+    if "region" in options and not re.fullmatch(r"[a-z0-9]{1,32}", str(options["region"])):
+        logger.warning("ignored an invalid region for %s", link.provider)
+        del options["region"]
+    return options
+
+
 def build(
     modality: Modality | str,
     link: ProviderLink,
@@ -140,7 +157,7 @@ def build(
     """Instantiate one provider from a chain link."""
     cls = get_class(modality, link.provider)
     credential = resolver.get(link.provider, str(modality))
-    return cls(credential=credential, model=link.model, **link.options)
+    return cls(credential=credential, model=link.model, **link_options(link))
 
 
 def build_chain(

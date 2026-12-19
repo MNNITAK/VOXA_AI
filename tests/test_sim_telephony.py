@@ -24,7 +24,7 @@ from control_plane.compliance.permit import (  # noqa: E402
     issue_permit,
 )
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, ComplianceAudit  # noqa: E402
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import init_db  # noqa: E402
 from control_plane.services import telephony  # noqa: E402
 from control_plane.services.telephony import TelephonyError, place_call  # noqa: E402
 from control_plane.sim import (  # noqa: E402
@@ -58,6 +58,7 @@ from core.sim import (  # noqa: E402
 )
 from core.sim.vtime import DEFAULT_START  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
+from tests.db import system_session  # noqa: E402
 
 PHONE = "+919800000001"
 FULL_DIAL = ["consume_permit", "record_dispatch", "still_wanted", "mark_sip_requested", "record_sip_outcome"]
@@ -432,7 +433,7 @@ async def headless(dial, brain, steps, call_kwargs=None, **plan_overrides):
             return await run_headless_call(plan, brain, ScriptedCaller(steps), fake=fake, **(call_kwargs or {}))
 
     result = await in_virtual_time(main)
-    async with session_scope() as session:
+    async with system_session() as session:
         row = await session.get(Call, plan.call_id)
         audits = (
             await session.execute(select(ComplianceAudit).where(ComplianceAudit.call_id == plan.call_id))
@@ -516,7 +517,7 @@ async def test_the_gate_is_told_the_truth_about_the_call(monkeypatch):
     from control_plane.sim import headless as module
 
     await init_db()
-    async with session_scope() as session:
+    async with system_session() as session:
         agent = Agent(workspace_id=DEFAULT_WORKSPACE_ID, name="Sim", config={})
         contact = Contact(workspace_id=DEFAULT_WORKSPACE_ID, phone_number="+919800000077")
         session.add_all([agent, contact])

@@ -25,7 +25,9 @@ class Job(Base, OptionalWorkspaceMixin):
 
     A *system* table: ``workspace_id`` is nullable (platform jobs have none)
     and is the scope the handler re-enters, hence ``OptionalWorkspaceMixin``. ``idempotency_key`` makes enqueueing safe to repeat
-    (e.g. ``analyze:{call_id}:{rev}``, ``oc:{brief}:{i}``).
+    (e.g. ``analyze:{call_id}:{rev}``, ``oc:{brief}:{i}``). It is unique across
+    all workspaces, so wrap it in ``tenancy.queries.tenant_key()``; the guard
+    refuses a bare one in a tenant scope.
     """
 
     __tablename__ = "jobs"

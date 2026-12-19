@@ -83,6 +83,8 @@ def _create_test_database() -> None:
     os.environ["DATABASE_URL"] = TEST_DATABASE_URL
     os.environ.pop("MIGRATE_DATABASE_URL", None)
     os.environ["DB_NULL_POOL"] = "true"
+    # One database, hundreds of sign-ins; tests of the limit pass their own.
+    os.environ["MAX_NEW_WORKSPACES_PER_DAY"] = "1000000"
     # Never a real call from a test (ARCHITECTURE §1.1 rule 7).
     os.environ["TELEPHONY_BACKEND"] = "fake"
     # /internal/v1 is closed without one, even in development.

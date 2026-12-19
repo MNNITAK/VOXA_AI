@@ -25,6 +25,8 @@ from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services.plans import attach_plan
 from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.tenancy import with_scope
+from control_plane.tenancy.queries import get_scoped
 from core.config.enums import CallDirection, CallStatus
 from core.config.schemas import AgentConfig, merge_variables
 
@@ -47,6 +49,9 @@ async def resolve_inbound(
 
     The plan is the same one ``GET /internal/v1/calls/{id}/plan`` would serve,
     returned inline because the caller is listening to ringback.
+
+    Runs in ``system_scope``: whose number was dialled is not known until it is
+    looked up. Everything after that happens inside that workspace.
     """
     number = _safe_e164(dialled)
     row = await _match_number(session, number)
@@ -64,7 +69,24 @@ async def resolve_inbound(
             "answering with an arbitrary agent would be worse than not answering."
         )
 
-    agent = await session.get(Agent, row.agent_id)
+    with with_scope(row.workspace_id):
+        return await _answer(
+            session, row, number=number, caller=caller, room_name=room_name, sip_call_id=sip_call_id
+        )
+
+
+async def _answer(
+    session: AsyncSession,
+    row: PhoneNumber,
+    *,
+    number: str,
+    caller: str | None,
+    room_name: str,
+    sip_call_id: str | None,
+) -> dict[str, Any]:
+    # An agent of another workspace reads as missing: refusing the call beats
+    # letting one customer's agent answer another's line.
+    agent = await get_scoped(session, Agent, row.agent_id or "")
     if agent is None or not agent.is_active:
         raise InboundRejected(f"the agent for {number} is missing or disabled.")
 

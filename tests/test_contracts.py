@@ -26,7 +26,7 @@ from control_plane.compliance.permit import (  # noqa: E402
     verify_permit,
 )
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, ComplianceAudit  # noqa: E402
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import init_db  # noqa: E402
 from core.briefs.contract import (  # noqa: E402
     AttemptState,
     BriefEvent,
@@ -37,6 +37,7 @@ from core.briefs.contract import (  # noqa: E402
     next_brief_status,
 )
 from core.briefs.plan import CallPlan  # noqa: E402
+from tests.db import system_session  # noqa: E402
 
 API = "/api/v1"
 NOW = datetime(2026, 6, 1, 6, 0, tzinfo=timezone.utc)
@@ -177,7 +178,7 @@ def test_pytest_forces_fake_telephony():
 
 
 async def test_stub_gate_allows_and_audits(db):
-    async with session_scope() as session:
+    async with system_session() as session:
         decision = await can_dial(
             session,
             DialRequest(
@@ -208,12 +209,12 @@ async def test_legacy_launch_is_audited(client, monkeypatch):
         await client.post(f"{API}/agents", json={"name": "Contract", "config": config.model_dump(mode="json")})
     ).json()
     for provider in ("sarvam", "groq"):  # placeholder secrets in the throwaway test DB
-        await client.put(f"{API}/credentials", json={"provider": provider, "secret": "test-not-a-key"})
+        await client.put(f"{API}/admin/credentials", json={"provider": provider, "secret": "test-not-a-key"})
     created = await client.post(f"{API}/calls", json={"agent_id": agent["id"], "phone_number": "+14155550199"})
     assert created.status_code == 201, created.text
     call_id = created.json()["id"]
 
-    async with session_scope() as session:
+    async with system_session() as session:
         rows = (
             await session.execute(select(ComplianceAudit).where(ComplianceAudit.call_id == call_id))
         ).scalars().all()
@@ -228,7 +229,7 @@ async def test_legacy_launch_is_audited(client, monkeypatch):
 @pytest.mark.parametrize(
     "method,path",
     [
-        ("GET", f"{API}/me"),
+        ("GET", f"{API}/account/export"),
         ("POST", f"{API}/briefs"),
         ("GET", f"{API}/briefs/abc/attempts"),
         ("GET", f"{API}/compliance/dnc"),
@@ -339,13 +340,13 @@ async def test_verification_attempts_share_the_journal_table(db):
 
     from control_plane.db.models import BriefAttempt
 
-    async with session_scope() as session:
+    async with system_session() as session:
         session.add(
             BriefAttempt(workspace_id=DEFAULT_WORKSPACE_ID, kind="verification", attempt_no=1)
         )
     for bad in ({"kind": "brief"}, {"kind": "verification", "brief_id": "b"}, {"kind": "other"}):
         with pytest.raises(IntegrityError, match="ck_attempt_kind_brief"):
-            async with session_scope() as session:
+            async with system_session() as session:
                 session.add(BriefAttempt(workspace_id=DEFAULT_WORKSPACE_ID, attempt_no=1, **bad))
 
 
@@ -376,7 +377,7 @@ async def test_optional_workspace_rows_are_invisible_to_a_tenant_filter(db):
 
     from control_plane.db.models import Event, Job, OptionalWorkspaceMixin
 
-    async with session_scope() as session:
+    async with system_session() as session:
         for workspace_id in (None, "ws-a", "ws-b"):
             session.add(Event(workspace_id=workspace_id, type="test.guard"))
             session.add(Job(workspace_id=workspace_id, kind="test.guard"))
@@ -513,7 +514,7 @@ async def test_check_call_reads_finished_calls_from_the_database(db, capsys):
     from control_plane.db.models import Call
     from scripts.check_call import fetch, report
 
-    async with session_scope() as session:
+    async with system_session() as session:
         session.add(
             Call(
                 id="diag-1", workspace_id=DEFAULT_WORKSPACE_ID, direction="web",

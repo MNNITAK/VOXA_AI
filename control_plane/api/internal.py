@@ -30,6 +30,8 @@ from control_plane.services import credentials as credential_service
 from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
+from control_plane.tenancy import require_tenant_scope, system_scope, with_scope
+from control_plane.tenancy.queries import locate
 from core.briefs.plan import CallPlan
 
 logger = logging.getLogger(__name__)
@@ -172,26 +174,46 @@ async def _handle_ingest(message: dict[str, Any]) -> None:
     if not call_id:
         return
 
-    if kind == "event":
-        await hub.publish_event(call_id, message.get("event") or {})
-    elif kind == "snapshot":
-        await hub.publish_snapshot(call_id, message.get("snapshot") or {})
-    elif kind == "vad":
-        await hub.publish_vad(call_id, message.get("vad") or {})
-    elif kind == "call_ended":
+    if kind == "call_ended":
         # Live events are ephemeral; this one writes the durable record, so it
         # has to prove it comes from the worker running this call.
-        async with session_scope() as session:
-            call = await session.get(Call, call_id)
-            token_hash = call.call_token_hash if call else None
+        call = await _find_call(call_id)
+        token_hash = call.call_token_hash if call else None
         if not call_token_matches(message.get("call_token"), token_hash):
             logger.warning("call_ended for %s refused: bad call token", call_id)
             return
-        await _record_end(call_id, message.get("result") or {})
+        with with_scope(call.workspace_id):
+            await _record_end(call_id, message.get("result") or {})
+        return
+
+    # Whose call this is comes from its row, never from the message: it decides
+    # which dashboards see the transcript.
+    workspace_id = hub.workspace_of(call_id)
+    if workspace_id is None:
+        call = await _find_call(call_id)
+        if call is None:
+            logger.warning("dropped a %s for unknown call %s", kind, call_id)
+            return
+        workspace_id = call.workspace_id
+
+    if kind == "event":
+        await hub.publish_event(call_id, message.get("event") or {}, workspace_id=workspace_id)
+    elif kind == "snapshot":
+        await hub.publish_snapshot(
+            call_id, message.get("snapshot") or {}, workspace_id=workspace_id
+        )
+    elif kind == "vad":
+        await hub.publish_vad(call_id, message.get("vad") or {}, workspace_id=workspace_id)
+
+
+async def _find_call(call_id: str) -> Call | None:
+    with system_scope("monitor.ingest"):
+        async with session_scope() as session:
+            return await locate(session, Call, call_id)
 
 
 async def _record_end(call_id: str, result: dict[str, Any]) -> None:
-    """Persist the durable record, then drop the live entry.
+    """Persist the durable record, then drop the live entry. Needs the call's scope.
 
     A DB failure here must not leave a ghost call pinned in the monitor.
     """
@@ -215,4 +237,6 @@ async def _record_end(call_id: str, result: dict[str, Any]) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("failed to persist call %s", call_id)
     finally:
-        await hub.end_call(call_id, result.get("metrics"))
+        await hub.end_call(
+            call_id, result.get("metrics"), workspace_id=require_tenant_scope().workspace_id
+        )

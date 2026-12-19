@@ -79,6 +79,11 @@ class PhoneNumberIn(BaseModel):
     monthly_cost_usd: float = 0.0
 
 
+class AdminPhoneNumberIn(PhoneNumberIn):
+    #: The workspace that gets the number. Defaults to the admin's own.
+    workspace_id: str | None = None
+
+
 class PhoneNumberUpdate(BaseModel):
     label: str | None = None
     agent_id: str | None = None
@@ -101,6 +106,10 @@ class PhoneNumberOut(BaseModel):
     monthly_cost_usd: float
     is_active: bool
     created_at: datetime
+
+
+class AdminPhoneNumberOut(PhoneNumberOut):
+    workspace_id: str
 
 
 class InboundResolveRequest(BaseModel):

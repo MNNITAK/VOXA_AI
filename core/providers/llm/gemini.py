@@ -24,7 +24,7 @@ from core.providers.base import (
     ToolCall,
     Usage,
 )
-from core.providers.http import HTTPClient
+from core.providers.http import HTTPClient, path_segment
 from core.providers.registry import register
 
 logger = logging.getLogger(__name__)
@@ -178,7 +178,7 @@ class GeminiLLM(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         key = self.require_credential()
-        model = self.model or "gemini-2.5-flash"
+        model = path_segment(self.model or "gemini-2.5-flash", what="model", provider=self.id)
 
         data = await self._http.post_json(
             f"/models/{model}:generateContent?key={key}",
@@ -208,7 +208,7 @@ class GeminiLLM(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[LLMDelta]:
         key = self.require_credential()
-        model = self.model or "gemini-2.5-flash"
+        model = path_segment(self.model or "gemini-2.5-flash", what="model", provider=self.id)
 
         async for event in self._http.stream_sse(
             f"/models/{model}:streamGenerateContent?alt=sse&key={key}",

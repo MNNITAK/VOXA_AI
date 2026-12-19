@@ -11,14 +11,19 @@ import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
 from control_plane.api.registry import mount_routers
 from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
 from control_plane.services.telephony import telephony
+from control_plane.services.users import SignupRefused
+from control_plane.tenancy.guard import CrossTenantReference
+from control_plane.tenancy.middleware import ScopeMiddleware
+from control_plane.tenancy.queries import NotFound
 from core.config.settings import get_settings
 from core.utils.logging import configure_logging
 
@@ -101,7 +106,45 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Outside every router: each request starts with no tenant and leaves none behind.
+app.add_middleware(ScopeMiddleware)
+
 mount_routers(app)
+
+
+@app.exception_handler(NotFound)
+async def not_found(_: Request, exc: NotFound) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+@app.exception_handler(CrossTenantReference)
+async def foreign_reference(_: Request, exc: CrossTenantReference) -> JSONResponse:
+    """The guard stopped a link to another workspace's row. The route should
+    have looked the id up with ``require_scoped``, so it is logged as a bug."""
+    logger.error("unchecked reference refused: %s", exc)
+    return JSONResponse({"detail": "not found"}, status_code=404)
+
+
+@app.exception_handler(SignupRefused)
+async def signup_refused(_: Request, exc: SignupRefused) -> JSONResponse:
+    headers = {"Retry-After": "3600"} if exc.status == 429 else None
+    return JSONResponse({"detail": str(exc), "code": exc.code}, exc.status, headers)
+
+
+@app.exception_handler(IntegrityError)
+async def conflict(_: Request, exc: IntegrityError) -> JSONResponse:
+    """A duplicate, or a row something else still needs, that no route expected.
+
+    The database's message names the value and its row, possibly another
+    workspace's: neither it nor the parameters are answered or logged.
+    """
+    state = getattr(exc.orig, "sqlstate", None)
+    cause = getattr(exc.orig, "__cause__", None)
+    name = getattr(cause, "constraint_name", None)
+    logger.error("constraint %s violated (%s)", name, state)
+    if state in ("23505", "23503"):  # unique, foreign key
+        return JSONResponse({"detail": "That conflicts with existing data."}, status_code=409)
+    return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
 
 
 @app.get("/health", tags=["meta"])
