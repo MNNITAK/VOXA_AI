@@ -25,8 +25,8 @@ finished() {
       ;;
     stopped)
       tell "The deploy stopped before the database changed, and CALLS ARE DOWN."
-      [ -z "$running" ] || tell "Starting release $running again; wait for the result."
-      if [ -n "$running" ] && restart_apps "$running"; then
+      [ -z "$running" ] || [ -n "${STUCK:-}" ] || tell "Starting release $running again; wait for the result."
+      if [ -n "$running" ] && [ -z "${STUCK:-}" ] && restart_apps "$running"; then
         tell "Release $running was started again. Nothing was deployed."
       else
         tell "CALLS ARE DOWN. Details: $REPORT"

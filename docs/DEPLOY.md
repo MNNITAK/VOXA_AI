@@ -281,7 +281,8 @@ however often you have deployed since. If the schema changed, it also restores t
 dump that fits that release, after a second question: **what was written since is then lost from
 the service** (it is kept as `voiceos_before_<time>`).
 
-Ctrl-C, a lost connection or a kill is handled like a failure, in every script. What the
+Ctrl-C, a lost connection or a kill is handled like a failure, in every script. If the worker
+is stopping at that moment, the script first lets its calls end (up to 16 minutes). What the
 script had to say is also in `~/voxa-backups/last-failure.log`, for when the terminal is gone.
 
 If it asks for `git switch --detach <commit>` first, do that. The next deploy starts with

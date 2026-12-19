@@ -40,6 +40,21 @@ DB_NAME=voiceos
 shield() {
   trap '' HUP INT TERM PIPE
   set +e
+  # The signal came before `unbroken` could note the process: ask the shell. If
+  # it came before the start, this is an older one, which has ended.
+  [ "${STOPPING:-}" != starting ] || { set +u; STOPPING="$!"; set -u; }
+  [ -n "${STOPPING:-}" ] && kill -0 "$STOPPING" 2>/dev/null || return 0
+  tell "Interrupted while a service was stopping. Waiting for that to end: the worker lets running calls end first, up to 16 minutes. Ctrl-C is ignored until then."
+  local limit="${VOXA_STOP_LIMIT:-1020}" start=$SECONDS
+  while kill -0 "$STOPPING" 2>/dev/null; do
+    if [ "$((SECONDS - start))" -ge "$limit" ]; then
+      kill -KILL -- "-$STOPPING"
+      STUCK=1
+      tell "Docker did not finish the stop within $((limit / 60)) minutes, so CALLS MAY BE DOWN. Nothing more was done. Look at 'docker ps'; if that hangs too: sudo systemctl restart docker. Then:"
+      return 0
+    fi
+    sleep 1
+  done
 }
 # Says it on the terminal and, because that may be gone, in a file too.
 REPORT="$BACKUP_DIR/last-failure.log"
@@ -282,6 +297,21 @@ prune_releases() {
 
 # --- starting and stopping ---------------------------------------------------
 
+# unbroken COMMAND: a docker stop, in its own process group, so that a Ctrl-C
+# reaches this script but not the stop; `shield` then waits for it. Docker
+# finishes a stop that nobody waits for. Meanwhile the container counts as
+# running, `compose up` leaves it alone, and it is gone moments later. And a
+# second stop would make the worker quit at once, in the middle of its calls.
+unbroken() {
+  set -m
+  STOPPING=starting
+  "$@" </dev/null 9>&- & # without the lock, should it outlive this script
+  STOPPING=$!
+  set +m
+  wait "$STOPPING"
+  STOPPING=""
+}
+
 # The order matters: the worker asks the control plane for every call's plan, so
 # it starts after it and stops before it. The scheduler dials, so it stops first
 # and starts once a worker can take the call. The file says that calls are down: a
@@ -290,9 +320,9 @@ DOWN="$BACKUP_DIR/.calls-are-down"
 stop_apps() {
   touch "$DOWN"
   say "Stopping the worker (waits up to 16 minutes for running calls to end)"
-  compose stop scheduler </dev/null
-  compose stop worker </dev/null
-  compose stop control-plane dashboard </dev/null
+  unbroken compose stop scheduler
+  unbroken compose stop worker
+  unbroken compose stop control-plane dashboard
 }
 
 start_apps() {

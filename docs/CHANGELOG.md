@@ -158,7 +158,10 @@ Newest first.
 - scripts: `schema_check` compares an unstamped database with the migrations.
 - ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
   deploy, restore and rollbacks with real containers.
-- ci: failed tests are named in annotations, readable without signing in.
+- deploy: an interrupted deploy waits for the stop under way before it restarts
+  the old release. Before, it could report success just before the worker exited.
+- ci: failed tests, and the failing step of the `Stack` run, are named in
+  annotations, readable without signing in.
 
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines

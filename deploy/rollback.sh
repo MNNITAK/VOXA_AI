@@ -63,7 +63,7 @@ else
 fi
 for service in $unknown; do
   say "Stopping $service, which $previous does not have"
-  docker stop "$(container_of "$service")" </dev/null
+  unbroken docker stop "$(container_of "$service")"
 done
 stage=starting
 set_release "$previous"
