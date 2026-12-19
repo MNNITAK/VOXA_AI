@@ -28,6 +28,12 @@ Newest first.
   worker request any address, the cloud metadata server included. Saved ones are
   left out of the call. All of them go through `core.utils.outbound`: HTTPS,
   public addresses, no redirects, 1 MB.
+- Model and voice ids are checked before they go into a vendor's URL path
+  (ElevenLabs, Gemini, Azure): text with `../` could send the platform's key to
+  another endpoint. Azure voice markup is escaped.
+- Disabling a user or suspending a workspace ends its monitor streams within 20
+  seconds and voids unused tickets.
+- `scripts.claim_default_workspace` shows whose account it is and asks first.
 - An unexpected duplicate answers 409 without the database's message.
 
 - `SIGNUP_OPEN` and `MAX_NEW_WORKSPACES_PER_DAY` now work. Outside local

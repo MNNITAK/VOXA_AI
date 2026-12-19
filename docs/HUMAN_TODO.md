@@ -26,6 +26,7 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       2. Reload the dashboard. Create nothing yet.
       3. On the server, in `~/voxa_ai`:
          `docker compose exec control-plane python -m scripts.claim_default_workspace user_...`
+         It shows whose account that is. If it is yours, type `yes`.
       4. Reload the dashboard: your agents, calls and numbers are there, and so is the
          Admin menu. If the command says "refused", nothing was changed; it says why.
       The number in `SHARED_DID` will refuse incoming calls after this deploy, until

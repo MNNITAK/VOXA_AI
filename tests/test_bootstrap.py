@@ -28,6 +28,7 @@ from control_plane.services.bootstrap import DEFAULT_POLICIES, valid_timezone
 from control_plane.services.users import SignupRefused, personal_org_id, resolve_user, workspace_for_identity
 from control_plane.tenancy import system_scope
 from core.config.settings import Settings
+from scripts import claim_default_workspace
 from scripts.claim_default_workspace import ClaimRefused, claim
 from scripts.make_admin import set_admin
 from tests.db import system_session
@@ -315,6 +316,32 @@ async def test_claiming_refuses_to_delete_a_workspace_in_use(unclaimed, used):
     with pytest.raises(ClaimRefused, match="in use"):
         await claim(sub)
     await _assert_nothing_changed(sub, own)
+
+
+async def test_the_claim_script_names_the_account_and_asks(unclaimed, monkeypatch, capsys):
+    async def keep_open() -> None:
+        pass
+
+    monkeypatch.setattr(claim_default_workspace, "dispose_db", keep_open)
+    sub = _sub()
+    own = await _sign_in(sub, name="Asha", email="asha@example.com")
+
+    def nobody(_prompt: str) -> str:
+        raise EOFError
+
+    for answer in (nobody, lambda _: "", lambda _: "y", lambda _: "no"):
+        monkeypatch.setattr("builtins.input", answer)
+        with pytest.raises(ClaimRefused, match="not confirmed"):
+            await claim_default_workspace._run(sub, yes=False)
+        await _assert_nothing_changed(sub, own)
+    shown = capsys.readouterr().out
+    assert all(word in shown for word in (sub, "Asha", "asha@example.com", "platform admin"))
+
+    monkeypatch.setattr("builtins.input", lambda _: "yes")
+    await claim_default_workspace._run(sub, yes=False)
+    monkeypatch.setattr("builtins.input", nobody)
+    await claim_default_workspace._run(sub, yes=True)
+    assert await _is_admin(sub)
 
 
 async def test_claiming_refuses_strangers_and_taken_workspaces(unclaimed):

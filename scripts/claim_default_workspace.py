@@ -6,6 +6,9 @@ the new version::
 
     python -m scripts.claim_default_workspace user_2abc...   # Clerk user id
 
+It says whose account that is and asks before it does anything (``--yes`` skips
+the question; without a terminal to ask on, it refuses).
+
 In one transaction it deletes the empty workspace that first sign-in created,
 links ``default`` to the user, marks it approved and makes the user a platform
 admin. It refuses, changing nothing, when that workspace is not empty or when
@@ -24,7 +27,10 @@ from control_plane.db.models import (
     DEFAULT_WORKSPACE_ID,
     Agent,
     Base,
+    Call,
+    Contact,
     OptionalWorkspaceMixin,
+    PhoneNumber,
     ToolPolicy,
     User,
     UserProfile,
@@ -42,6 +48,10 @@ class ClaimRefused(RuntimeError):
     """The claim would lose or misassign data."""
 
 
+def _never_signed_in(external_id: str) -> ClaimRefused:
+    return ClaimRefused(f"{external_id} has never signed in; sign in to the dashboard once")
+
+
 async def claim(external_id: str) -> None:
     with system_scope("scripts.claim_default_workspace"):
         async with session_scope() as session:
@@ -51,7 +61,7 @@ async def claim(external_id: str) -> None:
 async def _claim(session: AsyncSession, external_id: str) -> None:
     user = await _locked(session, User, User.external_id == external_id)
     if user is None:
-        raise ClaimRefused(f"{external_id} has never signed in; sign in to the dashboard once")
+        raise _never_signed_in(external_id)
     default = await _locked(session, Workspace, Workspace.id == DEFAULT_WORKSPACE_ID)
     if default is None:
         raise ClaimRefused("this database has no 'default' workspace: there is nothing to claim")
@@ -105,8 +115,44 @@ async def _delete_empty(session: AsyncSession, workspace: Workspace, user_id: st
     await session.flush()
 
 
-async def _run(external_id: str) -> None:
+async def describe(external_id: str) -> str:
+    """Whose account this is, and what claiming would give it."""
+    with system_scope("scripts.claim_default_workspace"):
+        async with session_scope() as session:
+            user = (
+                await session.execute(select(User).where(User.external_id == external_id))
+            ).scalar_one_or_none()
+            if user is None:
+                raise _never_signed_in(external_id)
+            held = {}
+            for model in (Agent, Call, Contact, PhoneNumber):
+                count = select(func.count(model.id)).where(
+                    model.workspace_id == DEFAULT_WORKSPACE_ID
+                )
+                held[model.__tablename__] = (await session.execute(count)).scalar_one()
+            return (
+                f"Account:    {external_id}\n"
+                f"Name:       {user.name or '(not given at sign-in)'}\n"
+                f"Email:      {user.email or '(not given at sign-in)'}\n"
+                f"First seen: {user.created_at:%Y-%m-%d %H:%M} UTC\n"
+                "It will own the 'default' workspace ("
+                + ", ".join(f"{n} {table}" for table, n in held.items())
+                + ") and become a platform admin."
+            )
+
+
+def _confirmed() -> bool:
     try:
+        return input("Is this you? Type yes to go on: ").strip().lower() == "yes"
+    except EOFError:  # nobody to ask
+        return False
+
+
+async def _run(external_id: str, yes: bool) -> None:
+    try:
+        print(await describe(external_id))
+        if not yes and not _confirmed():
+            raise ClaimRefused("not confirmed (use --yes where there is nobody to ask)")
         await claim(external_id)
     finally:
         await dispose_db()
@@ -115,9 +161,10 @@ async def _run(external_id: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Give the 'default' workspace to its owner")
     parser.add_argument("clerk_user_id", help="from the Clerk dashboard, e.g. user_2abc...")
+    parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     args = parser.parse_args()
     try:
-        asyncio.run(_run(args.clerk_user_id))
+        asyncio.run(_run(args.clerk_user_id, args.yes))
     except ClaimRefused as exc:
         raise SystemExit(f"refused, nothing changed: {exc}") from exc
     print("'default' is yours and approved, and you are a platform admin. Reload the dashboard.")
