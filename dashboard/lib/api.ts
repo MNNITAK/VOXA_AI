@@ -106,6 +106,12 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 }
 
 export const api = {
+  connectors: {
+    /** `code` is null when the user declined at the provider. */
+    completeOAuth: (state: string, code: string | null) =>
+      post<{ connector_id: string; redirect_to: string }>("/connectors/oauth/complete", { state, code }),
+  },
+
   meta: {
     enums: () => get<Record<string, EnumOption[]>>("/meta/enums"),
     languages: () => get<Language[]>("/meta/languages"),
