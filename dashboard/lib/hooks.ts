@@ -34,7 +34,10 @@ export function useAsync<T>(
   const [nonce, setNonce] = useState(0);
 
   const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
+  // Declared first, so it has run by the time the effect below fetches.
+  useEffect(() => {
+    fetcherRef.current = fetcher;
+  });
 
   useEffect(() => {
     let cancelled = false;

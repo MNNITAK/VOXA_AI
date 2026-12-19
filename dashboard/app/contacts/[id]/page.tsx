@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import {
@@ -41,8 +41,10 @@ export default function ContactPage() {
   const [draft, setDraft] = useState({ name: "", email: "", company: "", stage: "", notes: "" });
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!data) return;
+  // Fill the form whenever a new copy of the contact arrives.
+  const [loaded, setLoaded] = useState(data);
+  if (data && data !== loaded) {
+    setLoaded(data);
     setDraft({
       name: data.name ?? "",
       email: data.email ?? "",
@@ -50,7 +52,7 @@ export default function ContactPage() {
       stage: data.stage,
       notes: data.notes ?? "",
     });
-  }, [data]);
+  }
 
   const save = async () => {
     setSaving(true);
