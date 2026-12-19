@@ -1,21 +1,29 @@
 /**
- * Phase 1 navigation (ARCHITECTURE §9.4). Data only: frozen in W0-1, not yet
- * rendered. F6 (dashboard shell) wires it into `components/layout/Shell.tsx`,
- * adds icons and i18n keys, and builds the pages; until then Shell keeps its
- * current menu.
+ * Navigation (ARCHITECTURE §9.4). Data only; `components/layout/Shell.tsx`
+ * renders it and `components/layout/nav-icons.ts` holds the icons.
  *
- * `status: "existing"` marks a page that already exists; `"planned"` ones
- * are built by the `owner` workstream. `admin: true` sections render only for
- * platform admins (the server still enforces it).
+ * `status: "planned"` items open the "coming soon" page in `app/[...slug]`.
+ * To ship one: add `app/<href>/page.tsx` (it wins over the catch-all) and set
+ * its status to `"existing"`. Labels shown to users are `nav.items.<id>` in
+ * `messages/*.json`; `label` here is the English reference.
+ *
+ * `admin: true` sections render only for platform admins (the server still
+ * enforces it).
  */
+
+import type messages from "@/messages/en.json";
 
 export type NavStatus = "existing" | "planned";
 
+export type NavItemId = keyof typeof messages.nav.items;
+
 export interface NavItem {
-  /** Stable id, also the i18n key suffix (`nav.<section>.<id>`). */
-  id: string;
+  /** Stable id, also the i18n key (`nav.items.<id>`). */
+  id: NavItemId;
   label: string;
   href: string;
+  /** Other paths that belong to this item and highlight it. */
+  also?: string[];
   status: NavStatus;
   /** Workstream that builds the page (planned items). */
   owner?: string;
@@ -47,9 +55,12 @@ export const NAV: NavSection[] = [
     label: "Business",
     items: [
       { id: "leads", label: "Leads", href: "/leads", status: "planned", owner: "C2" },
+      { id: "contacts", label: "Contacts", href: "/contacts", status: "existing" },
       { id: "calls", label: "Calls", href: "/calls", status: "existing" },
       { id: "scheduled", label: "Scheduled calls", href: "/briefs", status: "planned", owner: "F5" },
+      { id: "campaigns", label: "Campaigns", href: "/campaigns", status: "existing" },
       { id: "agents", label: "Agents", href: "/agents", status: "existing" },
+      { id: "voices", label: "Voices", href: "/voices", status: "existing" },
       { id: "knowledge", label: "Knowledge", href: "/knowledge", status: "planned", owner: "C2" },
       { id: "numbers", label: "Numbers", href: "/numbers", status: "existing" },
       { id: "monitor", label: "Live monitor", href: "/monitor", status: "existing" },
@@ -61,7 +72,7 @@ export const NAV: NavSection[] = [
     id: "account",
     label: "Account",
     items: [
-      { id: "usage", label: "Usage & limits", href: "/account/usage", status: "planned", owner: "F6" },
+      { id: "usage", label: "Usage & limits", href: "/account/usage", status: "existing" },
       { id: "compliance", label: "Compliance", href: "/account/compliance", status: "planned", owner: "F3" },
       { id: "export", label: "Export my data", href: "/account/export", status: "planned", owner: "W0-T" },
       { id: "delete", label: "Delete account", href: "/account/delete", status: "planned", owner: "W0-T" },
@@ -75,9 +86,11 @@ export const NAV: NavSection[] = [
       { id: "users", label: "Users & approvals", href: "/admin/users", status: "planned", owner: "F1" },
       { id: "dids", label: "DIDs & registration", href: "/admin/numbers", status: "planned", owner: "F1" },
       { id: "pools", label: "Global pools & kill switch", href: "/admin/pools", status: "planned", owner: "F3" },
-      { id: "providers", label: "Providers & keys", href: "/providers", status: "existing" },
+      { id: "providers", label: "Providers & keys", href: "/providers", also: ["/credentials"], status: "existing" },
       { id: "platform-dnc", label: "Platform DNC", href: "/admin/platform-dnc", status: "planned", owner: "F3" },
       { id: "health", label: "Health", href: "/admin/health", status: "planned", owner: "F1" },
+      { id: "logs", label: "Logs", href: "/logs", status: "existing" },
+      { id: "settings", label: "System settings", href: "/settings", status: "existing" },
     ],
   },
 ];
@@ -85,4 +98,27 @@ export const NAV: NavSection[] = [
 /** Sections visible to a user; admin sections only for platform admins. */
 export function visibleSections(isAdmin: boolean): NavSection[] {
   return NAV.filter((section) => !section.admin || isAdmin);
+}
+
+const ITEMS = NAV.flatMap((section) => section.items);
+
+/** The item a path belongs to: the longest matching href, so `/personal/notes`
+ *  is Notes and not Today. */
+export function activeItem(pathname: string): NavItem | undefined {
+  let best: NavItem | undefined;
+  let length = 0;
+  for (const item of ITEMS) {
+    for (const href of [item.href, ...(item.also ?? [])]) {
+      if ((pathname === href || pathname.startsWith(`${href}/`)) && href.length > length) {
+        best = item;
+        length = href.length;
+      }
+    }
+  }
+  return best;
+}
+
+/** The planned page at exactly this path, for the "coming soon" route. */
+export function plannedItem(pathname: string): NavItem | undefined {
+  return ITEMS.find((item) => item.status === "planned" && item.href === pathname);
 }
