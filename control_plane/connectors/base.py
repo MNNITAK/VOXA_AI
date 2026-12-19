@@ -21,6 +21,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from core.config.enums import Principal, StrEnum
 from core.utils.clock import Clock, system_clock
 
+#: JSON Schema of something that takes no input.
+EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
+
 if TYPE_CHECKING:
     import httpx
 
@@ -65,6 +68,9 @@ class ConnectorContext:
     credentials: dict[str, Any] = field(default_factory=dict, repr=False)
     http: httpx.AsyncClient | None = None
     clock: Clock = system_clock
+    #: The other party's number on this call, so a tool used with a third party
+    #: can be limited to that person. None on web calls and deferred runs.
+    counterpart_phone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,22 @@ class OAuthContext:
     clock: Clock = system_clock
 
 
+@dataclass(frozen=True)
+class Connection:
+    """What :meth:`Connector.connect` hands back to be stored."""
+
+    #: Encrypted into ``connector_accounts.ciphertext``; never returned by the API.
+    credentials: dict[str, Any] = field(default_factory=dict, repr=False)
+    #: Stored in plain text and shown to the user. No secrets.
+    settings: dict[str, Any] = field(default_factory=dict)
+    label: str = "default"
+    external_account_id: str | None = None
+    #: ``pending`` when the user still has a step to do elsewhere.
+    status: Literal["connected", "pending"] = "connected"
+    #: Returned to the user exactly once, in the connect response.
+    show_once: dict[str, str] = field(default_factory=dict, repr=False)
+
+
 class ConnectorTool(ABC):
     """One callable tool.
 
@@ -99,7 +121,17 @@ class ConnectorTool(ABC):
     tier: RiskTier
     #: JSON Schema for the arguments, advertised to the LLM. Never mutate it in
     #: place: the default is shared.
-    parameters: dict[str, Any] = {"type": "object", "properties": {}}
+    parameters: dict[str, Any] = EMPTY_SCHEMA
+    #: True: only the account's owner may use it. False also lets an agent use
+    #: it while talking to somebody else (§7.3 step 1).
+    personal: bool = True
+    #: The result can contain text written by others. Once such a result is in
+    #: a call, ``auto`` no longer applies to ``write`` and above, so injected
+    #: text cannot act without the caller's yes. Set False only for tools whose
+    #: every result is a fixed sentence.
+    returns_content: bool = True
+    #: Uses per workspace and day, for tools that spend platform credentials.
+    daily_quota: int | None = None
 
     def readback(self, args: dict[str, Any]) -> str | None:
         """The sentence read to the caller before a ``write``+ tool runs.
@@ -122,6 +154,14 @@ class Connector(ABC):
     scopes: ClassVar[tuple[str, ...]] = ()
     #: Behind a settings flag (e.g. ``connector_swiggy``); None means always on.
     flag: ClassVar[str | None] = None
+    #: One line for the catalog page.
+    description: ClassVar[str] = ""
+    #: JSON Schema of what :meth:`connect` asks the user for.
+    connect_schema: ClassVar[dict[str, Any]] = EMPTY_SCHEMA
+    #: Keys of ``settings`` the API leaves out.
+    hidden_settings: ClassVar[tuple[str, ...]] = ()
+    #: Accounts per workspace. More than one needs distinct labels and tool names.
+    max_accounts: ClassVar[int] = 1
 
     @abstractmethod
     def tools(self, account: ConnectorAccount | None = None) -> list[ConnectorTool]:
@@ -131,6 +171,21 @@ class Connector(ABC):
         may decide names, tiers and parameters. Without, the catalog view:
         the fixed tools, or ``[]`` when every tool depends on an account.
         """
+
+    def configured(self) -> bool:
+        """Whether the platform has the app-level credentials this needs (§7.1)."""
+        return True
+
+    async def connect(self, ctx: OAuthContext, fields: dict[str, Any]) -> Connection:
+        """Connect without OAuth. ``fields`` match :attr:`connect_schema`.
+
+        Raise ``ValueError`` with a message for the user to refuse.
+        """
+        return Connection()
+
+    async def on_connected(self, ctx: ConnectorContext) -> dict[str, Any]:
+        """Settings to add after an OAuth connection, e.g. the id of a file it created."""
+        return {}
 
     async def test(self, ctx: ConnectorContext) -> ToolResult:
         """``POST /connectors/{id}/test``: a cheap authenticated probe."""
@@ -154,3 +209,7 @@ class Connector(ABC):
 
 class ReconnectRequired(Exception):
     """The provider revoked the grant; the account goes to ``error`` and the user is told (§7.1)."""
+
+
+class ProviderUnauthorized(Exception):
+    """The provider refused the credentials (HTTP 401). The executor refreshes once, then reports."""
