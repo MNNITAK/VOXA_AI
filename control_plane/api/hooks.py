@@ -225,7 +225,7 @@ async def _link(session: AsyncSession, chat_id: int, code: str, now: datetime) -
             k: v for k, v in account.settings.items() if k not in ("link_code_hash", "link_expires_at")
         }
         account.last_ok_at = now
-        # Where notifications go (F5 reads it from the profile).
+        # Where notifications go (notify/ reads it from the profile).
         profile = await _profile(session, account)
         if profile is not None:
             profile.telegram_chat_id = str(chat_id)
