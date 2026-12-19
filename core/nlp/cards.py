@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Any
 
-from core.nlp.numbers import MASK, digit_word
+from core.nlp.numbers import MASK, digit_word, mentions_numbers
 
 #: How many pieces back a number that arrives in pieces is looked for.
 PIECES = 8
@@ -178,7 +178,7 @@ def mask_pieces(texts: Sequence[str]) -> list[str]:
 
 
 def mask(text: str) -> str:
-    return _hide_code(mask_pieces([text])[0])
+    return _hide_code(mask_pieces([text])[0]) if mentions_numbers(text) else text
 
 
 def mask_dialogue(lines: Sequence[tuple[str, str]]) -> list[str]:
@@ -199,6 +199,8 @@ def mask_dialogue(lines: Sequence[tuple[str, str]]) -> list[str]:
 
 def mask_unfinished(text: str, *, secret: bool = False) -> str:
     """For text that is still growing: its digits are shown once it is complete."""
+    if not mentions_numbers(text):
+        return text
     for run in reversed(_runs(text)):
         if sum(len(digits) for _, _, digits in run) >= (3 if secret else _UNFINISHED):
             text = text[: run[0][0]] + MASK + text[run[-1][1] :]
@@ -243,6 +245,8 @@ class CardFilter:
         text = data.get("text")
         if isinstance(text, str):
             if kind == "user.transcript_interim":
+                if not mentions_numbers(text):
+                    return
                 before = [(who, d["text"]) for who, d in self._said["user.transcript_final"]][-2:]
                 data["text"] = mask_unfinished(text, secret=any(_SECRET.search(t) for _, t in [*before, ("", text)]))
             elif kind in self._said:
@@ -259,6 +263,8 @@ class CardFilter:
     def _follow(self, kind: str, speaker: str, data: dict[str, Any]) -> None:
         said = self._said[kind]
         said.append((speaker, data))
+        if not mentions_numbers(data["text"]):
+            return  # and the lines before it have been looked at
         for (_, item), masked in zip(said, mask_dialogue([(who, d["text"]) for who, d in said]), strict=True):
             item["text"] = masked
 

@@ -17,6 +17,7 @@ from typing import Any
 from core.config.enums import Speaker
 from core.config.prompt import append_to_prompt
 from core.nlp.cards import PIECES, mask, mask_dialogue
+from core.nlp.numbers import mentions_numbers
 from core.providers.base import Message, ToolCall, Usage
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,8 @@ class ConversationContext:
         self.transcript.append(entry)
         # Neither the model nor any record sees a card number or an OTP, also if it came in pieces.
         self._said.append((message, entry))
+        if not mentions_numbers(text):
+            return
         masked = mask_dialogue([(str(e.speaker), e.text) for _, e in self._said])
         for (earlier, line), clean in zip(self._said, masked, strict=True):
             line.text = clean

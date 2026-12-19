@@ -244,6 +244,19 @@ def amounts(text: str) -> list[Amount]:
     return found
 
 
+def mentions_numbers(text: str) -> bool:
+    """A digit or two number words. Quick, for text that mostly has none."""
+    if any(map(str.isdigit, text)):
+        return True
+    words = 0
+    for word in (text if text.isascii() else _key(text)).lower().split():
+        if word.strip(",.;:!?।-") in _SAID:
+            words += 1
+            if words == 2:
+                return True
+    return False
+
+
 def digit_word(word: str) -> str | None:
     """The digits of a number word below a hundred, as one says them in a phone or card number."""
     if word.lower() in ("oh", "o"):
@@ -252,8 +265,12 @@ def digit_word(word: str) -> str | None:
     return None if value is None else str(value)
 
 
+#: ``mentions_numbers`` looks for these.
+_SAID = frozenset(_UNITS) | {"oh", "o", "double", "triple", _key("डबल"), _key("ट्रिपल")}
+
+
 def _numeric(token: str) -> bool:
     return token[0].isdigit() or token in _UNITS or token in _TIMES or token in _WHOLE or token == "andahalf"
 
 
-__all__ = ["MASK", "Amount", "amounts", "digit_word"]
+__all__ = ["MASK", "Amount", "amounts", "digit_word", "mentions_numbers"]
