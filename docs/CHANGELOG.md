@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+### Added (P5 reminders and wake-ups)
+- A wake-up call rings up to four times, three minutes apart, until somebody answers
+  it. "Hmm" is not an answer: the assistant asks, and rings again after a murmur.
+- In a reminder or wake-up call, "5 minute aur" sets one more call (`snooze`, three times
+  at most) and "ho gaya" marks the reminder and its task as done (`reminder_done`). The
+  next call is a brief, so the scheduler places it and the compliance gate decides.
+- The owner is told when a wake-up call was missed, was picked up but not answered, or
+  rang late. No call is made more than 15 minutes after its time.
+- Today page: reminders, tasks and calls of the day, in English and Hindi.
+
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
   English and Hindi. Notes and tasks are found by word. A number that another

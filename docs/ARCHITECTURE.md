@@ -1125,7 +1125,7 @@ A schema may change while its feature is being built; its file says who owns it.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks, connectors, tool policies or notices, though their APIs are done (P2, B6, B7).
+- There are no pages yet for briefs, webhooks, connectors, tool policies or notices, though their APIs are done (P2, B6, B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 
