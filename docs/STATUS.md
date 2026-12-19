@@ -22,5 +22,5 @@ merged (to `integration`), blocked.
 | F6 dashboard shell | `feat/f6-dashboard-shell` | merged | 841 tests and GitHub green; contact address for /legal needed from the owner |
 | F2 scheduler | `feat/f2-scheduler` | changes required | no double ring; recurrence loop, reserve and fairness being fixed |
 | F3 compliance gate | `feat/f3-compliance-gate` | in review | 1863 tests; default daily pools must drop below the phone balance |
-| F5 briefs and events | `feat/f5-briefs-events` | merged | 1886 tests, GitHub green; before public sign-up: fair job queue, dead-event replay, cap on nested actions (`fix/f5-followups`) |
+| F5 briefs and events | `feat/f5-briefs-events`, `fix/f5-followups` | merged | 1914 tests; fair job queue, dead-event replay and action caps done; no dashboard pages for briefs, webhooks or notices yet |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
