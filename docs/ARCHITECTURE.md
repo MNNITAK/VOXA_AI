@@ -302,7 +302,7 @@ Linear chain. The Integrator re-parents later revisions on merge.
 | 0011 | W0-1 | Events, webhooks, receipts. | — |
 | 0012 | W0-1 | Connectors. | — |
 | 0013 | W0-1 | `vector` extension; personal tables. | — |
-| 0014 | F2 | `call_briefs.priority`, `deferred_since`, `failing_since`; `brief_attempts.refused_at`. | — |
+| 0014 | F2 | `call_briefs.priority`, `deferred_since`, `failing_since`, `occurrence_at`, `series_version`; `brief_attempts.refused_at`. | — |
 | 0015 | F5 | Event retries and dead state, `tx` columns, `consecutive_slow`, purge indexes. | — |
 | 0016 | F5 | Deliveries in flight, `answered_at`, `trouble_since`, purge index for jobs. | — |
 | 0017 | C2 | Leads. | Leads per workspace for contacts with business-agent calls. |
@@ -486,7 +486,24 @@ If a room cannot be deleted, cancelling again tries again, and so does the recon
 ### 5.5 Retry, recurrence, firing precision
 - Retries happen on real outcomes only. Backoff pushes into allowed hours.
 - `declined` is never redialled. The worker cannot tell it from busy, so the brief waits for the SIP code.
-- Recurrence uses one RRULE (hourly or slower) in the brief's tz (`core/briefs/schedule.py`). A time the clocks skip rings when they have jumped; one that comes twice rings once. Occurrences are made 10 minutes ahead; after an outage only the latest missed one is made. One that was past when the series was last edited or resumed is never made: whoever changes a series must let `updated_at` move and call `briefs/occurrences.py: revise()`, which updates or cancels the occurrences made already, also one that is being claimed, unless its phone may be ringing. At most 24 a day, `INTERVAL` 1–999; `next_occurrence()` is the validator for every API.
+- Recurrence uses one RRULE (hourly or slower) in the brief's tz (`core/briefs/schedule.py`). A time the clocks skip rings when they have jumped; one that comes twice rings once. Occurrences are made 10 minutes ahead; after an outage only the latest missed one is made. One that was past when the series was last edited or resumed is never made: whoever changes a series must go through `briefs/service.py`, which applies the change to the calls made already (next point). At most 24 a day, `INTERVAL` 1–999; `next_occurrence()` is the validator for every API.
+- **Changing a series whose next call is made already** (`briefs/occurrences.py`). The calls that a daily 12:00 series still makes that day; "new" is the new number or, for an edit of the wording, the new words. Busy lines are retried after 10 minutes. `tests/test_occurrences.py` runs this table.
+
+| state of today's call | wording | number | time, later (13:00) | time, already passed (11:00) | number and 13:00 | pause | cancel |
+|---|---|---|---|---|---|---|---|
+| waiting | 12:00 new | 12:00 new | 13:00 old | 12:00 old | 13:00 new | none | none |
+| moved by hand, before 12:00 | 12:20 new | 12:20 new | 12:20 old | 12:20 old | 12:20 new | none | none |
+| moved by hand, after 12:00 | 12:20 new | 12:20 new | 12:20 old | 12:20 old | 12:20 new | none | none |
+| claimed before SIP | 12:00 old | 12:00 new | 13:00 old | 12:00 old | 13:00 new | none | none |
+| ringing | 12:00 old, 12:10 new | 12:00 old, 12:10 new | 12:00 old, 12:10 old | 12:00 old, 12:10 old | 12:00 old, 12:10 new | 12:00 old | 12:00 old |
+| waiting for retry | 12:00 old, 12:10 new | 12:00 old, 12:10 new | 12:00 old, 12:10 old | 12:00 old, 12:10 old | 12:00 old, 12:10 new | 12:00 old | 12:00 old |
+| finished | 12:00 old | 12:00 old | 12:00 old | 12:00 old | 12:00 old | 12:00 old | 12:00 old |
+
+  - A claimed call that must not go on is stopped before SIP and waits again. One whose SIP request is out finishes as it is; its retry takes over the new contents.
+  - A call moved by hand keeps that time through every edit, and a number set for one call alone stays until the number of the series changes.
+  - A day that had its call (it rang, or somebody cancelled it) gets no second one at a new time. A pause drops the call with any time set by hand; resuming makes the next one that is still to come.
+  - Cancelling also hangs up a phone that rings (§5.4).
+  - If the new rule has no call on that day, today's is cancelled (`SERIES_CHANGED`) and the owner is notified, as when a series stops because its rule cannot be read.
 - Firing: **±30 s subject to capacity.** `personal_self` attempts sort first and have reserved concurrency (§6.7). Acceptance test: 50 wake-ups due at 07:00 plus 200 queued business briefs; every wake-up fires within 30 s given enough lines.
 - **How many lines:** wake-ups that ring together need that many lines at once. The reserve guarantees `MAX_CONCURRENT_CALLS × PERSONAL_RESERVE_PCT / 100`. So 50 wake-ups at 07:00 need `MAX_CONCURRENT_CALLS=100` at 50 %, or 50 lines that happen to be idle. The default of 25 guarantees 13; the rest wait for a line in turn, and fail as `MISSED` after 15 minutes. The carrier must allow as many channels.
 - **No free channel at the carrier** (SIP 503 or 429 within 5 s, so nothing rang): `wakeup` and `reminder` try again after about 15 s, 30 s, 60 s, then every 2 minutes (each ±40 %, so that they do not all come back together) for up to 15 minutes, then fail as `LINES_BUSY`. The 5 s run until the SIP response arrives, whatever the worker reports; any sign of ringing rules it out. The attempt gets `refused_at`; it counts neither as an attempt nor in `usage_ledger`, and no frequency cap may count it. A later 503 may have rung, so it is not repeated.
