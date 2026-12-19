@@ -56,8 +56,10 @@ from control_plane.db.models import (
     Base,
     Job,
     OptionalWorkspaceMixin,
+    PinAttempt,
     PlatformDnc,
     PlatformMixin,
+    RateLimit,
     User,
     Workspace,
     WorkspaceMixin,
@@ -128,8 +130,12 @@ SOFT_REFERENCES: dict[str, dict[str, str]] = {
 }
 
 
-#: Platform tables that tell one tenant about another: ``platform_read`` only.
-_CROSS_TENANT = frozenset({PlatformDnc.__tablename__})
+#: Platform tables that tell one tenant about another: ``platform_read`` or
+#: ``system_scope`` only. Their rows or keys hold user ids, workspace ids, phone
+#: numbers or visitor addresses.
+_CROSS_TENANT = frozenset({
+    PlatformDnc.__tablename__, PinAttempt.__tablename__, RateLimit.__tablename__,
+})
 
 #: Columns of a tenant's own rows that decide what the platform lets it do.
 _PLATFORM_OWNED = {
@@ -392,7 +398,10 @@ def _before_flush(session: Session, _context: Any, _instances: Any) -> None:
 
     wanted = _links(*pending, *changed)
     own = {(o.__tablename__, inspect(o).mapper.primary_key_from_instance(o)[0]) for o in pending}
-    _verify_references(session, scope, wanted - own)
+    # A User may have been loaded elsewhere under a scope that pairs this
+    # workspace with the wrong user: ask the workspace whose it is.
+    users = {(User.__tablename__, o.id) for o in (*changed, *deleted) if isinstance(o, User)}
+    _verify_references(session, scope, (wanted - own) | users)
     session.info[_VERIFIED] = wanted
 
 
@@ -498,7 +507,7 @@ _SUBQUERY = re.compile(r"\s*(?:SELECT|WITH)\b", re.I)
 _JOIN_GROUP = re.compile(rf'\s*{_SCHEMA}"?\w+"?(?:\s+AS\s+(?:"[^"]+"|\w+))?\s+(?:LEFT\s+OUTER\s+)?JOIN\b', re.I)
 _SET_OPERATOR = re.compile(r"\b(?:UNION|INTERSECT|EXCEPT)\b", re.I)
 _CLAUSE = re.compile(
-    r"\b(LEFT OUTER JOIN|JOIN|WHERE|SELECT|FROM|USING|SET|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET"
+    r"\b(LEFT OUTER JOIN|JOIN|WHERE|SELECT|(?<!IS DISTINCT )(?<!IS NOT DISTINCT )FROM|USING|SET|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET"
     r"|WINDOW|FOR (?:NO KEY )?UPDATE|FOR (?:KEY )?SHARE|RETURNING)\b",
     re.I,
 )
@@ -699,7 +708,7 @@ def _before_cursor_execute(
     if isinstance(scope, SystemScope):
         return
     if facts.cross_tenant:
-        raise CrossTenantWrite("this table describes other tenants: read it in platform_read()")
+        raise CrossTenantWrite("this table describes other tenants: use platform_read() in compliance/, else system_scope()")
     if facts.writes_platform:
         raise CrossTenantWrite(f"platform table written outside system_scope: {sql[:120]}")
     if refusal := getattr(compiled, "voxa_refusal", None):
@@ -717,8 +726,11 @@ def _before_cursor_execute(
     marked = context is not None and context.execution_options.get(_MARK) == scope.workspace_id
     if not marked:
         raise UnguardedStatement(
-            "tenant tables are reachable only through ORM statements on a session "
-            f"(no raw SQL, Core tables or bulk helpers): {sql[:120]}"
+            "SQLAlchemy does not see a mapped class in this statement, so it is not filtered. "
+            "If it selects only extract(), percentile_*() or an ordered array_agg(): add "
+            ".select_from(Model). For exists(): select(select(Model.id).where(...).exists()). "
+            "Raw SQL, Core tables and bulk helpers: use an ORM statement on a session. "
+            f"SQL: {sql[:120]}"
         )
     if facts.sets_workspace:
         raise CrossTenantWrite("workspace_id cannot be changed")
@@ -727,8 +739,11 @@ def _before_cursor_execute(
             wanted = _scope_value(table, scope)
             if filters is not None and not any(row[i] == wanted for i in filters):
                 raise UnguardedStatement(
-                    f"{name} is not filtered by workspace in one of its queries "
-                    "(a Core table? use the mapped class): " + sql[:200]
+                    f"{name} is not filtered by workspace in one of its queries. "
+                    "A Core table: use the mapped class. A label with a table's name: rename it. "
+                    "joinedload(innerjoin=True) inside another joinedload: leave innerjoin out, "
+                    "or use selectinload(). A second table in UPDATE or DELETE: use an IN "
+                    "subquery. SQL: " + sql[:200]
                 )
 
 

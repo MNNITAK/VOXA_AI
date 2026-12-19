@@ -58,11 +58,11 @@ Newest first.
 - Guard: links are checked in upserts, `execute(update(...), params)` and
   relationships without a backref. A flushed attribute cannot be a subquery.
 - Guard: a tenant scope cannot change its own admin flag or trust level, read
-  `platform_dnc`, or use a job key another workspace could guess.
+  `platform_dnc`, `pin_attempts` or `rate_limits`, or use a job key another workspace could guess.
 - Webhook tools on agents are for platform admins: a user's could make the
   worker request any address, the cloud metadata server included. Saved ones are
   left out of the call. All of them go through `core.utils.outbound`: HTTPS,
-  public addresses, no redirects, 1 MB.
+  public addresses (not site-local IPv6 or 6to4 relays), no redirects, 1 MB.
 - Model and voice ids are checked before they go into a vendor's URL path
   (ElevenLabs, Gemini, Azure): text with `../` could send the platform's key to
   another endpoint. Azure voice markup is escaped.
