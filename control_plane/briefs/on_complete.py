@@ -159,10 +159,11 @@ async def _schedule(
         follow_up = service.follow_up_spec(
             spec, action.template, parent_id=brief.id, key=f"next:{brief.id}:{index}", run_at=run_at
         )
-        await service.create(
-            session, follow_up, user_id=brief.user_id, created_by=brief.created_by, schedule=True,
-            clock=clock, system_key=True,
-        )
+        async with session.begin_nested():  # refused, it leaves no draft behind
+            await service.create(
+                session, follow_up, user_id=brief.user_id, created_by=brief.created_by, schedule=True,
+                clock=clock, system_key=True,
+            )
     except (ValidationError, NotFound, service.Invalid, service.Conflict) as exc:
         # The owner changed or deleted something since. Trying again would not help.
         logger.warning("brief %s: its follow-up was not created: %s", brief.id, type(exc).__name__)

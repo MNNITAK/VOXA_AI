@@ -422,7 +422,7 @@ def follow_up_spec(
 ) -> BriefCreate:
     """The spec of a child brief: the parent's, with ``template`` merged over it.
 
-    It runs once, and inherits no ``on_complete``: a brief that schedules a copy
+    Recurrence and ``on_complete`` are not inherited: a brief that schedules a copy
     of itself would call somebody for ever.
     """
     base = spec.model_dump(mode="json")
@@ -430,6 +430,8 @@ def follow_up_spec(
     base["schedule"] |= {"recurrence": None, "expires_at": None, "run_at": None}
     merged = _merge(base, template)
     merged["schedule"]["run_at"] = run_at
+    if merged["target"]["phone"] != base["target"]["phone"] and "contact_id" not in template["target"]:
+        merged["target"]["contact_id"] = None  # somebody else
     merged |= {"idempotency_key": key, "parent_brief_id": parent_id}
     return BriefCreate.model_validate(merged)
 
