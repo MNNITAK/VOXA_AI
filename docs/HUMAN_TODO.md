@@ -114,6 +114,13 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
         Calls *to* an approved workspace's number draw from it too.
       - Check `CALL_COST_PER_MINUTE_USD` (0.03) against a Vobiz bill: if a minute costs more,
         the real spend is higher than what is counted.
+- [ ] **Know this before you share the link: a few accounts can stop calls for everybody.**
+      More than $0.75 in an hour pauses all calls, and three or four sandbox accounts can
+      spend that. It protects the balance, so it stays for the beta.
+      - You get an admin alert, and `GET /api/v1/admin/pools` shows the state.
+      - To go on: suspend the accounts if it was abuse (`PATCH /api/v1/admin/workspaces/<id>`
+        with `{"trust_level": "suspended"}`), then `POST /api/v1/admin/dialing/resume`. Calls stay
+        paused until you do.
 - [ ] **Leave `TRANSFERS_ENABLED` off.** After a transfer nothing of ours can end the call, so
       one could drain the balance. It also covers the helpline (14416); the agent can only say
       that number.

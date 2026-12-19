@@ -546,7 +546,7 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 | 10 | DNC: `platform_dnc` (P) + workspace `dnc_entries` + `contacts.do_not_call`. Self is exempt only for its own workspace's entries; platform DNC still applies | block | `ON_DNC` |
 | 11 | DND: `dnd_registry` (P). Applies to `promotional`. For `service`, applies when there is no consent record or prior inbound call from that number | block | `DND_REGISTERED` |
 | 12 | Hours in the recipient's tz (09:00–21:00, wrap-around supported). For `+91` that is India, always; a zone typed into a contact and the brief's window only narrow it. Self is exempt. Verification is **not** exempt | defer | `OUTSIDE_HOURS` |
-| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Approved transfers count as calls. A dial the carrier refused at once for lack of a channel (429, 503 within 5 s) rang nobody and does not count, but one number gets at most 20 of those in 24 h. Verification: 2 per target per day and 3 per week platform-wide; 3 per day and 5 per week per account | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
+| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Approved transfers count as calls. A dial the carrier refused at once for lack of a channel (429, 503 within 5 s by our clock, and no ringing seen) rang nobody and does not count, but one number gets at most 20 of those in 24 h. Verification: 2 per target per day and 3 per week platform-wide; 3 per day and 5 per week per account | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
 | 14 | Distinct third-party targets per workspace per day ≤ 30 | defer | `USER_CAP_TARGETS` |
 | 15 | Agent ready | block | `AGENT_NOT_READY` |
 | 16 | Disclosure required unless self | block | `DISCLOSURE_REQUIRED` |
@@ -561,8 +561,9 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
    - cancel this number's non-terminal briefs in every workspace (system scope, audited);
    - write `consent_records(marketing, withdrawn)`;
    - speak the confirmation line.
-4. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. A later "no" does not take the request back. The user can undo it only with fresh consent (`POST /compliance/dnc/{id}/consent`), which is kept as evidence.
-5. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
+4. **Less than never:** a request that names a time or another number ("don't call me before 5", "abhi call mat karo") also opens the question, but a "no" or a better time in reply leaves nothing behind, and repeating it never stops the whole platform. One that names the better time itself ("call after 6") is no request.
+5. **Unconfirmed** (the caller hangs up, or the request is ambiguous, e.g. "abhi call mat karo, busy hoon") → workspace `dnc_entries(opt_out_unconfirmed)` only, plus the event `opt_out.unconfirmed`. A later "no" does not take the request back. The user can undo it only with fresh consent (`POST /compliance/dnc/{id}/consent`), which is kept as evidence.
+6. **Re-consent:** the number's owner can call the shared DID's "Voxa info" agent and say they want calls again. A readback-confirmed turn writes `consent_records(marketing, granted)` and sets `platform_dnc.cleared_at`. The admin can also clear entries.
 
 ### 6.4 Disclosure (finding 14)
 - The disclosure first message is spoken with `interruptible=False`. Until it has finished playing, barge-in is suppressed and no caller turn is committed. Caller audio is transcribed live and answered afterwards. It is not buffered: withholding audio makes STT providers close an idle socket.
@@ -572,7 +573,7 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 Already covered by A4 and checks 5, 6 and 13. Verification calls are scripted (§11.1).
 
 ### 6.6 Transfer (finding 5)
-**Off by default (`TRANSFERS_ENABLED=false`).** After the SIP REFER the call has left LiveKit, so nothing can end it or say how long it lasted. While off, the model has no transfer tool and `can_transfer` refuses. To switch it on for good, replace REFER: bridge a second SIP participant into our room with `max_call_duration`.
+**Off by default (`TRANSFERS_ENABLED=false`).** After the SIP REFER the call has left LiveKit, so nothing can end it or say how long it lasted. While off, the model has no transfer tool, its instructions say so and offer a message or a callback, and `can_transfer` refuses. To switch it on for good, replace REFER: bridge a second SIP participant into our room with `max_call_duration`.
 
 Every transfer obeys the kill switch and is booked at 10 minutes, which must fit whole. The allowed destination set:
 - **From any workspace:** the user's own verified phones (not in cooling-off), within the `self` budget, and `HELPLINE_NUMBER` (14416), which skips the budgets but is limited to one per call and `HELPLINE_DAILY_TRANSFERS` per workspace and day.
@@ -604,7 +605,7 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 | Sandbox: other LLM use (web calls, sims, builder, ingest) | — | — | 0.25 | web calls ≤ 10/day; builder drafts ≤ 5/day |
 | Approved: third-party | 50 | 120 | 3.00 | |
 
-**Reserve first** (`metering/pools.py`). Whoever spends takes the global lock, checks what is left and books its estimate in the same transaction; the actual cost replaces it. A call is booked at its full length × `CALL_COST_PER_MINUTE_USD`, and gets less time when less is left, but never under a minute. A booking is given back only for a call that certainly did not happen or was not answered; when nobody knows, it stands. An admin changes limits at run time: flag `pools`, and `caps:{workspace_id}` per workspace.
+**Reserve first** (`metering/pools.py`). Whoever spends takes the global lock, checks what is left and books its estimate in the same transaction; the actual cost replaces it. A call is booked at its full length × `CALL_COST_PER_MINUTE_USD`, and gets less time when less is left, but never under a minute. A booking is given back only for a call that certainly did not happen or was not answered; when nobody knows, it stands. A call settles at the worker's own figure or its length × `CALL_COST_PER_MINUTE_USD`, whichever is more: the worker does not know what the carrier charges. An admin changes limits at run time: flag `pools`, and `caps:{workspace_id}` per workspace.
 
 **Metered LLM client** (`metering/llm.py`):
 - Every control-plane LLM call goes through `MeteredLLM(scope, purpose_class).generate(...)`: analysis, scoring, builder draft, fact sheet, deferred planner, timeparse fallback, ingest summarisation, sims, LLM personas.
@@ -615,7 +616,9 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
 
-**Browser and inbound calls** are admitted by `costguard.admit`: kill switch, workspace, lines, budgets, booking, audit row (`web`, `inbound`). They use the `sandbox` or `approved` pool. F8 adds what depends on the caller.
+**Browser and inbound calls** are admitted by `costguard.admit`: kill switch, workspace, lines, budgets, booking, audit row (`web`, `inbound`). They use the `sandbox` or `approved` pool. F8 adds what depends on the caller. The carrier has no time limit for them, so the reconciler deletes their room 30 s after the booked time, worker or not.
+
+**Known trade-off:** the breaker is one for the platform, so a few accounts can pause everybody. An admin resumes (docs/HUMAN_TODO.md).
 
 **Spoofed inbound.** Unverified inbound minutes (before PIN) are charged to the platform pool, capped at 2 minutes per call and 5 calls per day per caller number.
 

@@ -23,6 +23,9 @@ Newest first.
 - inbound and browser calls are admitted, booked and audited like dialled ones; the kill
   switch and the breaker also stop LLM use and provider tests.
 - a call nobody can account for keeps its booking instead of costing $0.
+- a call costs at least its length times `CALL_COST_PER_MINUTE_USD`; a browser or inbound call
+  whose worker died ends within a minute of its booked time.
+- opt-out: "take my number off your list" counts; "not before 5" and "I need no phone" do not.
 - permits name the number to call from, which is sent to the carrier.
 - verification: at most 3 calls a week to one phone, 5 by one account.
 - **transfers are off** (`TRANSFERS_ENABLED`): nothing can end a transferred call.
