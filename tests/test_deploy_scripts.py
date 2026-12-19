@@ -266,8 +266,8 @@ class Server:
             check=False,
             timeout=60,
             start_new_session=True,  # FAKE_SIGNAL goes to the whole process group
-            # Ignored if pytest itself runs in the background, and then bash cannot trap it.
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            # Ignored if pytest runs in the background or under nohup; bash cannot trap them then.
+            preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGHUP)],
         )
 
     def calls(self) -> list[str]:
