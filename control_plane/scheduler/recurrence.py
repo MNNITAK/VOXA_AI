@@ -6,6 +6,7 @@ that time an ordinary brief is made for it (key ``occ:{series}:{iso}``, so never
 twice), which the dialer then treats like any other. Creating them late means
 that an edit, a pause or a cancel of the series reaches the next call.
 
+An occurrence that was past when its series was edited or resumed is never made.
 After an outage only the latest missed occurrence is made. If that is too late
 to ring, the dialer fails it, and the owner hears once and not once per day.
 
@@ -14,7 +15,9 @@ The series is ``done`` when no occurrence is left and every one has ended.
 
 from __future__ import annotations
 
+import itertools
 import logging
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
@@ -28,14 +31,16 @@ from control_plane.events.types import EventType
 from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import system_scope, with_scope
 from core.briefs.contract import TERMINAL_BRIEF_STATUSES, BriefEvent, BriefStatus, next_brief_status
-from core.briefs.schedule import next_occurrence
+from core.briefs.schedule import occurrences_after
 from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
 
 AHEAD = timedelta(minutes=10)
-#: A series made for "now" still gets the occurrence that has just passed.
+#: A new series made for "now" still gets the occurrence that has just passed.
 JUST_NOW = timedelta(minutes=2)
+#: Between "start now" and the row being written.
+SLACK = timedelta(seconds=5)
 BATCH = 200
 
 #: What an occurrence takes over from its series.
@@ -83,52 +88,51 @@ async def _advance(session: AsyncSession, series_id: str, now: datetime) -> bool
     series = await get_scoped(session, CallBrief, series_id, for_update=True)
     if series is None or series.status != BriefStatus.SCHEDULED or series.paused_at is not None:
         return False
-    tz, start = settle.schedule_of(series).timezone, series.run_at or series.created_at
     try:
+        tz, start = settle.schedule_of(series).timezone, series.run_at or series.created_at
+        last = await _last_made(session, series)
+        # Nothing before this was promised by the series as it is now.
+        fresh = last is None and series.version == 1
+        since = min(series.updated_at, now) - (JUST_NOW if fresh else SLACK)
         if series.next_attempt_at is None:
-            after = await _resume_after(session, series, now)
-            series.next_attempt_at = _next(series, start, tz, after)
+            coming = _occurrences(series, start, tz, max(last, since) if last else since)
+            series.next_attempt_at, series.updated_at = next(coming, None), now
         due = series.next_attempt_at
         if due is None or due > now + AHEAD:
             return await _close(session, series, now)
-        latest = due
-        if due <= now:
-            # The last one that has passed; any before it were missed as well.
-            while (following := _next(series, start, tz, latest)) is not None and following <= now:
-                latest = following
-        else:
-            following = _next(series, start, tz, due)
-    except ValueError as exc:
-        logger.error("series %s: %s", series.id, exc)
+        latest, following = due, None
+        for following in _occurrences(series, start, tz, due):
+            if due > now or following > now:
+                break
+            latest, following = following, None  # it has passed as well
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        logger.error("series %s: %s", series.id, type(exc).__name__)
         await settle.fail(session, series, "INVALID_RECURRENCE", now=now)
         return False
-    if latest != due:
+    if latest != due and due >= since:
         logger.error("series %s: occurrences from %s until %s were missed", series.id, due, latest)
 
     made = False
-    if not settle.has_lapsed(series, latest):
+    if latest >= since and not settle.has_lapsed(series, latest):
         made = await _occur(session, series, latest)
-    series.next_attempt_at = following
+    # ``updated_at`` on this clock: it tells apart what somebody changed later.
+    series.next_attempt_at, series.updated_at = following, now
     return made
 
 
-async def _resume_after(session: AsyncSession, series: CallBrief, now: datetime) -> datetime:
-    """The last occurrence that was made. A new series starts from when it was
-    scheduled: what its rule says about the days before was never promised."""
-    last = (
-        await session.execute(
-            select(func.max(CallBrief.run_at)).where(
-                CallBrief.parent_brief_id == series.id,
-                CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
-            )
+async def _last_made(session: AsyncSession, series: CallBrief) -> datetime | None:
+    last = await session.execute(
+        select(func.max(CallBrief.run_at)).where(
+            CallBrief.parent_brief_id == series.id,
+            CallBrief.idempotency_key.like(f"occ:{series.id}:%"),
         )
-    ).scalar_one()
-    return last or min(series.updated_at, now) - JUST_NOW
+    )
+    return last.scalar_one()
 
 
-def _next(series: CallBrief, start: datetime, tz: str, after: datetime) -> datetime | None:
-    at = next_occurrence(series.recurrence or "", start=start, tz=tz, after=after)
-    return None if at is None or settle.has_lapsed(series, at) else at
+def _occurrences(series: CallBrief, start: datetime, tz: str, after: datetime) -> Iterator[datetime]:
+    coming = occurrences_after(series.recurrence or "", start=start, tz=tz, after=after)
+    return itertools.takewhile(lambda at: not settle.has_lapsed(series, at), coming)
 
 
 async def _occur(session: AsyncSession, series: CallBrief, at: datetime) -> bool:

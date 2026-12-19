@@ -876,7 +876,16 @@ async def make_series(place, rule: str, start: datetime, *, tz: str = IST, **val
             row = await session.get(CallBrief, brief_id)
             row.status, row.tz = "draft", tz
             await settle.schedule(session, row, now=start)
+            row.updated_at = start - timedelta(seconds=1)  # else the real time, on the next write
     return brief_id
+
+
+async def change(brief_id: str, clock: FakeClock, **values) -> None:
+    """What the briefs API writes, on the test's clock."""
+    async with system_session() as session:
+        row = await session.get(CallBrief, brief_id)
+        for name, value in {"updated_at": clock.now(), **values}.items():
+            setattr(row, name, value)
 
 
 async def occurrences(series_id: str) -> list[CallBrief]:
@@ -915,16 +924,14 @@ async def test_a_series_without_a_next_time_is_armed_and_not_closed(clock):
     """As ``POST /briefs`` leaves it, with a first day that is long past."""
     place = await make_workspace()
     series = await make_series(place, "FREQ=DAILY;COUNT=12", NOON.replace(hour=7) - timedelta(days=9))
-    async with system_session() as session:
-        (await session.get(CallBrief, series)).next_attempt_at = None
+    await change(series, clock, next_attempt_at=None)
     assert await materialise_once(clock=clock) == 0
     row = await brief_of(series)
     assert (row.status, row.next_attempt_at) == ("scheduled", NOON.replace(hour=7) + timedelta(days=1))
     for _ in range(2):  # emptied again each time, as an edit does
         clock.set((await brief_of(series)).next_attempt_at)
         assert await materialise_once(clock=clock) == 1
-        async with system_session() as session:
-            (await session.get(CallBrief, series)).next_attempt_at = None
+        await change(series, clock, next_attempt_at=None)
         await materialise_once(clock=clock)
     assert (await brief_of(series)).next_attempt_at is None, "12 days are over"
     assert [b.run_at.day for b in await occurrences(series)] == [6, 7]
@@ -949,6 +956,56 @@ async def test_after_days_of_outage_a_series_rings_once_at_most(clock):
     (missed,) = await occurrences(series)
     assert (missed.run_at, missed.failure_reason) == (NOON.replace(hour=7), "MISSED")
     assert (await brief_of(series)).next_attempt_at == NOON.replace(hour=7) + timedelta(days=1)
+
+
+async def test_an_edit_or_a_resume_never_rings_for_a_time_that_is_past(clock):
+    place = await make_workspace()
+    ten = NOON.replace(hour=10)
+    clock.set(ten)
+    edited, resumed, running = [await make_series(place, "FREQ=DAILY", ten) for _ in range(3)]
+    with fake_telephony(clock=clock) as fake:
+        async def look() -> int:
+            before = len(fake.sip_requests)
+            await materialise_once(clock=clock)
+            await Dialer(clock=clock).drain()
+            return len(fake.sip_requests) - before
+
+        assert await look() == 3
+        clock.set(NOON)
+        await change(edited, clock, run_at=ten.replace(hour=11), next_attempt_at=None)
+        await change(resumed, clock, paused_at=clock.now())
+        assert await look() == 0
+        assert (await brief_of(edited)).next_attempt_at == ten.replace(hour=11) + timedelta(days=1)
+
+        clock.set(ten + timedelta(days=3, minutes=5))  # five minutes after it would have rung
+        await change(resumed, clock, paused_at=None)
+        assert await look() == 1, "only the one that nobody touched"
+        assert (await brief_of(resumed)).next_attempt_at == ten + timedelta(days=4)
+        clock.set(ten + timedelta(days=4))
+        assert await look() == 2
+        assert len(await occurrences(running)) == 3
+    assert [b.run_at for b in await occurrences(resumed)] == [ten, ten + timedelta(days=4)]
+
+
+async def test_a_series_that_starts_now_rings_now(clock):
+    place = await make_workspace()
+    fresh, redone = [await make_series(place, "FREQ=DAILY", NOON) for _ in range(2)]
+    await change(fresh, clock, run_at=NOON - timedelta(seconds=50), next_attempt_at=None)
+    await change(redone, clock, version=2, next_attempt_at=None)  # an edited draft
+    assert await materialise_once(clock=clock) == 2
+
+
+async def test_one_bad_series_fails_alone_and_quickly(clock):
+    place = await make_workspace()
+    bad = [await make_series(place, "FREQ=DAILY", NOON) for _ in range(4)]
+    good = await make_series(place, "FREQ=DAILY", NOON)
+    for brief_id, rule in zip(bad, ("FREQ=DAILY;INTERVAL=0", "FREQ=DAILY;INTERVAL=+0", "FREQ=DAILY;COUNT=x")):
+        await change(brief_id, clock, recurrence=rule)
+    await change(bad[3], clock, spec={"schedule": {"timezone": "Mars/Base"}})
+    async with asyncio.timeout(5):
+        assert await materialise_once(clock=clock) == 1
+    assert {await status_of(b) for b in bad} == {("failed", "INVALID_RECURRENCE")}
+    assert len(await occurrences(good)) == 1
 
 
 async def test_pausing_or_cancelling_a_series_reaches_the_next_call(clock):
