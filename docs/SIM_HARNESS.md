@@ -55,7 +55,8 @@ with fake_telephony(clock=clock) as fake:
 ```
 
 - `CRASH_POINTS` lists every point. `CrashingJournal` wraps any `AttemptJournal`, so F2 should run
-  its reconciler through all of them.
+  its reconciler through all of them, as `tests/test_call_lifecycle.py` does with the database journal.
+- SIP codes map to outcomes in `core/briefs/outcome.py`, shared with the real dial. 603 is `declined`.
 - The worker runs from dispatch, like the real one, so the session exists while the phone rings.
   `result.while_ringing` lists what the agent did when nobody could hear it; it should be empty.
 - Cancelling the brief (`journal.cancel()`) or deleting the room stops a ringing phone: `no_answer`, 487.
@@ -69,7 +70,7 @@ with fake_telephony(clock=clock) as fake:
 ## Real LLM
 
 `control_plane/sim/live.py` has `LivePersona` and `LiveAgent` on top of `MeteredLLM`. Off unless
-`SIM_LIVE_LLM=1`; a run stops at `SIM_NIGHTLY_USD`. They need W0-3's `MeteredLLM.generate`.
+`SIM_LIVE_LLM=1`; a run stops at `SIM_NIGHTLY_USD`.
 
 ## Benchmark
 

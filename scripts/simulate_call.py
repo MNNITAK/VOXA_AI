@@ -34,6 +34,7 @@ from core.engine.session import VoiceSession
 from core.providers.registry import DictCredentialResolver
 from core.utils.logging import configure_logging
 from tests import fakes
+from worker.delivery import Delivery
 from worker.reporter import MonitorReporter
 
 CREDENTIALS = DictCredentialResolver(
@@ -125,9 +126,10 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
     fakes.FakeTTS.chunk_delay_s = 0.03  # stretch playback so it looks live
 
     reporter = MonitorReporter(
-        f"http://127.0.0.1:{settings.api_port}",
+        url := f"http://127.0.0.1:{settings.api_port}",
         service_token=settings.service_token,
         call_token=call_token,
+        delivery=Delivery(url, settings.service_token, settings.worker_spool_dir),
     )
     await reporter.start()
 

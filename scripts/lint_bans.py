@@ -177,18 +177,17 @@ def _exceptions(rule: str, path: str, owner: str, *functions: str) -> dict[Key, 
 
 #: Temporary. (rule, file, enclosing function) -> workstream that removes it.
 EXCEPTIONS: dict[Key, str] = {
-    **_exceptions("place-call", "control_plane/services/calls.py", "W0-3, then F2", "_dispatch"),
     **_exceptions(
         "legacy-dial",
         "control_plane/api/calls.py",
-        "W0-3, then F2",
+        "F2",
         "create_call",
         "create_batch",
         "retry_call",
         "retry_all_failed",
     ),
-    **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "W0-3, then F2", "start_campaign"),
-    **_exceptions("legacy-dial", "scripts/make_test_agent.py", "W0-3, then F2", "run"),
+    **_exceptions("legacy-dial", "control_plane/api/campaigns.py", "F2", "start_campaign"),
+    **_exceptions("legacy-dial", "scripts/make_test_agent.py", "F2", "run"),
     **_exceptions("provider-chain", "control_plane/api/providers.py", "F3", "list_voices", "test_chain"),
     **_exceptions("provider-chain", "control_plane/services/credentials.py", "F3", "_probe"),
 }

@@ -113,7 +113,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 
 | ID | Fix |
 |---|---|
-| E1 **Done** | **Hold the idle clock until answered and media is ready.** The monitor loop sends no prompts until `session.answered_at` (epoch seconds) is set by `session.mark_answered()`: the transport calls it on `sip.callStatus=="active"`, and the first inbound media does it for web/inbound calls. Outbound sessions are built with `await_answer=True`, which also holds the greeting and drops early media; audio alone never counts as an answer there. If the status is not `active` within 45 s of the worker being ready (`ANSWER_TIMEOUT_S`), the worker deletes the room and reports the call `failed` with the last status seen, as it does when the line closes before the answer; W0-3 turns that report into `not_answered`. `mark_answered()` calls `mark_agent_active()`. The STT socket is opened at the answer too, in parallel with the greeting, because providers close one that gets no audio (Deepgram after 10 s); caller audio is kept meanwhile and sent first. Any STT stream the provider closes is replaced when the next caller audio arrives. Ring time does not count towards `max_call_duration_s`. Test: a 25 s ring before answer produces no prompt. |
+| E1 **Done** | **Hold the idle clock until answered and media is ready.** The monitor loop sends no prompts until `session.answered_at` (epoch seconds) is set by `session.mark_answered()`: the transport calls it on `sip.callStatus=="active"`, and the first inbound media does it for web/inbound calls. Outbound sessions are built with `await_answer=True`, which also holds the greeting and drops early media; audio alone never counts as an answer there. If the status is not `active` within 45 s of the worker being ready (`ANSWER_TIMEOUT_S` in `worker/line.py`), or the line closes first, the worker deletes the room and reports `not-answered`. `mark_answered()` calls `mark_agent_active()`. The STT socket is opened at the answer too, in parallel with the greeting, because providers close one that gets no audio (Deepgram after 10 s); caller audio is kept meanwhile and sent first. Any STT stream the provider closes is replaced when the next caller audio arrives. Ring time does not count towards `max_call_duration_s`. Test: a 25 s ring before answer produces no prompt. |
 | E2 **Done** | **Non-overridable honesty rule.** `build_system_prompt` appends a final `# Non-negotiable` section *after* `extra_context` and operator text: "Never claim to be human; if asked, say you are an AI assistant. Never invent facts; offer to confirm and call back." Tests assert it is the last section, even when the operator prompt contradicts it. Text added mid-call (`add_system_note()`, language directives) goes above it through `append_to_prompt()`. |
 | E3 **Done** | **Per-source variable coercion before merge.** `_contact_variables()`, CSV/implicit variables and per-call variables are each coerced before merging (`merge_variables()`). Today a single bad source poisons the whole merge. |
 | E4 **Done** | **Inbound variables.** `resolve_inbound` builds variables from the coerced `config.variables` (it currently reads raw contact fields after validation). |
@@ -126,8 +126,8 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise, including a token with no `azp`. **Done (W0-2).** |
 | D1 | **Alembic in production.** The production boot gate requires `alembic_version == head`. The stamp-and-verify procedure for the live database is in §16.3. CI runs `alembic check`. |
 | L1–L3 | Dial only through the brief dialer (interim: commit `queued` before dialing). Double-dial paths are closed (§5). `contacts.resolve` uses a SAVEPOINT or `ON CONFLICT`. |
-| L6 | **SIP outcomes.** The journalled dial (§5.2) maps `sip_status_code` from `wait_until_answered=True`: 486/600 → `busy`; 408/480/487/timeout → `no_answer`; anything else → `failed`. The worker also reports `call_started` / `not_answered`, so outcomes survive a scheduler restart. |
-| L8 | **Call end.** `call_ended` is sent immediately with an ack. Fallback is HTTP POST with 1/3/9 s retries, then a spool file on volume `worker-spool`. Finalise is one-way (§5.7). |
+| L6 | **SIP outcomes.** The journalled dial (§5.2) maps `sip_status_code` from `wait_until_answered=True`: 486/600 → `busy`; 408/480/487/timeout → `no_answer`; 603/607/608 → `declined`, which is never redialled; a 487 is our own hang-up and never replaces another outcome; anything else → `failed` (`core/briefs/outcome.py`). The worker also reports `started` / `not-answered`, so outcomes survive a scheduler restart. It only knows LiveKit's disconnect reason, and `USER_REJECTED` covers both busy and declined, so it says `declined` and the SIP code corrects it. |
+| L8 | **Call end.** As soon as the call ends, before anything that waits, the worker writes the report to a spool file on volume `worker-spool`, then POSTs it with 1/3/9 s retries and deletes the file on a 2xx, which the control plane sends only after its commit. A later worker drains what is left, for up to 3 days. Finalise is one-way (§5.7). |
 | L10 | **Time zones.** API inputs must be `AwareDatetime`. The profile tz comes from the browser at first login; the workspace tz defaults from it. |
 | L11 **Done** | Record STT cost in metrics, by audio streamed (`cost.stt`, `stt_audio_s`). |
 
@@ -380,7 +380,7 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
    - Calls without a brief (legacy `launch()`, web, inbound) get a plan from `services/plans.py`, with `direction` set. `POST /internal/v1/numbers/inbound/resolve` returns `{call_id, call_token, plan}` to save a round trip.
    - A worker that cannot get a plan, or gets one setting a field it does not support, reports the call failed and deletes the room so nobody is left in silence.
    - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
-4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `guards`, `tools` or `transfer_targets` are still refused.
+4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker spools its report, then deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `guards`, `tools` or `transfer_targets` are still refused.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
 ```
@@ -449,6 +449,10 @@ For each brief, inside `with_scope(ws)`:
 | 4 | Before SIP | Persist `sip_requested_at`; state `sip_requested`. **From here the attempt is "possibly dialed"** and is never re-dialed. |
 | 5 | `create_sip_participant(wait_until_answered=True, ringing_timeout=30s)` | Called **once, never retried.** Persist `sip_call_id` and the outcome (`answered`, or busy/no_answer/failed with the code). On non-answer, delete the room. |
 
+The dial uses a LiveKit client with `failover=False`: by default the SDK repeats a request up to three times on LiveKit Cloud, and a repeated step 5 rings twice. A 5xx or a lost connection without a SIP code in step 5 leaves the attempt `sip_requested` and the room in place: the phone may have been answered.
+
+**Interim dialer (W0-3, until F2).** `launch()` writes the call (`queued`), a one-attempt brief and a `call.dial` job in one transaction; `scheduler/dialer.py` claims it, asks the gate and dials. The loops run inside the control plane (`BACKGROUND_LOOPS`). A call queued for over an hour fails as `expired`. `ended_reason` `unknown_outcome` and `blocked` are never retried.
+
 The worker independently reports `call_started` (answered) or `not_answered{reason, sip.callStatus}`. It exits if `sip.callStatus` is not `active` within 45 s. Whichever outcome report arrives first wins; the other is a no-op.
 
 ### 5.3 Crash recovery (reconciler)
@@ -486,6 +490,7 @@ The dialer's background task also checks `cancelled_at` while the phone is ringi
 | `none` | any | Write the record. |
 | `reconciled` | `reported` | **Upgrade:** fill transcript and metrics, increment `analysis_rev`, re-enqueue analysis. |
 | `reported` | `reported` | No-op. |
+| `reported`, not answered | `reconciled` with a SIP code | Only the status and code are corrected (busy, declined or no answer). |
 | any | `reconciled` | Never overwrites `reported`. |
 
 Usage is upserted per `call_id` with **absolute** values. `on_complete` runs once per brief.
@@ -602,7 +607,7 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 **Rate limits.** Postgres fixed window. Client IP per §9.2.
 
 ### 6.8 No-bypass tests
-- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. LiveKit's own dial helpers are banned too, and `launch()`, `launch_batch()` and `retry_failed()` get no new callers. Temporary exceptions: `services/calls.py` and today's callers of those three (W0-3, then F2).
+- AST scan (`scripts/lint_bans.py`): a SIP dial appears only in `telephony.py`, a SIP transfer only in `telephony.py` / `transport.py`. `place_call` callers are only `control_plane/scheduler/dialer.py` and `control_plane/sim/`. `issue_permit` is called only by the gate. LiveKit's own dial helpers are banned too, and `launch()`, `launch_batch()` and `retry_failed()` get no new callers. Temporary exceptions: today's callers of those three (F2).
 - Permits: forged, expired, replayed (second consume returns 0 rows) and phone-mismatch cases are all refused.
 - Property test: every dial-capable API produces an audit row.
 - Race test: `fire_now` and `dial_loop` run concurrently on two briefs of one workspace at cap−1 → exactly one dial.
@@ -920,7 +925,7 @@ All routes are under `/api/v1` except `/internal`.
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|ended\|disclosure-completed` S†; `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 

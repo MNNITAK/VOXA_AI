@@ -99,7 +99,7 @@ def attempt(clock, plan: CallPlan | None = None):
         (Outcome.VOICEMAIL, AttemptState.ANSWERED, "answered", 200),
         (Outcome.BUSY, AttemptState.ENDED, "busy", 486),
         (Outcome.NO_ANSWER, AttemptState.ENDED, "no_answer", 480),
-        (Outcome.REJECTED, AttemptState.ENDED, "failed", 603),
+        (Outcome.REJECTED, AttemptState.ENDED, "declined", 603),
         (Outcome.PROVIDER_ERROR, AttemptState.ENDED, "failed", 503),
     ],
 )

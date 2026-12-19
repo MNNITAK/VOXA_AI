@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -29,8 +31,10 @@ from tests.test_engine import (  # noqa: F401 - _clean_state is an autouse fixtu
     wait_for,
 )
 from worker import agent as worker
+from worker import line as worker_line
 from worker import transport as lk
 from worker.bridge import ControlPlaneClient
+from worker.delivery import Delivery
 
 GREETING = "Hello, this is a test."
 DISCLOSURE = "This is an AI assistant calling for Asha."
@@ -74,8 +78,9 @@ class FakeRoom(rtc.EventEmitter):
         callee.attributes[STATUS] = status
         self.emit("participant_attributes_changed", {STATUS: status}, callee)
 
-    def leave(self) -> None:
+    def leave(self, reason: int | None = None) -> None:
         _, callee = self.remote_participants.popitem()
+        callee.disconnect_reason = reason
         self.emit("participant_disconnected", callee)
 
 
@@ -111,7 +116,8 @@ class FakeAudioSource:
 class FakeReporter:
     results: list[dict] = []
 
-    def __init__(self, *_args, **_kwargs) -> None: ...
+    def __init__(self, *_args, delivery, **_kwargs) -> None:
+        self.delivery = delivery
 
     async def _nothing(self, *_args) -> None: ...
 
@@ -119,6 +125,7 @@ class FakeReporter:
 
     async def report_call_ended(self, _call_id, result) -> None:
         self.results.append(result)
+        await self.delivery.send("c1", "t", "ended", result)
 
 
 class Call:
@@ -126,6 +133,10 @@ class Call:
 
     def __init__(self, monkeypatch, direction: str, **plan) -> None:
         self.room = FakeRoom()
+        #: ``(kind, body)`` of every report the control plane was sent.
+        self.reports: list[tuple[str, dict]] = []
+        self._spool = tempfile.TemporaryDirectory()
+        self.spool = Path(self._spool.name)
         self.deleted: list[str] = []
         self.sessions: list = []
         self.inbound = direction == "inbound"
@@ -147,8 +158,11 @@ class Call:
 
         async def delete_room(request):
             self.deleted.append(request.room)
+            if self.room.remote_participants:
+                asyncio.get_running_loop().call_soon(self.room.leave, rtc.DisconnectReason.ROOM_DELETED)
             self.played_at_hangup = FakeAudioSource.played_ms
             self.reported_at_hangup = bool(FakeReporter.results)
+            self.spooled_at_hangup = self.spooled()
 
         async def nothing(*_args, **_kwargs):
             return None
@@ -168,6 +182,13 @@ class Call:
             "ControlPlaneClient",
             lambda url, token: ControlPlaneClient(
                 url, token, transport=httpx.MockTransport(self._control_plane)
+            ),
+        )
+        monkeypatch.setattr(
+            worker,
+            "Delivery",
+            lambda url, token, _dir: Delivery(
+                url, token, self.spool, transport=httpx.MockTransport(self._control_plane)
             ),
         )
         monkeypatch.setattr(lk.rtc, "AudioStream", FakeAudioStream)
@@ -191,8 +212,23 @@ class Call:
             return httpx.Response(200, json={"credentials": keys})
         if path == "/numbers/inbound/resolve":
             return httpx.Response(200, json={"plan": self.plan, "call_token": "t"})
+        if request.method == "POST":
+            kind = path.removeprefix("/calls/c1/")
+            assert kind in ("started", "not-answered", "heartbeat", "ended")
+            self.reports.append((kind, json.loads(request.content)))
+            return httpx.Response(200, json={"status": "recorded"})
         assert path == "/calls/c1/plan"
         return httpx.Response(200, json=self.plan)
+
+    def spooled(self) -> list[str]:
+        return sorted(p.name for p in self.spool.glob("*"))
+
+    @property
+    def final(self) -> tuple[str, dict]:
+        """The one report that ends the call."""
+        (report,) = [r for r in self.reports if r[0] in ("ended", "not-answered")]
+        assert self.spooled() == []
+        return report
 
     @property
     def session(self):
@@ -212,8 +248,9 @@ class Call:
 
     @property
     def result(self) -> dict:
-        (result,) = FakeReporter.results
-        return result
+        kind, body = self.final
+        assert kind == "ended"
+        return body
 
 
 def spoken(text: str) -> bool:
@@ -300,7 +337,7 @@ async def test_an_answer_the_listener_never_hears_about_still_counts(monkeypatch
 
 @pytest.mark.parametrize("status", ["ringing", None, "nobody joined"])
 async def test_a_call_that_never_becomes_active_fails_in_bounded_time(monkeypatch, caplog, status):
-    monkeypatch.setattr(worker, "ANSWER_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(worker_line, "ANSWER_TIMEOUT_S", 0.5)
     call = Call(monkeypatch, "outbound")
     if status != "nobody joined":
         # Audio flows throughout. It must not be taken for an answer.
@@ -311,10 +348,11 @@ async def test_a_call_that_never_becomes_active_fails_in_bounded_time(monkeypatc
     assert fakes.FakeTTS.spoken == []
     assert call.session.answered_at is None
     assert call.deleted == ["call-x"]  # hangs up on whoever is there
-    assert call.result["status"] == "failed"
+    kind, body = call.final
+    assert (kind, body["reason"]) == ("not-answered", "timeout")
+    assert call.spooled_at_hangup == ["c1.not-answered.json"]
     seen = "ringing" if status == "ringing" else "never reported"
-    assert f"sip.callStatus: {seen}" in call.result["error"]
-    assert "not answered within" in caplog.text
+    assert f"not answered (timeout; sip.callStatus: {seen})" in caplog.text
 
 
 async def test_a_callee_who_declines_is_not_a_completed_call(monkeypatch):
@@ -324,12 +362,13 @@ async def test_a_callee_who_declines_is_not_a_completed_call(monkeypatch):
         await asyncio.sleep(0.2)
         call.room.join({STATUS: "ringing"}, audio=False)
         await asyncio.sleep(0.2)
-    assert call.result["status"] == "failed"
-    assert "before it was answered (sip.callStatus: ringing)" in call.result["error"]
+        call.room.leave(rtc.DisconnectReason.USER_REJECTED)
+    kind, body = call.final
+    assert (kind, body["reason"]) == ("not-answered", "USER_REJECTED")
 
 
 async def test_the_answer_timeout_leaves_an_answered_call_alone(monkeypatch):
-    monkeypatch.setattr(worker, "ANSWER_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(worker_line, "ANSWER_TIMEOUT_S", 0.5)
     call = Call(monkeypatch, "outbound")
     call.room.join({STATUS: "active"})
     async with call.running() as task:
@@ -382,7 +421,8 @@ async def test_the_callee_is_hung_up_on_once_the_closing_line_has_played(monkeyp
     assert spoken(CLOSING)
     assert call.deleted == ["call-x"]
     assert call.played_at_hangup >= call.session._pushed_audio_ms - 20
-    assert not call.reported_at_hangup, "the analysis must not keep the callee waiting"
+    assert not call.reported_at_hangup, "a slow control plane must not keep the callee waiting"
+    assert call.spooled_at_hangup == ["c1.ended.json"], "the report is safe before the room goes"
     assert call.result["status"] == "completed"
 
 
@@ -393,6 +433,7 @@ async def test_a_session_that_cannot_start_hangs_up_while_ringing(monkeypatch):
     call = Call(monkeypatch, "outbound", agent_config=config.model_dump(mode="json"))
     call.room.join({STATUS: "ringing"})
     await ended_by_the_engine(call)
+    # One report: the room going away must not make it "not answered" as well.
     assert call.deleted == ["call-x"] and call.result["status"] == "failed"
 
 
@@ -423,6 +464,31 @@ async def test_a_transferred_caller_is_left_alone(monkeypatch, accepted):
     await steering
     assert call.deleted == ([] if accepted else ["call-x"])
     assert call.result["status"] == ("transferred" if accepted else "completed")
+
+
+async def test_a_room_that_cannot_be_deleted_does_not_hold_up_the_report(monkeypatch):
+    monkeypatch.setattr(worker, "DELETE_ROOM_S", 0.1)
+    monkeypatch.setattr(worker_line, "ANSWER_TIMEOUT_S", 0.3)
+    call = Call(monkeypatch, "outbound")
+    call.room.join({STATUS: "ringing"})
+
+    async def hang(_request):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker.api.LiveKitAPI(), "room", SimpleNamespace(delete_room=hang))
+    await ended_by_the_engine(call)
+    assert call.final[0] == "not-answered"
+
+
+async def test_an_answered_call_reports_when(monkeypatch):
+    call = Call(monkeypatch, "outbound")
+    call.room.join({STATUS: "active"})
+    async with call.running():
+        assert await wait_for(lambda: spoken(GREETING))
+    (started,) = [body for kind, body in call.reports if kind == "started"]
+    # Epoch seconds, by the same clock as the engine's.
+    assert call.result["answered_at"] == started["answered_at"]
+    assert started["answered_at"] == pytest.approx(call.session.answered_at, abs=1)
 
 
 async def test_the_plans_time_limit_applies(monkeypatch):

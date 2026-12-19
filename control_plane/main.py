@@ -7,6 +7,7 @@ Run with::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
@@ -19,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from control_plane.api.registry import mount_routers
 from control_plane.auth import get_auth_provider
 from control_plane.db.session import dispose_db, init_db
+from control_plane.scheduler.loop import run_background
 from control_plane.services.telephony import telephony
 from control_plane.services.users import SignupRefused
 from control_plane.tenancy.guard import CrossTenantReference
@@ -72,9 +74,19 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     for problem in settings.validate_for_runtime():
         logger.warning("configuration: %s", problem)
 
+    stop = asyncio.Event()
+    background: asyncio.Task[None] | None = None
+    if settings.background_loops:
+        # TEMPORARY(F2): moves to the scheduler process. Started outside any
+        # request, so it carries no tenant scope.
+        background = asyncio.create_task(run_background(stop), name="background")
+
     logger.info("control plane ready on %s:%s", settings.api_host, settings.api_port)
     yield
 
+    stop.set()
+    if background is not None:
+        await asyncio.gather(background, return_exceptions=True)
     await telephony.aclose()
     if provider := get_auth_provider():
         await provider.close()

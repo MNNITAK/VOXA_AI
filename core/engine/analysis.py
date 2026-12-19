@@ -13,7 +13,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from core.config.enums import CallOutcome, CaptureType, Sentiment
+from core.config.enums import CallOutcome, CaptureType, Sentiment, Speaker
 from core.config.schemas import AgentConfig, CaptureField
 from core.providers.base import Message
 from core.providers.chain import ProviderChainRuntime
@@ -75,21 +75,31 @@ def _extraction_spec(fields: list[CaptureField]) -> str:
     return "\n".join(lines)
 
 
-async def analyse_call(
-    llm_chain: ProviderChainRuntime[Any],
-    config: AgentConfig,
-    transcript: str,
-    *,
-    max_tokens: int = 500,
-) -> dict[str, Any]:
-    """Summarise and classify a finished call."""
-    if not transcript.strip():
-        return _empty("no conversation took place")
+def transcript_text(transcript: list[dict[str, Any]]) -> str:
+    """A stored transcript as the flat text the model reads.
 
+    The same layout as ``ConversationContext.transcript_text``, from the
+    serialised entries on the call record.
+    """
+    lines = []
+    for entry in transcript:
+        speaker, text = entry.get("speaker"), str(entry.get("text") or "")
+        if speaker == Speaker.TOOL or not text:
+            continue
+        label = "Agent" if speaker == Speaker.AGENT else "Caller"
+        suffix = " [interrupted]" if entry.get("interrupted") else ""
+        lines.append(f"{label}: {text}{suffix}")
+    return "\n".join(lines)
+
+
+def analysis_request(
+    config: AgentConfig, transcript: str, *, max_tokens: int = 500
+) -> tuple[list[dict[str, Any]], int]:
+    """``(messages, max_tokens)`` for analysing one call."""
     fields = list(config.capture_fields)
     prompt = _PROMPT.format(
         goal=config.goal or "General conversation.",
-        transcript=transcript[:12_000],  # long calls: the tail matters most
+        transcript=transcript[-12_000:],  # long calls: the tail matters most
         outcomes=", ".join(f'"{o.value}"' for o in CallOutcome),
         sentiments=", ".join(f'"{s.value}"' for s in Sentiment),
         extracted_spec=_extraction_spec(fields),
@@ -99,14 +109,32 @@ async def analyse_call(
     # different subsets because one hit the token ceiling is exactly the kind
     # of silent inconsistency this feature exists to remove.
     budget = max(max_tokens, 300 + 60 * len(fields))
+    return [
+        {"role": "system", "content": "You output only valid JSON."},
+        {"role": "user", "content": prompt},
+    ], budget
+
+
+async def analyse_call(
+    llm_chain: ProviderChainRuntime[Any],
+    config: AgentConfig,
+    transcript: str,
+    *,
+    max_tokens: int = 500,
+) -> dict[str, Any]:
+    """Summarise and classify a finished call on a given provider chain.
+
+    The control plane does this in its ``call.analyze`` job instead, through
+    the metered client.
+    """
+    if not transcript.strip():
+        return _empty("no conversation took place")
+    messages, budget = analysis_request(config, transcript, max_tokens=max_tokens)
 
     try:
         result = await llm_chain.execute(
             lambda provider, link: provider.generate(
-                [
-                    Message(role="system", content="You output only valid JSON."),
-                    Message(role="user", content=prompt),
-                ],
+                [Message(**message) for message in messages],
                 temperature=0.0,
                 max_tokens=budget,
             ),
@@ -116,10 +144,10 @@ async def analyse_call(
         logger.warning("post-call analysis failed: %s", exc)
         return _empty(f"analysis unavailable: {exc}")
 
-    return _parse(result.value.text, fields)
+    return parse_analysis(result.value.text, list(config.capture_fields))
 
 
-def _parse(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
+def parse_analysis(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
     """Extract the JSON object, tolerating markdown fences and preamble."""
     match = _JSON_BLOCK.search(raw or "")
     if not match:

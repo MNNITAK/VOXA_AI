@@ -175,6 +175,8 @@ async def start_campaign(
     campaign = await require_scoped(session, Campaign, campaign_id)
     if campaign.status == CampaignStatus.COMPLETED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "campaign is already complete")
+    if campaign.status == CampaignStatus.PAUSED:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "campaign is paused; resume it first")
 
     now = datetime.now(timezone.utc)
     limit = batch_size or campaign.concurrency
@@ -188,7 +190,10 @@ async def start_campaign(
                 (CampaignContact.next_attempt_at.is_(None))
                 | (CampaignContact.next_attempt_at <= now),
             )
+            .order_by(CampaignContact.created_at, CampaignContact.id)
             .limit(limit)
+            # A second click waits for nothing and finds these taken.
+            .with_for_update(skip_locked=True)
         )
     ).scalars().all()
 
@@ -197,7 +202,8 @@ async def start_campaign(
             await session.execute(
                 select(func.count(CampaignContact.id)).where(
                     CampaignContact.campaign_id == campaign_id,
-                    CampaignContact.status == CallStatus.QUEUED,
+                    # A call in progress may still come back for a retry.
+                    CampaignContact.status.in_((CallStatus.QUEUED, CallStatus.DIALING)),
                 )
             )
         ).scalar_one()
@@ -219,8 +225,10 @@ async def start_campaign(
                 overrides=campaign.overrides,
                 campaign_id=campaign.id,
                 attempt=contact.attempts + 1,
+                priority=call_service.PRIORITY_BULK,
             )
-            contact.status = call.status
+            # Not `queued`, which means "waiting to be picked by this query".
+            contact.status = CallStatus.DIALING
             contact.last_call_id = call.id
             results.append({"phone_number": contact.phone_number, "call_id": call.id})
         except (NotFound, ValueError, TelephonyError) as exc:

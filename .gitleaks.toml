@@ -22,8 +22,20 @@ regexes = [
   # Placeholder provider keys built from the alphabet, e.g.
   # "sk-test-abcdefghijklmnop1234", "sk-proj-abcdefghijklmnop9876".
   '''^sk-[a-z]+-abcdefghijklmnop[0-9]*$''',
+  # Made-up Razorpay key ids in earlier versions of a connector test.
+  '''^rzp_live_abcdef12$''',
+  '''^rzp_(live|test)_platform1$''',
+  # Counting string used as a fake webhook secret.
+  '''^0123456789abcdef$''',
 ]
 
 [[allowlists]]
 description = "This file quotes the fake fixture values above"
 paths = ['''^\.gitleaks\.toml$''']
+
+[[allowlists]]
+description = "Code, not a credential: the argument after call_token in Line(...)"
+condition = "AND"
+paths = ['''^worker/agent\.py$''']
+regexTarget = "secret"
+regexes = ['''^dialled=plan\.direction$''']

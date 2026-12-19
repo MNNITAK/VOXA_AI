@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from typing import Any
 
 from livekit import agents, api, rtc
@@ -33,7 +34,6 @@ from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig, merge_variables
 from core.config.settings import get_settings
-from core.engine.analysis import analyse_call
 from core.engine.session import VoiceSession
 from core.providers.registry import (
     ChainedCredentialResolver,
@@ -42,6 +42,8 @@ from core.providers.registry import (
 )
 from core.utils.logging import configure_logging
 from worker.bridge import ControlPlaneClient, ControlPlaneError
+from worker.delivery import Delivery, start_drainer
+from worker.line import SIP_STATUS, Line
 from worker.reporter import MonitorReporter
 from worker.transport import LiveKitTransport
 
@@ -50,16 +52,12 @@ logger = logging.getLogger("worker")
 #: Grace period after the caller hangs up, so the tail of the last sentence and
 #: the final metrics are not lost.
 SHUTDOWN_GRACE_S = 2.0
+#: How long the last voice-activity trace may hold up the call record.
+FINAL_TRACE_S = 5.0
 
 
-#: How long a dialled phone may go without being answered, counted from when the
-#: worker is ready. Longer than the dial's own 30 s ringing timeout
-#: (ARCHITECTURE §5.2), so it only ends calls nothing else has ended.
-ANSWER_TIMEOUT_S = 45.0
-
-
-class NotAnswered(Exception):
-    """A call we dialled ended, or ran out of time, before it was answered."""
+#: Deleting a room must not hold up the report for longer than this.
+DELETE_ROOM_S = 5.0
 
 
 class CannotRun(Exception):
@@ -183,9 +181,11 @@ async def _prepare(
 async def _delete_room(lkapi: api.LiveKitAPI, name: str) -> None:
     """Hang up on everybody in the room."""
     try:
-        await lkapi.room.delete_room(api.DeleteRoomRequest(room=name))
+        await asyncio.wait_for(
+            lkapi.room.delete_room(api.DeleteRoomRequest(room=name)), DELETE_ROOM_S
+        )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("room %s: could not be deleted: %s", name, exc)
+        logger.warning("room %s: could not be deleted: %r", name, exc)
 
 
 async def _abandon(ctx: agents.JobContext, lkapi: api.LiveKitAPI, reason: str) -> None:
@@ -231,8 +231,14 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     )
 
     # -- monitoring --------------------------------------------------------
+    delivery = Delivery(control_plane_url, settings.service_token, settings.worker_spool_dir)
+    line = Line(ctx.room, delivery, call_id, call_token, dialled=plan.direction == "outbound")
+    line.start()
     reporter = MonitorReporter(
-        control_plane_url, service_token=settings.service_token, call_token=call_token
+        control_plane_url,
+        service_token=settings.service_token,
+        call_token=call_token,
+        delivery=delivery,
     )
     await reporter.start()
 
@@ -269,7 +275,6 @@ async def entrypoint(ctx: agents.JobContext) -> None:
 
     status = CallStatus.COMPLETED
     error: str | None = None
-    room_deleted = False
 
     try:
         await transport.start()
@@ -279,11 +284,10 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         caller_gone = asyncio.create_task(transport.wait_for_caller_hangup())
         engine_done = asyncio.create_task(_wait_until_closed(session))
 
-        ending = {caller_gone, engine_done}
+        unanswered = asyncio.create_task(line.wait_unanswered())
+        ending = {caller_gone, engine_done, unanswered}
 
         try:
-            if plan.direction == "outbound":
-                await _wait_until_answered(session, transport, ending)
             done, _ = await asyncio.wait(ending, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in ending:
@@ -296,71 +300,92 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         else:
             status = session.status
 
-    except NotAnswered as exc:
-        logger.error("call %s: %s; hanging up", call_id, exc)
-        status = CallStatus.FAILED
-        error = str(exc)
-        # At once: somebody may be on the line after all, hearing nothing.
-        await _delete_room(lkapi, ctx.room.name)
-        room_deleted = True
-
     except Exception as exc:  # noqa: BLE001
         logger.exception("call %s: failed", call_id)
         status = CallStatus.FAILED
         error = str(exc)
 
     finally:
-        # The engine has drained its closing line; this covers what is still
-        # queued in LiveKit (``TARGET_QUEUE_MS``).
-        await asyncio.sleep(SHUTDOWN_GRACE_S)
-        # We ended the call, so hang up on the other side too, and before the
-        # analysis, which can take half a minute. Not after a transfer: then the
-        # caller is talking to somebody else.
-        if not (room_deleted or transport.caller_gone or session.transferred):
-            await _delete_room(lkapi, ctx.room.name)
-        result = await _finalise(session, config, status=status, error=error)
-
-        await transport.aclose()
-        await session.aclose()
-
-        # Trace first: the call-ended message is what removes the call from
-        # the live monitor, and a trace that arrives after that has nowhere to
-        # attach. Suppressed separately so a failed upload cannot stop the
-        # durable call record from being written.
-        with contextlib.suppress(Exception):
-            await reporter.report_vad_final(session)
-
-        with contextlib.suppress(Exception):
-            await reporter.report_call_ended(call_id, result)
-        await reporter.aclose()
-        with contextlib.suppress(Exception):
-            await lkapi.aclose()
-
-        logger.info(
-            "call %s: ended (%s, %.1fs, $%.4f)",
-            call_id,
-            status,
-            session.metrics.duration_s,
-            session.metrics.cost.total,
+        await _wind_down(
+            session, transport, line, reporter, delivery, lkapi, status=status, error=error
         )
 
 
-async def _wait_until_answered(
-    session: VoiceSession, transport: LiveKitTransport, ending: set[asyncio.Task[Any]]
+async def _wind_down(
+    session: VoiceSession,
+    transport: LiveKitTransport,
+    line: Line,
+    reporter: MonitorReporter,
+    delivery: Delivery,
+    lkapi: api.LiveKitAPI,
+    *,
+    status: str,
+    error: str | None,
 ) -> None:
-    """Return once the call is answered; raise if it ends or times out before that."""
-    answered = asyncio.create_task(session.wait_answered())
-    try:
-        done, _ = await asyncio.wait(
-            {answered, *ending}, timeout=ANSWER_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED
+    """Report the call and close everything.
+
+    livekit-agents cancels this 15 s after the room is gone, so the report goes to
+    disk before anything that waits. If it is cut short, a later worker sends it.
+    """
+    call_id = line.call_id
+    ended_at = time.time()
+    # Decided once: deleting the room below makes a phone that still rings look
+    # like one nobody answered, and only one kind of report may go out.
+    not_answered = line.failure is not None
+
+    def final_record() -> dict[str, Any]:
+        record = _finalise(session, status=status, error=error)
+        return {**record, "answered_at": line.answered_at, "ended_at": ended_at}
+
+    if not_answered:
+        line.hold_not_answered()
+        logger.warning(
+            "call %s: not answered (%s; %s: %s)",
+            call_id, line.failure, SIP_STATUS, transport.sip_status or "never reported",
         )
-    finally:
-        answered.cancel()
-    status = f"sip.callStatus: {transport.sip_status or 'never reported'}"
-    if not done:
-        raise NotAnswered(f"not answered within {ANSWER_TIMEOUT_S:.0f} s ({status})")
-    if session.answered_at is None and transport.caller_gone:
-        raise NotAnswered(f"the line closed before it was answered ({status})")
+        # At once: somebody may be on the line after all, hearing nothing. The
+        # dialer deletes the room too, if it is alive.
+        await _delete_room(lkapi, line.room.name)
+    else:
+        delivery.hold(call_id, line.call_token, "ended", final_record())
+
+    # The engine has drained its closing line; this covers what is still queued
+    # in LiveKit (``TARGET_QUEUE_MS``). It also gives the dialer's SIP code, which
+    # says why nobody answered, time to arrive first.
+    await asyncio.sleep(SHUTDOWN_GRACE_S)
+    # We ended the call, so hang up on the other side too. Not after a transfer:
+    # then the caller is talking to somebody else.
+    if not (not_answered or transport.caller_gone or session.transferred):
+        await _delete_room(lkapi, line.room.name)
+    result = final_record()
+
+    await transport.aclose()
+    await session.aclose()
+
+    # Trace first: the call-ended message is what removes the call from
+    # the live monitor, and a trace that arrives after that has nowhere to
+    # attach. Suppressed separately so a failed upload cannot stop the
+    # durable call record from being written.
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(reporter.report_vad_final(session), FINAL_TRACE_S)
+
+    with contextlib.suppress(Exception):
+        if not_answered:
+            await line.report_not_answered()
+        else:
+            await reporter.report_call_ended(call_id, result)
+    await line.aclose()
+    await reporter.aclose()
+    with contextlib.suppress(Exception):
+        await lkapi.aclose()
+
+    logger.info(
+        "call %s: ended (%s, %.1fs, $%.4f)",
+        call_id,
+        status,
+        session.metrics.duration_s,
+        session.metrics.cost.total,
+    )
 
 
 async def _wait_until_closed(session: VoiceSession) -> None:
@@ -376,27 +401,13 @@ def _find_caller(room: rtc.Room) -> str | None:
     return None
 
 
-async def _finalise(
-    session: VoiceSession,
-    config: AgentConfig,
-    *,
-    status: str,
-    error: str | None,
-) -> dict[str, Any]:
-    """Build the durable call record, including post-call analysis."""
+def _finalise(session: VoiceSession, *, status: str, error: str | None) -> dict[str, Any]:
+    """Build the durable call record.
+
+    Without the summary: the control plane analyses the transcript afterwards,
+    so a slow model cannot hold up, or lose, the record itself.
+    """
     session.metrics.finalise()
-    transcript_text = session.context.transcript_text()
-
-    analysis: dict[str, Any] = {}
-    if transcript_text.strip():
-        try:
-            analysis = await asyncio.wait_for(
-                analyse_call(session.llm_chain, config, transcript_text), timeout=35.0
-            )
-        except Exception as exc:  # noqa: BLE001
-            # Analysis is a nicety; the call record itself is not.
-            logger.warning("call %s: post-call analysis failed: %s", session.call_id, exc)
-
     metrics = session.metrics.summary()
     metrics["providers"] = {
         "stt": session.stt_chain.active_provider,
@@ -409,13 +420,6 @@ async def _finalise(
         "transcript": [entry.to_dict() for entry in session.context.transcript],
         "events": [event.to_dict() for event in session.events.history()],
         "metrics": metrics,
-        "summary": analysis.get("summary"),
-        "outcome": analysis.get("outcome"),
-        "sentiment": analysis.get("sentiment"),
-        "extracted": {
-            **(analysis.get("extracted") or {}),
-            **({"follow_up": analysis["follow_up"]} if analysis.get("follow_up") else {}),
-        },
         "error": error,
         "language": session.context.active_language,
     }
@@ -448,6 +452,11 @@ def main() -> None:
 
     # Importing registers every provider adapter.
     import core.providers  # noqa: F401
+
+    # Reports that did not get through, from this worker or one before it.
+    start_drainer(
+        Delivery(_control_plane_url(settings), settings.service_token, settings.worker_spool_dir)
+    )
 
     # livekit-agents reads its connection details from the process environment
     # by default. Ours come from .env via pydantic-settings, which never touches

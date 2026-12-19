@@ -58,7 +58,8 @@ python-dateutil==4.0.0
 
 # --- media transport (worker only) -----------------------------------------
 livekit>=0.17
-livekit-api>=0.8
+# 2.0.1: dials need `failover=False` (the SDK would repeat them) and SIP codes.
+livekit-api>=2.0.1
 livekit-agents>=0.12
 
 # --- simulated calls -------------------------------------------------------
