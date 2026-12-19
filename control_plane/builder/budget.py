@@ -12,6 +12,7 @@ from typing import Any, Literal, NoReturn
 
 from sqlalchemy import select, update
 
+from control_plane.builder.usage import CutOff, ask
 from control_plane.db.models import SimRun
 from control_plane.db.session import session_scope
 from control_plane.metering import llm
@@ -80,20 +81,25 @@ class RunBudget:
                 require_tenant_scope(), self.pool, model=get_settings().builder_llm, purpose="builder.check"
             )
             try:
-                async with asyncio.timeout(ANSWER_S):
-                    result = await client.generate(messages, **options)
+                result = await ask(client, messages, timeout_s=ANSWER_S, **options)
+            except CutOff as exc:
+                await self._spent(exc.cost_usd)
+                raise
             except llm.BudgetExceeded as exc:
                 logger.info("quality check %s stopped: %s", self.run_id, exc)
                 self._stop("daily_budget")
-            self.call_usd += result.cost_usd
-            self._dearest = max(self._dearest, result.cost_usd)
-            async with session_scope() as session:
-                await session.execute(
-                    update(SimRun)
-                    .where(SimRun.id == self.run_id)
-                    .values(cost_usd=SimRun.cost_usd + result.cost_usd, updated_at=system_clock.now())
-                )
+            await self._spent(result.cost_usd)
             return result
+
+    async def _spent(self, cost_usd: float) -> None:
+        self.call_usd += cost_usd
+        self._dearest = max(self._dearest, cost_usd)
+        async with session_scope() as session:
+            await session.execute(
+                update(SimRun)
+                .where(SimRun.id == self.run_id)
+                .values(cost_usd=SimRun.cost_usd + cost_usd, updated_at=system_clock.now())
+            )
 
     async def _check(self) -> None:
         if self.stopped:

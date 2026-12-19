@@ -155,6 +155,19 @@ class MeteredLLM:
             return PLATFORM_WORKSPACE_ID
         return self.scope.workspace_id
 
+    def _model(self) -> tuple[str, str, str]:
+        return (self.model or get_settings().analysis_llm).partition(":")
+
+    def estimate(
+        self, messages: list[dict[str, Any]], *, max_tokens: int, tools: list[dict[str, Any]] | None = None
+    ) -> float:
+        """USD a request may cost at most. Also what one without a reported usage is charged."""
+        provider, _, model = self._model()
+        prompt_bytes = len(json.dumps([messages, tools or []], ensure_ascii=False).encode())
+        return get_class(Modality.LLM, provider).info.pricing_for(model or None).cost(
+            Usage(prompt_tokens=int(prompt_bytes / _BYTES_PER_TOKEN), completion_tokens=max_tokens)
+        )
+
     async def generate(
         self,
         messages: list[dict[str, Any]],
@@ -177,14 +190,9 @@ class MeteredLLM:
         :class:`BudgetExceeded` without calling the provider when the estimate
         does not fit.
         """
-        provider, _, model = (self.model or get_settings().analysis_llm).partition(":")
+        provider, _, model = self._model()
         pricing = get_class(Modality.LLM, provider).info.pricing_for(model or None)
-        prompt_bytes = len(json.dumps([messages, tools or []], ensure_ascii=False).encode())
-        estimate = pricing.cost(
-            Usage(
-                prompt_tokens=int(prompt_bytes / _BYTES_PER_TOKEN), completion_tokens=max_tokens
-            )
-        )
+        estimate = self.estimate(messages, max_tokens=max_tokens, tools=tools)
         await self._check_budget(estimate)
 
         request_id = request_id or self.new_request_id()
