@@ -34,6 +34,9 @@ _EMBEDDING = tuple(
     ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")
 )
 
+#: Replaces the network in tests.
+_transport: httpx.AsyncBaseTransport | None = None
+
 
 class UnsafeURL(ValueError):
     """The URL may not be called. The message is safe to show its owner."""
@@ -126,7 +129,7 @@ async def post(
         pinned = parsed.copy_with(host=address)
         host_header = parsed.netloc.decode("ascii")
         async with httpx.AsyncClient(
-            transport=transport, follow_redirects=False, trust_env=False, timeout=timeout_s
+            transport=transport or _transport, follow_redirects=False, trust_env=False, timeout=timeout_s
         ) as client:
             request = client.build_request(
                 "POST",

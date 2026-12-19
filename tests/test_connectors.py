@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 
 from control_plane.connectors import audit, executor, oauth, registry
 from control_plane.connectors.base import Connector, ConnectorTool, ProviderUnauthorized, RiskTier, ToolResult
-from control_plane.connectors.oauth import OAuth2Connector
+from control_plane.connectors.oauth2 import OAuth2Connector
 from control_plane.connectors.schema import InvalidArguments, validate
 from control_plane.db.models import (
     Call,

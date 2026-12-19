@@ -232,7 +232,7 @@ async def _decide(
         return deny("invalid_arguments", f"The request was not valid: {exc}. Correct it and try again.", "failed")
     if account.status == accounts.ERROR:
         return deny("needs_reconnect", reconnect_text(bound), "failed")
-    if not bound.connector.configured():
+    if not bound.connector.configured(account):
         return deny("not_configured", f"{bound.connector.name} is not set up on this platform yet.", "failed")
 
     if decision.verdict is policy.Verdict.CONFIRM:
@@ -368,7 +368,10 @@ async def run_tool(
             ctx.http = http
             result = await _attempt(bound, args, ctx, http)
             reason = None if result.ok else (result.error or "tool_error")
-            health = None if result.ok else "The last action did not succeed."
+            if not result.ok and args is not None:
+                # An ordinary "no such place" says nothing about the connection.
+                return result, reason
+            health = None if result.ok else "The last test did not succeed."
     except (ProviderUnauthorized, ReconnectRequired):
         # fresh_credentials() has already marked a dead grant; a refused API
         # key or a blocked bot is only known here.

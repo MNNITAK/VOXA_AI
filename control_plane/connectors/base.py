@@ -26,6 +26,7 @@ EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 
 if TYPE_CHECKING:
     import httpx
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from control_plane.db.models import ConnectorAccount
 
@@ -172,8 +173,11 @@ class Connector(ABC):
         the fixed tools, or ``[]`` when every tool depends on an account.
         """
 
-    def configured(self) -> bool:
-        """Whether the platform has the app-level credentials this needs (§7.1)."""
+    def configured(self, account: ConnectorAccount | None = None) -> bool:
+        """Whether the platform has the app-level credentials this needs (§7.1).
+
+        ``account`` may bring its own, which makes the platform's unnecessary.
+        """
         return True
 
     async def connect(self, ctx: OAuthContext, fields: dict[str, Any]) -> Connection:
@@ -186,6 +190,9 @@ class Connector(ABC):
     async def on_connected(self, ctx: ConnectorContext) -> dict[str, Any]:
         """Settings to add after an OAuth connection, e.g. the id of a file it created."""
         return {}
+
+    async def on_removed(self, session: AsyncSession, account: ConnectorAccount) -> None:
+        """Forget copies of the account's details kept elsewhere. Same transaction as the removal."""
 
     async def test(self, ctx: ConnectorContext) -> ToolResult:
         """``POST /connectors/{id}/test``: a cheap authenticated probe."""

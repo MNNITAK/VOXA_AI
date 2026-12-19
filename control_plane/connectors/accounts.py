@@ -158,7 +158,10 @@ async def remove(session: AsyncSession, account_id: str) -> ConnectorAccount | N
     ).scalar_one_or_none()
     if account is None:
         return None
-    connector = registry.available(account.connector_id)
+    adapter = registry.get(account.connector_id)  # even if its flag is off now
+    connector = adapter() if adapter else None
+    if connector is not None:
+        await connector.on_removed(session, account)
     if connector is not None and connector.max_accounts > 1:
         # Its tool names are gone with it. A later account of the same name must
         # not inherit "auto".
