@@ -425,6 +425,17 @@ async def test_a_transferred_caller_is_left_alone(monkeypatch, accepted):
     assert call.result["status"] == ("transferred" if accepted else "completed")
 
 
+async def test_the_plans_time_limit_applies(monkeypatch):
+    long, short = build_config(max_call_duration_s=600), build_config(max_call_duration_s=40)
+    for config, expected in ((long, 60), (short, 40)):
+        fakes.reset_fakes()
+        call = Call(monkeypatch, "web", agent_config=config.model_dump(mode="json"), max_duration_s=60)
+        call.room.join({})
+        async with call.running():
+            assert await wait_for(lambda: call.sessions)
+            assert call.session.config.max_call_duration_s == expected
+
+
 async def test_key_presses_reach_the_idle_clock_without_the_digit(monkeypatch):
     call = Call(monkeypatch, "web")
     caller = call.room.join({})

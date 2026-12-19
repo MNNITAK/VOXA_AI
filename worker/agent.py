@@ -165,6 +165,7 @@ async def _prepare(
         config = AgentConfig.model_validate(plan.agent_config)
         if plan.variables:
             config.variables = merge_variables(config.variables, plan.variables)
+        config.max_call_duration_s = min(config.max_call_duration_s, plan.max_duration_s)
         if plan.first_message is not None:
             config.first_message = plan.first_message
         return plan, call_token, config, await client.fetch_credentials()
