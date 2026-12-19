@@ -526,7 +526,8 @@ async def test_a_late_report_upgrades_a_reconciled_call_without_counting_twice()
     )
     assert call.transcript == TRANSCRIPT and attempt.state == "ended"
     assert (call.analysis_rev, call.analysis_status) == (1, "pending")
-    assert await ledger(call_id) == {"calls": 1, "seconds": Decimal("42.5"), "usd": Decimal("0.0314")}
+    # Nobody knows how long the line stayed open, so what was kept for it stands.
+    assert await ledger(call_id) == {"calls": 1, "seconds": 300, "usd": Decimal("0.15")}
     campaign, contact = await campaign_rows(campaign_id)
     assert (contact.attempts, contact.status, campaign.completed_contacts) == (1, "completed", 1)
     async with system_session() as session:

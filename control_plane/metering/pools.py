@@ -243,13 +243,15 @@ async def reserve_call(
         )
 
 
-async def booked(session: AsyncSession, source_id: str) -> float:
-    """What the ledger holds for this call, in USD."""
+async def booked(
+    session: AsyncSession, source_id: str, category: UsageCategory = UsageCategory.USD
+) -> float:
+    """What the ledger holds for this call."""
     found = await session.execute(
         select(func.coalesce(func.sum(UsageLedger.amount), 0)).where(
             UsageLedger.source_id == source_id,
             UsageLedger.source_kind.in_([UsageSourceKind.CALL, UsageSourceKind.WEB_CALL]),
-            UsageLedger.category == UsageCategory.USD,
+            UsageLedger.category == category,
         )
     )
     return float(found.scalar_one())

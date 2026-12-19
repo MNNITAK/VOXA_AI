@@ -446,9 +446,33 @@ async def test_a_lost_browser_call_keeps_its_booking(sandbox, livekit):
     await edit_call(call_id, status="in_progress", started_at=NOW, answered_at=NOW)
     await finalise(sandbox, call_id, ended_at=NOW + timedelta(minutes=2), **LOST)
     assert await ledger(usd_of=call_id) == pytest.approx(0.15)
-    # Its report arrives after all.
+    # Its report arrives after all. The line may have been open for longer than it says.
     await finalise(sandbox, call_id, status="completed", metrics={"duration_s": 60, "cost": {"total": 0.02}})
-    assert await ledger(usd_of=call_id) == pytest.approx(0.03)
+    assert await ledger(usd_of=call_id) == pytest.approx(0.15)
+
+
+async def test_a_late_report_never_lowers_what_was_settled(sandbox):
+    """The worker stopped at 100 s and could not say so; the room was open until 335 s."""
+    await sandbox.ask(sandbox.own_phone, state=AttemptState.ANSWERED)
+    (call_id,) = sandbox.asked
+    await edit_call(call_id, started_at=NOW, answered_at=NOW)
+    await finalise(sandbox, call_id, ended_at=NOW + timedelta(seconds=335), **LOST)
+    assert await ledger(usd_of=call_id) == pytest.approx(0.1675)
+    report = {"status": "completed", "ended_at": NOW + timedelta(seconds=100)}
+    await finalise(sandbox, call_id, metrics={"duration_s": 100, "cost": {"total": 0.02}}, **report)
+    assert await ledger(usd_of=call_id) == pytest.approx(0.1675)
+    assert await ledger(category="seconds") == 335
+
+
+async def test_a_call_costs_as_long_as_the_line_was_open(sandbox):
+    """Whatever the worker measured: the carrier charges from the answer to the end."""
+    await sandbox.ask(sandbox.own_phone, state=AttemptState.ANSWERED)
+    (call_id,) = sandbox.asked
+    await edit_call(call_id, started_at=NOW, answered_at=NOW)
+    await finalise(
+        sandbox, call_id, status="completed", metrics={"duration_s": 60}, ended_at=NOW + timedelta(seconds=180)
+    )
+    assert await ledger(usd_of=call_id) == pytest.approx(0.09)
 
 
 @pytest.mark.parametrize("state,answered", [(AttemptState.ANSWERED, True), (AttemptState.SIP_REQUESTED, False)])
@@ -497,7 +521,8 @@ async def test_a_report_without_a_price_is_charged_by_the_minute(sandbox):
     await sandbox.ask(sandbox.own_phone, state=AttemptState.ANSWERED)
     (call_id,) = sandbox.asked
     await edit_call(call_id, started_at=NOW, answered_at=NOW)
-    await finalise(sandbox, call_id, status="completed", metrics={"duration_s": 120})
+    end = NOW + timedelta(seconds=120)
+    await finalise(sandbox, call_id, status="completed", metrics={"duration_s": 120}, ended_at=end)
     assert await ledger(usd_of=call_id) == pytest.approx(0.06)
 
 

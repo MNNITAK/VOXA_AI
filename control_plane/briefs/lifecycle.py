@@ -313,7 +313,7 @@ async def finalise(
         )
     await settle.settle(session, call, attempt, brief, answered=answered, now=now)
     unresolved = ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
-    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, now=now)
+    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, settled=not first, now=now)
     await disclosure.settle(session, call, attempt, at=now)
     await _advance_campaign(session, call, brief, first=first, now=now)
     await update_contact(session, call, count=first)
@@ -459,14 +459,26 @@ async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | 
     return UsagePool.APPROVED if trust == TrustLevel.APPROVED else UsagePool.SANDBOX
 
 
+def _line_open(call: Call) -> float:
+    """How long the carrier charges for: at least as long as the worker measured."""
+    since = call.answered_at
+    if since is None and call.direction != CallDirection.OUTBOUND:
+        since = call.started_at
+    if since is None or call.ended_at is None:
+        return call.duration_s or 0.0
+    return max(call.duration_s or 0.0, (call.ended_at - since).total_seconds())
+
+
 async def _record_usage(
     session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, unresolved: bool = False,
-    now: datetime,
+    settled: bool = False, now: datetime,
 ) -> None:
     """Absolute values, so a replayed or upgraded record never counts twice.
 
     Only a call that certainly did not happen, or certainly was not answered, gives
     its booking back. ``unresolved``: the reporter does not know how it ended.
+    ``settled``: the ledger holds what the reconciler charged; a late report can only
+    raise that, since the line may have been open after the worker had stopped.
     """
     if attempt is not None:
         happened = AttemptState(attempt.state).possibly_dialed
@@ -477,7 +489,7 @@ async def _record_usage(
         await pools.release(session, call.id, kinds=(UsageSourceKind.CALL, UsageSourceKind.WEB_CALL))
         return
     talked = answered or call.direction != CallDirection.OUTBOUND
-    seconds = (call.duration_s or 0.0) if talked or unresolved else 0.0
+    seconds = _line_open(call) if talked or unresolved else 0.0
     refused = attempt is not None and attempt.refused_at is not None and not answered
     # The worker knows neither what the carrier charges nor every provider's price,
     # so its figure can only raise the cost.
@@ -485,6 +497,9 @@ async def _record_usage(
     unknown = not call.metrics and (talked or unresolved)
     if unknown and (booked := await pools.booked(session, call.id)) and booked >= cost:
         return  # nobody measured it, so what was booked stands
+    if settled:
+        seconds = max(seconds, await pools.booked(session, call.id, UsageCategory.SECONDS))
+        cost = max(cost, await pools.booked(session, call.id))
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (
