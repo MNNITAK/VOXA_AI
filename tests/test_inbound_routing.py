@@ -212,8 +212,9 @@ async def test_a_user_whose_assistant_is_gone_is_unknown(client):
 
 async def test_the_pin_opens_the_assistant_at_the_users_expense(client):
     phone = local()
-    person, _ = await user_with(f"+91{phone}")
+    person, _ = await user_with(f"+91{phone}", timezone="Asia/Dubai")
     ringing = await ring(client, await did(), f"0{phone}")
+    assert ringing["plan"]["timezone"] == "Asia/Kolkata", "where they live is theirs to know"
     wrong = await enter(client, ringing, "111222")
     assert (wrong["ok"], wrong["retry"], wrong["plan"], wrong["context"]) == (False, True, None, None)
     assert (await call_of(ringing)).call_metadata["plan"] == ringing["plan"]
@@ -222,6 +223,7 @@ async def test_the_pin_opens_the_assistant_at_the_users_expense(client):
     assert right["ok"] and "Asha Rao" in right["context"]
     plan = right["plan"]
     assert plan["guards"] == {} and plan["call_id"] == ringing["call_id"]
+    assert plan["timezone"] == "Asia/Dubai"
     assert plan["agent_config"]["goal"] == SECRET and "opt_out" in tools(plan)
     assert plan["max_duration_s"] == plan["agent_config"]["max_call_duration_s"] == 600
     call = await call_of(ringing)

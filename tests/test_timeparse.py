@@ -31,6 +31,13 @@ CLEAR = [
     ("two hours from now", "12-16 17:10", None),
     ("in 1 hour and 15 minutes", "12-16 16:25", None),
     ("in two and a half hours", "12-16 17:40", None),
+    ("in an hour and a half", "12-16 16:40", None),
+    ("in one hour and a half", "12-16 16:40", None),
+    ("in two hours and a quarter", "12-16 17:25", None),
+    ("in one and a half hours", "12-16 16:40", None),
+    ("in 1.5 hours", "12-16 16:40", None),
+    ("7 pm no 8 pm", "12-16 20:00", None),
+    ("friday 18 december at 5 pm", "12-18 17:00", None),
     ("10 minutes later", "12-16 15:20", None),
     ("next Friday 5pm", "12-25 17:00", None),
     ("this friday at 5 p.m.", "12-18 17:00", None),
@@ -89,6 +96,12 @@ CLEAR = [
     ("dhai ghante me", "12-16 17:40", None),
     ("sadhe teen ghante baad", "12-16 18:40", None),
     ("ek ghanta bees minute baad", "12-16 16:30", None),
+    ("dedh ghanta", "12-16 16:40", None),
+    ("dhai ghante", "12-16 17:40", None),
+    ("saadhe teen ghante", "12-16 18:40", None),
+    ("ek ghanta aur aadha baad", "12-16 16:40", None),
+    ("kal subah 7 baje nahi 8 baje", "12-17 08:00", None),
+    ("subah 11 baje, din mein", "12-17 11:00", None),
     ("do din baad subah 8 baje", "12-18 08:00", None),
     ("ek hafte baad shaam 5 baje", "12-23 17:00", None),
     ("shukravaar ko subah 10 baje", "12-18 10:00", None),
@@ -116,6 +129,8 @@ CLEAR = [
     ("कल सुबह साढ़े सात बजे", "12-17 07:30", None),
     ("आज शाम छह बजे", "12-16 18:00", None),
     ("आज रात ग्यारह बजे", "12-16 23:00", None),
+    ("साढ़े तीन घंटे बाद", "12-16 18:40", None),
+    ("कल सुबह सात बजे नहीं आठ बजे", "12-17 08:00", None),
     ("परसों दोपहर दो बजे", "12-18 14:00", None),
     ("बीस मिनट बाद", "12-16 15:30", None),
     ("आधे घंटे में", "12-16 15:40", None),
@@ -168,6 +183,14 @@ def test_unclear_phrases_say_so(phrase, expected):
 @pytest.mark.parametrize("phrase", [
     "", "milk", "doodh lana hai", "jaldi", "every hour", "har ghante", "every 10 minutes", "31 february 5 pm",
     "45/13 at 7 am", "2020-01-01 at 7 am", "every month at 7 am", "in 0 minutes", "दूध लाना", "call 9876543210",
+    # only part of it is understood
+    "in an hour and a bit", "in an hour and 20", "in 2-3 hours", "5-10 minute baad", "2 3 ghante baad",
+    "an hour before 5 pm", "in 2.30 hours", "10 minute nahi 20 minute baad", "tomorrow in 20 minutes",
+    "in an hour at 5 pm",
+    # two times, and no telling which
+    "kal subah 7 ya 8 baje", "7 baje ya 8 baje", "kal 5-6 baje", "subah 7 baje shaam 8 baje", "7 am or 7 pm",
+    "8 baje, 7 baje nahi", "kal ya parso subah 7 baje", "monday or tuesday at 7 am", "kal subah 5 6 baje",
+    "friday 19 december 5 pm",
 ])
 def test_what_is_no_time_is_none(phrase):
     assert _read(phrase) is None

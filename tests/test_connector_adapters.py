@@ -124,9 +124,10 @@ def test_the_catalog_matches_the_architecture():
 )
 def test_every_write_reads_back_every_argument(tool: ConnectorTool):
     args = {k: _sample(v) for k, v in tool.parameters["properties"].items()}
+    found = ([("distinctive", None)], True)  # the reminder that reminder.cancel names
     if "when" in args:
         args["when"] = "tomorrow at 7 pm"
-    spoken = tool.readback_at(args, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en"))
+    spoken = tool.readback_at(args, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))
     if not tool.tier.requires_readback:
         assert spoken is None
         return

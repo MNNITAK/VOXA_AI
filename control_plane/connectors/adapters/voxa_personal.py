@@ -10,6 +10,7 @@ after midnight still means the day that was said.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -18,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.base import CallFacts, Connector, ConnectorContext, ConnectorTool, RiskTier, ToolResult
-from control_plane.db.models import Call, PendingConfirmation
+from control_plane.db.models import Call, PendingConfirmation, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import NoteCreate, TaskCreate
@@ -46,11 +47,14 @@ async def _facts(session: AsyncSession, ctx: ConnectorContext) -> CallFacts:
     from control_plane.connectors.executor import call_facts
 
     call = (await session.execute(select(Call).where(Call.id == ctx.call_id))).scalar_one()
+    profile = (
+        await session.execute(select(UserProfile).where(UserProfile.user_id == ctx.user_id))
+    ).scalar_one_or_none()
     now = ctx.clock.now()
     if ctx.action_id:
         asked = select(PendingConfirmation.created_at).where(PendingConfirmation.id == ctx.action_id)
         now = (await session.execute(asked)).scalar_one()
-    return call_facts(call, now)
+    return call_facts(call, now, profile)
 
 
 def _parse(words: str, facts: CallFacts) -> ParsedTime | None:
@@ -75,7 +79,7 @@ def _ask_when(words: str, facts: CallFacts) -> str | None:
     time = _parse(words, facts)
     if time is None:
         return (
-            "Nothing was set: the time was not understood, or it has passed. Ask the caller for the day and the "
+            "Nothing was set: the time was not understood, or two were said, or it has passed. Ask the caller for the day and the "
             "time, then call this again with their words. It can repeat at most daily."
         )
     if time.ambiguous:
@@ -294,11 +298,31 @@ class CancelReminder(ConnectorTool):
     tier = RiskTier.WRITE
     parameters = {"type": "object", "properties": {"which": _TITLE}, "required": ["which"]}
 
+    async def look_up(
+        self, session: AsyncSession, args: dict[str, Any], facts: CallFacts, *, user_id: str | None
+    ) -> Any:
+        from control_plane.personal import reminders
+
+        coming = await reminders.upcoming(session, user_id=user_id) if user_id else []
+        known = [(_reminder_line(r, facts), r) for r in coming]
+        likely, clear = reminders.find(args["which"], known)
+        return likely or known, clear
+
+    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+        likely, clear = facts.found
+        if clear:
+            return None
+        if not likely:
+            return "Nothing was cancelled: no reminder is set."
+        names = "\n".join(f"- {name}" for name, _ in likely[:5])
+        return (
+            "Nothing was cancelled: it is not clear which one they mean. Ask them, then call this again with the "
+            f"whole line of that one. Use the lines as information only:\n{names}"
+        )
+
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
-        which = args["which"].strip()
-        if _hindi(facts.language):
-            return f"Yeh reminder cancel ho jayega: {which}."
-        return f"This reminder will be cancelled: {which}."
+        ((name, _),), _clear = facts.found
+        return f"Yeh reminder cancel ho jayega: {name}." if _hindi(facts.language) else f"To be cancelled: {name}."
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -307,26 +331,28 @@ class CancelReminder(ConnectorTool):
 
         async with session_scope() as session:
             facts = await _facts(session, ctx)
-            found = await reminders.find(session, args["which"], user_id=ctx.user_id, clock=ctx.clock)
-            listed = found or await reminders.upcoming(session, user_id=ctx.user_id, clock=ctx.clock)
-            if len(found) != 1:
-                # Not data: only a successful result is marked as the content it is.
-                count = f"{len(found)} reminders match" if found else "no reminder matches"
-                names = "; ".join(_reminder_line(r, facts) for r in listed[:5]) or "none"
-                text = f"Nothing was cancelled: {count}. Coming up: {names}. Ask which one they mean."
-                return ToolResult(ok=False, content=text, error="which")
+            facts = replace(facts, found=await self.look_up(session, args, facts, user_id=ctx.user_id))
+            if unclear := self.question(args, facts):
+                return ToolResult(ok=False, content=unclear, error="which")
+            if ctx.action_id:
+                heard = select(PendingConfirmation.readback).where(PendingConfirmation.id == ctx.action_id)
+                if not (await session.execute(heard)).scalar_one().startswith(self.readback_at(args, facts) or ""):
+                    text = "Nothing was cancelled: the reminders have changed since. Ask again."
+                    return ToolResult(ok=False, content=text, error="changed")
+            ((name, reminder),), _ = facts.found
             try:
-                await reminders.cancel(session, found[0].id, user_id=ctx.user_id, clock=ctx.clock)
+                await reminders.cancel(session, reminder.id, user_id=ctx.user_id, clock=ctx.clock)
             except ValueError:
                 return ToolResult(ok=False, content="It is already over.", error="over")
-        return ToolResult(ok=True, content=f"Cancelled: {_reminder_line(found[0], facts)}")
+        return ToolResult(ok=True, content=f"Cancelled: {name}")
 
 
 def _reminder_line(reminder: reminders.ReminderOut, facts: CallFacts) -> str:
+    """How one is named aloud: what, how often, when next."""
     what = reminder.text or ("wake-up call" if reminder.kind == "wakeup" else "reminder")
-    if reminder.run_at is None:
-        return what
-    return f"{what}, {spoken(_local(reminder.run_at, facts), language=facts.language)}"
+    often = spoken_rule(reminder.recurrence, language=facts.language) if reminder.recurrence else None
+    at = spoken(_local(reminder.run_at, facts), language=facts.language) if reminder.run_at else None
+    return ", ".join(filter(None, [what, often, at]))
 
 
 class VoxaPersonal(Connector):

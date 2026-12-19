@@ -14,6 +14,9 @@ Newest first.
 - Times in the caller's own words, in Hindi, English and Hinglish. The assistant reads
   the full date and time back, and sets the call only after a yes.
 - In a browser call with their own assistant, a signed-in user is known as its owner.
+- "Seven" is seven in the zone of the user's profile, and a zone other than India's is
+  said. A time that is only partly understood, or said twice, is asked about. Cancelling
+  a reminder names it with its time first, and asks when several could be meant.
 
 ### Added (P1b phone verification call)
 - `POST /personal/phones/{id}/verify` calls the number and speaks a code twice, in the
