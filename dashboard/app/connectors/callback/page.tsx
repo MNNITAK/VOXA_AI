@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Card, Spinner } from "@/components/ui";
+import { ButtonLink, Card, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 
 type Outcome =
@@ -18,6 +18,7 @@ type Outcome =
  * the session and browser that started it.
  */
 export default function ConnectorCallbackPage() {
+  const t = useTranslations("p2.callback");
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const started = useRef(false);
 
@@ -33,7 +34,7 @@ export default function ConnectorCallbackPage() {
 
     const finish = state
       ? api.connectors.completeOAuth(state, params.get("code"))
-      : Promise.reject(new Error("This link is incomplete. Please connect again."));
+      : Promise.reject(new Error(t("incomplete")));
     finish.then(
       (done) =>
         setOutcome({
@@ -45,34 +46,32 @@ export default function ConnectorCallbackPage() {
       (error: unknown) =>
         setOutcome({
           ok: false,
-          message: error instanceof Error ? error.message : "Connecting failed. Please try again.",
+          message: error instanceof Error ? error.message : t("failed"),
         }),
     );
-  }, []);
+  }, [t]);
 
   return (
     <>
-      <PageHeader title="Connect an account" />
+      <PageHeader title={t("title")} />
       <Card className="p-5 text-sm">
         {outcome === null ? (
           <p role="status" className="flex items-center gap-2">
-            <Spinner /> Finishing the connection…
+            <Spinner /> {t("finishing")}
           </p>
         ) : outcome.ok ? (
           <div role="status" className="space-y-2">
-            <p>Connected: {outcome.connected.join(", ")}.</p>
+            <p>{t("connected", { names: outcome.connected.join(", ") })}</p>
             {outcome.declined.length > 0 && (
-              <p>
-                Not connected, because its permission was left unticked: {outcome.declined.join(", ")}.
-                You can connect it later.
-              </p>
+              <p>{t("declined", { names: outcome.declined.join(", ") })}</p>
             )}
-            <Link href={outcome.back} className="underline">
-              Continue
-            </Link>
+            <ButtonLink href={outcome.back}>{t("continue")}</ButtonLink>
           </div>
         ) : (
-          <p role="alert">{outcome.message}</p>
+          <div className="space-y-3">
+            <p role="alert">{outcome.message}</p>
+            <ButtonLink href="/connectors">{t("back")}</ButtonLink>
+          </div>
         )}
       </Card>
     </>

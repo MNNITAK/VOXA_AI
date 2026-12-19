@@ -144,19 +144,29 @@ async def execute(
 
 
 async def confirm(
-    call_id: str, call_token: str | None, confirmation_token: str, reply: str, *, clock: Clock = system_clock
+    call_id: str,
+    call_token: str | None,
+    confirmation_token: str,
+    reply: str,
+    *,
+    waited_s: float | None = None,
+    clock: Clock = system_clock,
 ) -> Answer:
-    """Record the caller's own words after the read-back. Only a clear yes confirms."""
+    """Record the caller's own words after the read-back. Only a clear yes confirms.
+
+    ``waited_s``: how long ago the read-back ended, which only the worker knows.
+    """
     call = await live_call(call_id, call_token)
     answer = classify(reply)
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
         async with session_scope() as session:
             now = clock.now()
             pending = await confirmations.find(session, call_id=call.id, token=confirmation_token, now=now)
-            if pending is None:
+            if pending is None or (answer is not Answer.NO and confirmations.too_late(pending, waited_s, now)):
                 raise CallRefused(409, "Nothing is waiting for confirmation.")
             if answer is Answer.YES:
                 pending.confirmed_at = now
+                pending.expires_at = now + confirmations.TTL
             elif answer is Answer.NO:
                 pending.consumed_at = now
             else:

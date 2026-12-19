@@ -49,15 +49,15 @@ async def _search(ctx: ConnectorContext, query: str) -> list[dict[str, Any]]:
     return people
 
 
-def _best(people: list[dict[str, Any]], asked: str) -> list[dict[str, Any]]:
+def _named(people: list[dict[str, Any]], asked: str) -> list[dict[str, Any]]:
+    """Those who bear the name. The rest were found by an address or a company."""
     words = asked.casefold().split()
     exact = [p for p in people if p["name"].casefold().split() == words]
     if exact and len(words) > 1:
         return exact  # a full name; "Rahul" alone may still be any Rahul
-    named = [
+    return [
         p for p in people if all(any(part.startswith(w) for part in p["name"].casefold().split()) for w in words)
     ]
-    return named or people
 
 
 def _line(person: dict[str, Any]) -> str:
@@ -85,9 +85,17 @@ class ResolveContact(ConnectorTool):
             # Google searches a cache that an empty query fills.
             await _search(ctx, "")
             people = await _search(ctx, args["name"])
-        people = _best(people, args["name"])
+        found, people = people, _named(people, args["name"])
         if not people:
-            return ToolResult(ok=True, data={"candidates": []}, content="Nobody by that name is in the contacts.")
+            content = "Nobody by that name is in the contacts."
+            if 0 < len(found) <= MAX_CANDIDATES:
+                # priya@example.com may be anybody's. No candidate, so nothing is sent by mistake.
+                lines = "\n".join(_line(p) for p in found)
+                content += (
+                    " The name did not match, only an address or another detail did. Say so, and ask whether "
+                    f"one of these is meant before you use any of them:\n{lines}"
+                )
+            return ToolResult(ok=True, data={"candidates": []}, content=content)
         if len(people) > MAX_CANDIDATES:
             return ToolResult(
                 ok=True, data={"candidates": []},

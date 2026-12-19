@@ -857,6 +857,11 @@ async def test_spotify(provider):  # noqa: F811
         _, queued = await run_confirmed(client, call, "spotify.queue", {"query": "kun"})
         assert queued["status"] == "ok" and provider.requests[-1].url.params["uri"] == "spotify:track:1"
         assert (await run_confirmed(client, call, "spotify.pause"))[1]["content"] == "Spotify is paused."
+        state["play"] = httpx.Response(503)
+        assert (await run_confirmed(client, call, "spotify.play", {"query": "kun"}))[1]["status"] == "unknown"
+        provider.handler = lambda request: httpx.Response(503)  # the search: nothing can have played
+        assert (await run_confirmed(client, call, "spotify.play", {"query": "kun"}))[1]["status"] == "failed"
+        provider.handler = handler
         for response, words in (
             (httpx.Response(404, json={"error": {"reason": "NO_ACTIVE_DEVICE"}}), "No Spotify device"),
             (httpx.Response(403, json={"error": {"reason": "PREMIUM_REQUIRED"}}), "Premium"),

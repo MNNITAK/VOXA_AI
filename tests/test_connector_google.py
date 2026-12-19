@@ -370,6 +370,25 @@ async def test_free_busy_says_when_and_never_what(provider):  # noqa: F811
         assert "not free" in (await run_confirmed(client, other, "calendar.create_event", slot))[1]["content"]
 
 
+async def test_a_failed_look_at_the_calendar_is_not_called_a_booking(provider):  # noqa: F811
+    async with http_client() as client:
+        fake, person = await connected(provider, client, ["gcal"])
+        plan = {"agent_config": {"third_party_tools": ["calendar.create_event"]}}
+        stranger = await new_call(person, principal="third_party", call_metadata={"plan": plan})
+
+        def broken(method):
+            def handler(request):
+                return httpx.Response(503) if request.method == method else fake(request)
+            return handler
+
+        provider.handler = broken("GET")
+        _, result = await run_confirmed(client, stranger, "calendar.create_event", MEETING)
+        assert result["status"] == "failed" and "may have" not in result["content"]
+        provider.handler = broken("POST")
+        _, result = await run_confirmed(client, stranger, "calendar.create_event", MEETING)
+        assert result["status"] == "unknown" and "may have" in result["content"]
+
+
 async def test_a_calendar_with_too_much_in_it_is_never_called_free(provider):  # noqa: F811
     async with http_client() as client:
         fake, person = await connected(provider, client, ["gcal"])
@@ -417,6 +436,18 @@ async def test_one_match_is_given_and_several_are_asked_about(provider):  # noqa
         # The contacts are the owner's alone.
         stranger = await new_call(person, principal="third_party")
         assert (await run(client, stranger, "contact.resolve", {"name": "Rahul"}))["status"] == "denied"
+
+
+async def test_an_address_that_holds_the_name_is_not_the_person(provider):  # noqa: F811
+    amit = person_named("Amit Shah", "+919800000005", "amit@priya.example")
+    async with http_client() as client:
+        fake, person = await connected(provider, client, ["gcontacts"], people=[amit])
+        call = await new_call(person)
+        only = (await run(client, call, "contact.resolve", {"name": "Priya"}))["content"]
+        assert "name did not match" in only and "ask" in only and "Amit Shah" in only
+        fake.people.append(person_named("Priya Nair", "+919800000006"))
+        both = (await run(client, call, "contact.resolve", {"name": "Priya"}))["content"]
+        assert "Priya Nair" in both and "Amit" not in both
 
 
 async def test_a_cold_search_is_tried_again(provider):  # noqa: F811

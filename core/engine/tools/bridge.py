@@ -61,7 +61,11 @@ class ToolBackend(Protocol):
         self, tool: str, arguments: dict[str, Any], confirmation_token: str | None = None
     ) -> dict[str, Any]: ...
 
-    async def confirm_tool(self, confirmation_token: str, reply: str) -> str: ...
+    async def confirm_tool(
+        self, confirmation_token: str, reply: str, waited_s: float | None = None
+    ) -> str:
+        """``waited_s``: since the read-back ended."""
+        ...
 
     async def submit_pin(self, digits: str) -> dict[str, Any]: ...
 
@@ -244,8 +248,9 @@ class ConnectorBridge:
             if pending.overlapped or pending.stale:
                 return self._repeat_question()
             return WAITING  # not heard or not answered yet, so not an attempt
+        waited_s = max(0.0, self._clock() - pending.delivered_at)
         try:
-            answer = await self._backend.confirm_tool(pending.token, " ".join(pending.replies))
+            answer = await self._backend.confirm_tool(pending.token, " ".join(pending.replies), waited_s)
         except Exception as exc:  # noqa: BLE001 - judging an answer does nothing yet, so it can be repeated
             logger.warning("confirmation not checked: %s", type(exc).__name__)
             if getattr(exc, "status", None) == 409 and self.wants(pending.id):
