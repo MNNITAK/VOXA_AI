@@ -4,6 +4,19 @@ Newest first.
 
 ## Unreleased
 
+### Added (B6 scheduled intent calls)
+- Lists of people to call, each with their own purpose, details, limits and time, from a form or
+  a CSV. An entry is a call brief, dialled by the scheduler behind the gate. The same list or
+  entry sent twice adds nobody twice; failed entries can be called again, each once.
+- engine: a guard reads every sentence before it is spoken and stops a price past the limit,
+  an agreement to one, a forbidden phrase and any request for a card number, PIN or OTP. After
+  a call the captured price, promises and the transcript are checked again; a breach alarms the owner.
+- **Changed:** price calls note the last offer and close a deal only if the owner allowed it.
+  Payment reminders cannot mention police, courts or other threats.
+- **Deploy the worker before the control plane:** older workers refuse plans with the new guards.
+- api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
+- dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
+
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
   ready the caller is to buy; fixed weights turn that into a score of 0 to 100

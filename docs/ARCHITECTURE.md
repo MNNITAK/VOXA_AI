@@ -386,7 +386,7 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
    - Calls without a brief (legacy `launch()`, web, inbound) get a plan from `services/plans.py`, with `direction` set. `POST /internal/v1/numbers/inbound/resolve` returns `{call_id, call_token, plan}` to save a round trip.
    - A worker that cannot get a plan, or gets one setting a field it does not support, reports the call failed and deletes the room so nobody is left in silence.
    - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
-4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker spools its report, then deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `guards`, `tools` or `transfer_targets` are still refused.
+4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker spools its report, then deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `tools` or `transfer_targets`, or guards it cannot enforce (`confirm_actions=False`, an unreadable price), are still refused.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
 ```
@@ -1015,6 +1015,7 @@ All routes are under `/api/v1` except `/internal`.
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
 | personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); deferred U; `POST /personal/telegram/link` U |
 | leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) |
+| intent calls | `GET/POST /intent-batches` U; `GET /intent-batches/{id}`, `POST /intent-batches/{id}/entries\|start\|cancel\|rerun-failed` U; `GET/PUT /intent-batches/entries/{id}` U; `POST /intent-batches/import`, `GET /intent-batches/template` U (B6). Single entries: `/briefs/{id}/…` |
 | knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
 | builder | `GET /builder/templates`, `/builder/personas` U; `POST /builder/draft` U; `GET/POST /builder/quality-checks` U; `GET /builder/quality-checks/{id}`, `POST …/cancel` U (B2) |
 | numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
@@ -1176,7 +1177,7 @@ A schema may change while its feature is being built; its file says who owns it.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks, connectors, tool policies or notices, though their APIs are done (P2, B6, B7).
+- `snooze` (P5) is not among the builtins. B6's page shows its own lists, not every brief. There are no pages yet for webhooks, connectors, tool policies or notices, though their APIs are done (P2, B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 

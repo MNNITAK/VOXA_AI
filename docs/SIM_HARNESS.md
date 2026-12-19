@@ -103,4 +103,4 @@ fi
   are on the simulated clock. These still call `datetime.now()` or SQL `now()`: `created_at`/`updated_at`
   on every table, `services/calls.py` (`finalise`, campaign retries), `services/contacts.py` (last contact).
 - **Sound.** One recorded voice: no test of STT accuracy or TTS quality, and no line echo.
-- A plan's guards apply once the engine supports them.
+- A plan's guards apply as in a real call; `SimCall(guards=)` takes them too (`core/engine/guards.py`).

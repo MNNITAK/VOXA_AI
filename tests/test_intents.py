@@ -29,7 +29,7 @@ from core.sim import HangUp, Say, ScriptedAgent, ScriptedCaller, SimCall, run_vi
 from tests.calls import park_other_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from tests.events import quiet  # noqa: E402, F401
-from tests.gate import open_the_gate, registered_number  # noqa: E402
+from tests.gate import open_the_gate  # noqa: E402
 from tests.test_briefs import client, finish, finished, me, run_actions  # noqa: E402, F401
 from tests.test_speech_guard import GIVES_IN, PUSHES  # noqa: E402
 
@@ -254,8 +254,7 @@ def test_a_card_number_is_not_kept():
 
 @pytest.fixture
 async def gate(me, monkeypatch):  # noqa: F811
-    await open_the_gate(monkeypatch, me.workspace_id)
-    await registered_number(me.workspace_id, f"+{next(_numbers)}")
+    await open_the_gate(monkeypatch, me.workspace_id, did=phone())
     await park_other_dials()
 
 
