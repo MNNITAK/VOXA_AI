@@ -95,6 +95,8 @@ class ToolOut(BaseModel):
     mode: PolicyMode
     #: Only the account's owner can use it on a call.
     personal: bool
+    #: With other people only in calls of agents whose ``third_party_tools`` names it.
+    agent_opt_in: bool
 
 
 class AccountOut(BaseModel):
@@ -209,6 +211,7 @@ def _tool_out(connector: Connector, tool: ConnectorTool, policies: list[ToolPoli
         tier=tool.tier,
         mode=policy.mode_for(tool, connector.id, policies),
         personal=tool.personal,
+        agent_opt_in=tool.third_party_opt_in,
     )
 
 
