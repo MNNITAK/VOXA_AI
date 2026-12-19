@@ -111,7 +111,7 @@ _NOT_THAT = affirm._phrases(
     "করবেন না", "করবে না", "করো না", "কোরো না", "করিস না", "করতে হবে না", "চাই না", "লাগবে না", "বন্ধ করুন",
     "বন্ধ করো", "বন্ধ করে দিন", "করা বন্ধ করুন",
     # Gujarati
-    "na karso", "na karsho", "na karta", "karso nahi", "karsho nahi", "karta nahi", "nathi joito", "nathi joita",
+    "na karso", "na karsho", "na karta", "ન કરતા", "ન કરતાં", "karso nahi", "karsho nahi", "karta nahi", "nathi joito", "nathi joita",
     "ન કરો", "ના કરો", "ન કરશો", "ના કરશો", "ના કરતા", "કરશો નહીં", "કરશો નહિ", "કરતા નહીં", "નહીં કરતા", "નથી જોઈતા",
     "નથી જોઈતો", "બંધ કરો", "બંધ કરી દો", "કરવાનું બંધ કરો",
     # Punjabi
@@ -152,6 +152,10 @@ _NOT_THIS = affirm._phrases(
 )
 #: Whole requests without the parts above.
 _WHOLE = affirm._phrases(
+    # One new example a line is enough, here and in tests/optout_phrases.txt.
+    "opt out",
+    "opt me out",
+    "lose my number",
     # Not "stop" and then "call": "stop, call me later".
     "stop calling", "stop calls", "stop the calls", "stop these calls", "stop those calls", "stop your calls",
     "stop all calls", "stop all the calls", "stop all these calls", "stop phoning", "stop ringing",
@@ -192,9 +196,15 @@ _AGREES = affirm._phrases(
 #: A no that may as well mean "I want no calls".
 _UNWANTED = affirm._phrases(
     "nahi chahiye", "nahin chahiye", "nai chahiye", "nahi karna", "don't want", "dont want", "do not want",
+    "never", "kabhi nahi", "kabhi nahin", "kabhi bhi nahi", "kabhi bhi nahin", "कभी नहीं", "कभी भी नहीं", "कधीच नाही",
+    "kokhono na", "কখনো না", "কখনও না", "ક્યારેય નહીં", "ક્યારેય નહિ", "kyarey nahi", "ਕਦੇ ਨਹੀਂ", "kade nahi", "କେବେ ନାହିଁ",
+    "ஒருபோதும்", "எப்பவும் வேண்டாம்", "ఎప్పుడూ వద్దు", "ಯಾವತ್ತೂ ಬೇಡ", "ഒരിക്കലും",
     "no more", "नहीं चाहिए", "नही चाहिए", "नको", "চাই না", "નથી જોઈતા", "ਨਹੀਂ ਚਾਹੀਦਾ", "ଦରକାର ନାହିଁ", "வேண்டாம்",
     "வேணாம்", "వద్దు", "ಬೇಡ", "വേണ്ട", "nako", "vendam", "vaddu", "beda", "venda",
 )
+
+#: "No, never mind" is only a no.
+_NEVER_BUT = affirm._phrases("never mind", "never stop", "don't stop", "dont stop", "do not stop", "never said", "never asked")
 
 #: Also a telephone: "phone nahi chahiye" turns down a phone, not a call.
 _DEVICE = affirm._words(
@@ -291,8 +301,40 @@ _FROM = _BETWEEN | _ME | affirm._words(
     "से अपनी आपकी अपने आपके की के का कॉलिंग तुमच्या तून मधून tumchya tun madhun theke apnader apnar থেকে আপনাদের আপনার",
     "માંથી તમારી તમારા mathi tamari ਤੋਂ ਵਿੱਚੋਂ ਵਿਚੋਂ ਆਪਣੀ ਤੁਹਾਡੀ ton vicho apni tuhadi ରୁ ଆପଣଙ୍କ apananka ru",
     "இருந்து இருந்து உங்க உங்கள் unga irundhu irunthu nunchi nundi mee నుంచి నుండి మీ ninda nimma ನಿಂದ ನಿಮ್ಮ ninnu ningalude",
-    "നിന്ന് നിന്നും നിങ്ങളുടെ",
+    "നിന്ന് നിന്നും നിങ്ങളുടെ ta টা ah la",
 )
+
+# -- whose calls, and whether it is meant at all ------------------------------- #
+
+_NEGATIONS = affirm._phrases("don't", "dont", "do not", "never", "not")
+#: From a negation to what it undoes: "don't (ever) stop calling", "I don't want (you) to opt out".
+_UNDOES = affirm._phrases(
+    "ever", "please", "want to", "want you to", "wish to", "need to", "need you to", "ask to", "ask you to",
+    "asking you to", "asked you to", "going to", "trying to", "saying",
+)
+#: After the request: "unsubscribe mat karo".
+_NOT_AFTER = affirm._words("mat nahi nahin मत नहीं")
+_CALL_VERB = affirm._words("call phone ring")
+#: After "don't call", these do not name who is not to be called.
+_NOBODY = affirm._words(
+    "i i'm im i've you your we it it's its this these that that's and or because if so as not no just ok okay bye",
+    "thanks thank sorry leave stop remove with about for mat nahi nahin haan yes please sir madam number numbers back unless nobody",
+)
+_SOMEBODY = affirm._words("a an the anyone anybody somebody someone everyone police")
+#: "Doctor ko call mat karo": the word before one of these is who is not to be called.
+_TO = affirm._words("ko को ਨੂੰ nu noo")
+#: Unless it is the caller, or a time.
+_CALLER = _ME | _WHEN | affirm._words(
+    "mere mujh hum ham apne mereko humlog aap aapko aapka tum log logon is isi iss inn din week hafte baar month",
+    "मेरे मुझ हम अपने आप तुम लोग लोगों इस इसी दिन हफ्ते बार महीने ਮੇਰੇ ਅਸੀਂ ਇਸ",
+    "আমাদেরকে અમને எங்களுக்கு మాకు ನಮಗೆ ഞങ്ങൾക്ക് ଆମକୁ",
+)
+_THEM = affirm._words("unko usko unhe use inko kisiko unhein उनको उसको उन्हें उसे किसीको")
+#: The same as an ending: "ডাক্তারকে", "ડોક્ટરને", "டாக்டருக்கு".
+_TO_ENDINGS = ("কে", "ને", "ांना", "ाला", "க்கு", "கிட்ட", "కి", "కు", "ಗೆ", "ക്ക്", "ക്കു", "ଙ୍କୁ")
+#: A child playing with a phone.
+_CHILD = affirm._words("beta baccha bachcha bachche बेटा बच्चा बच्चे")
+
 _ENGLISH_REMOVE = {"remove", "delete", "erase", "take", "strike", "drop", "get"}
 
 
@@ -309,9 +351,81 @@ def _skip(tokens: list[str], at: int) -> range:
     return range(at, last + 1)
 
 
+def _undone(tokens: list[str], start: int, end: int) -> str | None:
+    """The kind of a request that is negated; None when it is not. "Don't stop calling
+    me" asks for nothing; "you never stop calling me" may ask for a lot."""
+    if tokens[start] == "lose" and tokens[max(start - 1, 0) : start] == ["you"]:
+        return ""  # "did you lose my number?"
+    for way in (*_UNDOES, []):
+        before = start - len(way)
+        if before < 0 or tokens[before:start] != way:
+            continue
+        for no in _NEGATIONS:
+            first = before - len(no)
+            if first >= 0 and tokens[first:before] == no:
+                return "aside" if tokens[max(first - 1, 0) : first] in (["you"], ["they"], ["people"]) else ""
+    if tokens[start] != "stop" and set(tokens[end : end + 1]) & _NOT_AFTER and "chahiye" not in tokens[end : end + 2]:
+        return ""
+    return None
+
+
+def _whom(tokens: list[str], start: int, end: int) -> str | None:
+    """The kind of "don't call" when it names somebody else; None when it does not.
+    ``aside`` when that is not sure."""
+    if tokens[start] not in _NOUN:  # "don't call ..."
+        if tokens[end - 1] not in _CALL_VERB or "want" in tokens[start:end] or "no" in tokens[start:end]:
+            return None
+        whom = tokens[end : end + 1]
+        if whom == ["the"] and tokens[end + 1 : end + 2] == ["number"]:
+            return None
+        if not whom or whom[0] in _NOBODY or (whom[0] not in _SOMEBODY and _may_surround(whom[0])):
+            if whom == ["me"] and set(tokens[end + 1 : end + 2]) & {"a", "an", "the"}:
+                return ""  # "don't call me an ambulance"
+            if whom == ["my"] and not "".join(tokens[end + 1 : end + 2]).startswith(("number", "phone", "mobile", "cell")):
+                return "aside"
+            return None
+        return "" if whom[0] in _SOMEBODY else "aside"
+
+    at = start
+    while at and (tokens[at - 1] in _BETWEEN or tokens[at - 1] in _WHEN) and tokens[at - 1] not in _TO:
+        at -= 1
+    around = set(tokens[at:start])
+    if around & _ME:
+        return None  # "mujhe call mat karo, bhai ko karo"
+    said = tokens[at - 1] if at else ""
+    if said in _THEM:
+        return "aside"  # a relative may have picked up
+    if said in _TO and at > 1:
+        return _other(tokens[at - 2])
+    if said.endswith(_TO_ENDINGS) and not said.startswith(_NUMBER) and said not in _CALLER | _BETWEEN:
+        return "aside"
+    if said in ("ke", "ne") and at > 1 and tokens[start + 1 : start + 2] and tokens[start + 1][:3] in ("kor", "na"):
+        return _other(tokens[at - 2])
+    for after in (end + 1, end + 2):  # "call mat karna papa ko"
+        if after < len(tokens) and tokens[after] in _TO:
+            return _other(tokens[after - 1])
+    return None
+
+
+def _other(word: str) -> str | None:
+    if word in _CALLER or word.startswith(_NUMBER) or word[0].isdigit():
+        return None
+    return "aside" if word in _PLACES else ""
+
+
 def _request_at(tokens: list[str], at: int) -> tuple[int, str]:
     """``(length, kind)`` of the request that starts here. Length 0: none. Kind "":
     it only looks like one."""
+    length, kind = _looks_like(tokens, at)
+    if length and kind:
+        end = at + length
+        calls = tokens[at] in _NOUN or tokens[end - 1] in _NOUN
+        other = _undone(tokens, at, end) if not calls or tokens[at] == "stop" else _whom(tokens, at, end)
+        kind = kind if other is None else other
+    return length, kind
+
+
+def _looks_like(tokens: list[str], at: int) -> tuple[int, str]:
     if whole := _phrase_at(tokens, at, _WHOLE):
         about_what = tokens[at + whole : at + whole + 2] == ["from", "what"]
         return whole, "" if about_what else _kind(tokens, at, at + whole)
@@ -342,11 +456,18 @@ def _kind(tokens: list[str], start: int, end: int, *, thing: bool = False) -> st
         after += 1
     near = tokens[start - before : end + after]
     if thing:
-        owner = tokens[start - 1 : start] + tokens[start:end]
-        return "aside" if _YOURS & set(owner) else ""
+        if _YOURS & set(tokens[max(start - 1, 0) : end + 1]):
+            return "aside"
+        # "Phone band karo yaar": the calls, or what rings in the room.
+        off = {"band", "बंद"} & set(tokens[start:end])
+        return "aside" if off and not _CHILD & set(tokens[end : end + 2]) else ""
     if set(near) & _FOR_GOOD or affirm._take(near, _FOR_GOOD_PHRASES) is not None:
         return "clear"
-    if any(word in _WHEN or word[0].isdigit() for word in tokens[start - before : start] + tokens[end : end + after]):
+    around = tokens[start - before : start] + tokens[end : end + after]
+    if any(
+        (word in _WHEN and around[max(i - 1, 0) : i] != ["i"]) or word[0].isdigit()  # "I am" is no time
+        for i, word in enumerate(around)
+    ):
         return "later"
     if any(word in _WHEN for word in tokens[start:end]):
         return "later"
@@ -483,6 +604,7 @@ def agrees(reply: str) -> bool:
 def _refuses(reply: str) -> bool:
     """A no to the question, and nothing in it that could mean "no calls"."""
     tokens = affirm._tokens(reply)
+    tokens = affirm._take(tokens, _NEVER_BUT) or tokens
     return (
         affirm.classify(reply) is affirm.Answer.NO
         and _without_requests(tokens) is None

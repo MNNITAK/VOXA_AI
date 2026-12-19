@@ -25,6 +25,10 @@ Newest first.
 - a call nobody can account for keeps its booking instead of costing $0.
 - a call costs at least its length times `CALL_COST_PER_MINUTE_USD`; a browser or inbound call
   whose worker died ends within a minute of its booked time.
+- a call is charged for as long as the line was open, and a late report never lowers what the
+  reconciler charged.
+- opt-out: "doctor ko call mat karo" and "don't stop calling me" are none; "lose my number" is;
+  "no, never" keeps a request that named a time. Examples: `tests/optout_phrases.txt`.
 - opt-out: "take my number off your list" counts; "not before 5" and "I need no phone" do not.
 - permits name the number to call from, which is sent to the carrier.
 - verification: at most 3 calls a week to one phone, 5 by one account.

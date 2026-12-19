@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
@@ -51,32 +52,19 @@ EN, HI = optout.QUESTIONS["en"], optout.QUESTIONS["hi"]
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("said", [
-    "Please stop calling me.", "Don't call me again!", "Mujhe call mat karo", "arre phone mat kijiye",
-    "Remove my number from your list", "मुझे कॉल मत करो।", "Is number par call band karo",
-])
-def test_a_request_to_stop(said):
-    assert optout.asks_to_stop(said)
+def _table():
+    """``optout_phrases.txt``: one example a line, under what must be heard in it."""
+    kind = ""
+    for line in (Path(__file__).parent / "optout_phrases.txt").read_text("utf-8").splitlines():
+        if line.startswith("["):
+            kind = line.strip("[]")
+        elif line and not line.startswith("#"):
+            yield kind, line
 
 
-@pytest.mark.parametrize("said", [
-    "mujhe call mat kiya karo", "mujhe dobara phone mat karna", "call nahi karna dobara", "don't ever call me",
-    "I don't want these calls", "stop bothering me", "मुझे कॉल मत किया करो", "मला कॉल करू नका", "mala call karu naka",
-    "আমাকে আর ফোন করবেন না", "amake phone korben na", "મને ફોન ન કરો", "mane call na karsho", "ਮੈਨੂੰ ਫੋਨ ਨਾ ਕਰੋ",
-    "mainu phone na kareo", "ମୋତେ କଲ କରନ୍ତୁ ନାହିଁ", "mote call karantu nahi", "இனி எனக்கு கால் பண்ணாதீங்க",
-    "ennai call pannatheenga", "నాకు కాల్ చేయకండి", "naaku call cheyakandi", "ನನಗೆ ಕಾಲ್ ಮಾಡಬೇಡಿ",
-    "nanage call madbedi", "എന്നെ ഇനി വിളിക്കരുത്", "enne vilikkaruthu",
-])
-def test_a_request_to_stop_in_every_language(said):
-    assert optout.asks_to_stop(said)
-
-
-@pytest.mark.parametrize("said", ["Hello?", "Call me tomorrow.", "Haan bolo", "Stop talking so fast", "मैं सुन रहा हूँ",
-    "call cut mat karo", "call band mat karo", "I did not get your call", "call karo na", "bolo na, call karo",
-    "stop, call me later", "why not call my brother", "kal call karna, mat bhoolna", "phone mat rakhna",
-])
-def test_not_a_request_to_stop(said):
-    assert not optout.asks_to_stop(said)
+@pytest.mark.parametrize("kind,said", list(_table()))
+def test_what_a_caller_asks_for(kind, said):
+    assert (optout.asks_to_stop(said), optout.asks_clearly(said)) == (kind != "no", kind == "clear")
 
 
 @pytest.mark.parametrize("said", [
@@ -95,45 +83,6 @@ def test_not_agreeing(said):
     assert not optout.agrees(said)
 
 
-@pytest.mark.parametrize("said", [
-    "remove me from your list", "Take my number off your list", "please delete my number from your database",
-    "take me off your calling list", "mera number list se hata do", "apni list se mera number hata dijiye",
-    "मेरा नंबर लिस्ट से हटा दो", "माझा नंबर यादीतून काढून टाका", "maza number list madhun kadhun taka",
-    "আমার নম্বর লিস্ট থেকে মুছে দিন", "amar number list theke bad din", "મારો નંબર લિસ્ટમાંથી કાઢી નાખો",
-    "maro number list mathi kadhi nakho", "ਮੇਰਾ ਨੰਬਰ ਲਿਸਟ ਵਿੱਚੋਂ ਹਟਾ ਦਿਓ", "mera number list vicho kadh deo",
-    "ମୋ ନମ୍ବର ଲିଷ୍ଟରୁ ହଟାଇ ଦିଅନ୍ତୁ", "mo number list ru hatai diantu", "என் நம்பரை லிஸ்ட்ல இருந்து எடுத்துடுங்க",
-    "en number list irundhu remove pannunga", "నా నంబర్ లిస్ట్ నుంచి తీసేయండి", "naa number list nunchi teeseyandi",
-    "ನನ್ನ ನಂಬರ್ ಲಿಸ್ಟ್ ನಿಂದ ತೆಗೆದುಹಾಕಿ", "nanna number list ninda tegedu haki", "എന്റെ നമ്പർ ലിസ്റ്റിൽ നിന്ന് ഒഴിവാക്കൂ",
-    "ente number list ninnu ozhivakku",
-    "I do not wish to be called again", "Stop spamming me", "Block my number", "Don't message or call me",
-    "phone karna band kar dijiye", "dobara phone kiya to police mein complaint kar dunga", "aaj ke baad call mat karna",
-    "don't call me from now on", "Stop calling me, I'm at work now", "stop calling me every morning",
-])
-def test_a_clear_request(said):
-    assert optout.asks_clearly(said)
-
-
-@pytest.mark.parametrize("said", [
-    "Don't call me before 5", "abhi call mat karo", "don't call me in the evening", "raat ko phone mat karna",
-    "இப்போ கால் பண்ணாதீங்க", "ఇప్పుడు కాల్ చేయకండి", "ಈಗ ಕಾಲ್ ಮಾಡಬೇಡಿ", "ഇപ്പോൾ വിളിക്കരുത്", "এখন ফোন করবেন না",
-    "હમણાં ફોન ન કરો", "ਹੁਣੇ ਫੋਨ ਨਾ ਕਰੋ", "ଏବେ କଲ କରନ୍ତୁ ନାହିଁ", "आत्ता फोन करू नका",
-    "Don't call my office, call my mobile", "aapka phone nahi chahiye",
-])
-def test_a_request_that_may_mean_less_is_asked_about(said):
-    assert optout.asks_to_stop(said) and not optout.asks_clearly(said)
-
-
-@pytest.mark.parametrize("said", [
-    "phone nahi chahiye, laptop chahiye", "mujhe naya phone nahi chahiye", "phone vendam, laptop venum", "phone beda",
-    "फोन बंद करो", "phone band kar do beta", "ಫೋನ್ ಬೇಡ", "Don't call now, I'm in a meeting, call after 6",
-    "abhi call mat karo, shaam ko karna", "कल कॉल मत करना, परसों करना", "You never call me back", "take me off hold",
-    "take me off speaker", "unsubscribe from what?", "remove that item from my list", "mera order list se hata do",
-    "take my number and call me", "I want to delete the number of my brother",
-])
-def test_nobody_asked_for_anything(said):
-    assert not optout.asks_to_stop(said)
-
-
 @pytest.mark.parametrize("yes", ["हो", "होय", "aama", "avunu", "howdu", "ஆமாம்", "అవును", "ಹೌದು"])
 def test_a_yes_in_the_callers_language(yes):
     assert optout.agrees(yes)
@@ -150,6 +99,11 @@ def test_a_yes_in_the_callers_language(yes):
     ([("user", "Don't call me before 5"), ("agent", EN), ("user", "no, just call after 5")], "refused"),
     ([("user", "Don't call me before 5"), ("agent", EN), ("user", "call me after 5")], "refused"),
     ([("user", "Don't call me before 5"), ("agent", EN), ("user", "Yes.")], "confirmed"),
+    *(([("user", "Don't call me before 5"), ("agent", EN), ("user", no)], "unconfirmed") for no in (
+        "No, never", "Never!", "nahi, kabhi nahi", "नहीं, कभी नहीं", "ના, ક્યારેય નહીં",
+    )),
+    ([("user", "Don't call me before 5"), ("agent", EN), ("user", "No, never mind")], "refused"),
+    ([("user", "Don't call me before 5"), ("agent", EN), ("user", "No, don't stop calling")], "refused"),
     ([("user", "abhi call mat karo"), ("agent", HI), ("user", "nahi nahi, baad mein karna")], "refused"),
     # Not now is not never: at most this workspace stops.
     ([("user", "abhi call mat karo"), ("agent", HI), ("user", "abhi call mat karo")], "unconfirmed"),
