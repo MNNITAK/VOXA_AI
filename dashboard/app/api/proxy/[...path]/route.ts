@@ -25,6 +25,13 @@ const FORWARDED = ["accept", "accept-language", "content-type", "idempotency-key
 /** The only response headers passed back. */
 const RETURNED = ["content-type", "content-disposition", "cache-control", "retry-after"];
 
+/**
+ * The one cookie of the API's own: it ties an OAuth connection to the browser
+ * that started it. No other cookie passes in either direction.
+ */
+const OAUTH_COOKIE = "voxa_oauth_nonce";
+const OAUTH_PATH = /^\/api\/v1\/connectors\/(oauth\/complete|[^/]+\/oauth\/start)$/;
+
 const fail = (status: number, detail: string) => NextResponse.json({ detail }, { status });
 
 /**
@@ -50,6 +57,10 @@ async function forward(request: NextRequest): Promise<NextResponse> {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+
+  const oauth = OAUTH_PATH.test(target.pathname);
+  const nonce = oauth ? request.cookies.get(OAUTH_COOKIE)?.value : undefined;
+  if (nonce && /^[\w-]+$/.test(nonce)) headers.set("Cookie", `${OAUTH_COOKIE}=${nonce}`);
 
   if (authRequired) {
     const { userId, getToken } = await auth();
@@ -92,6 +103,11 @@ async function forward(request: NextRequest): Promise<NextResponse> {
   for (const name of RETURNED) {
     const value = response.headers.get(name);
     if (value) returned.set(name, value);
+  }
+  if (oauth) {
+    for (const cookie of response.headers.getSetCookie()) {
+      if (cookie.startsWith(`${OAUTH_COOKIE}=`)) returned.append("set-cookie", cookie);
+    }
   }
   const empty = response.status === 204 || response.status === 304;
   return new NextResponse(empty ? null : await response.arrayBuffer(), {

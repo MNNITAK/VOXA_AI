@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 from sqlalchemy import func, select
 
@@ -12,6 +14,7 @@ from tests.isolation.registry import (
     API,
     create_agent,
     create_call,
+    create_connector_account,
     create_contact,
     create_number,
     phone,
@@ -46,6 +49,37 @@ async def test_another_users_agent_cannot_be_used(a, b, path, body):
     # 400: no LiveKit here, so a browser call gets past the agent and no further.
     assert allowed.status_code in (200, 201, 400), allowed.text
     assert "not found" not in allowed.text
+
+
+async def test_another_users_connectors_cannot_be_used_or_changed(a, b, monkeypatch):
+    from core.config.settings import get_settings
+
+    theirs = await create_connector_account(a)
+    for path in ("/connectors", "/tool-policies"):
+        before = (await a.get(API + path)).text
+        for body in ({}, {"account_id": theirs}):
+            assert (await b.post(f"{API}/connectors/weather/test", json=body)).status_code == 404
+        # The same connector and the same tool names, in b's own workspace.
+        assert (await b.post(f"{API}/connectors/weather/connect", json={})).status_code == 201
+        assert (await b.post(f"{API}/connectors/weather/test", json={"account_id": theirs})).status_code == 404
+        policies = [{"connector_id": "weather", "tool_name": "*", "mode": "auto"}]
+        assert (await b.put(f"{API}/tool-policies", json={"policies": policies})).status_code == 200
+        assert (await a.get(API + path)).text == before
+        mine = (await b.get(f"{API}/connectors")).json()
+        account = next(c for c in mine if c["id"] == "weather")["accounts"][0]["id"]
+        assert (await b.delete(f"{API}/connectors/weather/accounts/{account}")).status_code == 204
+
+    # A sign-in somebody else began, with their state and their cookie.
+    for name in ("google_oauth_client_id", "google_oauth_client_secret"):
+        monkeypatch.setattr(get_settings(), name, "x")
+    started = await a.get(f"{API}/connectors/sheets/oauth/start")
+    assert started.status_code == 200, started.text
+    state = parse_qs(urlsplit(started.json()["authorization_url"]).query)["state"][0]
+    b.cookies = a.cookies
+    answer = await b.post(f"{API}/connectors/oauth/complete", json={"state": state, "code": "c"})
+    assert answer.status_code == 400
+    listed = next(c for c in (await b.get(f"{API}/connectors")).json() if c["id"] == "sheets")
+    assert not listed["accounts"]
 
 
 async def test_another_users_agent_cannot_answer_my_number(a, b):

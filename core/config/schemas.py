@@ -600,6 +600,10 @@ class AgentConfig(_Base):
 
     # -- tools & limits ----------------------------------------------------
     tools: list[ToolConfig] = Field(default_factory=list)
+    #: Connector tools this agent may use while talking to somebody other than
+    #: the account's owner, for tools that need that permission
+    #: (``sheets.append_row``).
+    third_party_tools: list[str] = Field(default_factory=list, max_length=50)
     max_call_duration_s: int = Field(default=600, ge=30, le=7_200)
     #: Number dialled by the ``transfer_call`` tool when none is specified.
     transfer_number: str | None = None

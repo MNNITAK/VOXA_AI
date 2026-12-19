@@ -18,7 +18,7 @@ import pytest
 from livekit import rtc
 
 from core.config.prompt import NON_NEGOTIABLE
-from core.config.schemas import ProviderLink
+from core.config.schemas import ProviderLink, ToolConfig
 from core.engine.events import EventType
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
 from core.providers.base import ToolCall
@@ -135,6 +135,8 @@ class Call:
         self.room = FakeRoom()
         #: ``(kind, body)`` of every report the control plane was sent.
         self.reports: list[tuple[str, dict]] = []
+        #: ``(call token, body)`` of every connector tool run.
+        self.tool_requests: list[tuple[str, dict]] = []
         self._spool = tempfile.TemporaryDirectory()
         self.spool = Path(self._spool.name)
         self.deleted: list[str] = []
@@ -212,6 +214,9 @@ class Call:
             return httpx.Response(200, json={"credentials": keys})
         if path == "/numbers/inbound/resolve":
             return httpx.Response(200, json={"plan": self.plan, "call_token": "t"})
+        if path == "/tools/execute":
+            self.tool_requests.append((request.headers["X-Call-Token"], json.loads(request.content)))
+            return httpx.Response(200, json={"status": "ok", "content": "Two meetings today."})
         if request.method == "POST":
             kind = path.removeprefix("/calls/c1/")
             assert kind in ("started", "not-answered", "heartbeat", "ended")
@@ -513,3 +518,24 @@ async def test_key_presses_reach_the_idle_clock_without_the_digit(monkeypatch):
         stranger = SimpleNamespace(identity="someone-else")
         call.room.emit("sip_dtmf_received", SimpleNamespace(digit="8", participant=stranger))
         assert noted == [()]
+
+
+@pytest.mark.parametrize("direction", ["outbound", "inbound", "web"])
+async def test_a_connector_tool_in_the_plan_reaches_the_control_plane(monkeypatch, direction):
+    tool = ToolConfig(
+        kind="connector", name="gcal.list_events", connector_tool="gcal.list_events",
+        description="List.", json_schema={"type": "object", "properties": {}},
+    )
+    config = build_config(tools=[tool]).model_dump(mode="json")
+    call = Call(monkeypatch, direction, agent_config=config)
+    call.room.join({"sip.trunkPhoneNumber": "+911140000000", STATUS: "active"})
+    async with call.running():
+        assert await wait_for(lambda: spoken(GREETING))
+        assert await wait_for(lambda: call.session.state.value == "listening")
+        (schema,) = call.session.tools.schemas()
+        name = schema.get("name") or schema["function"]["name"]
+        fakes.FakeLLM.next_tool_calls = [ToolCall("t1", name, {})]
+        await call.session._on_turn_committed("What is on today?", "test", None)
+        assert await wait_for(lambda: "Two meetings today." in str(fakes.FakeLLM.last_messages))
+    ((token, body),) = call.tool_requests
+    assert token == "t" and (body["call_id"], body["tool"]) == ("c1", "gcal.list_events")

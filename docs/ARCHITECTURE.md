@@ -628,18 +628,24 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 - `ConnectorContext` carries `workspace_id`, `user_id`, `principal`, `call_id` / `run_id`, the account, http and clock;
 - `Connector.tools(account=None)` returns the tools of one connected account, or the fixed catalog without one. A tool's name, tier and parameters are per instance, so they may come from the account's settings;
 - `exchange_code(ctx, …)` and `refresh(ctx, credentials)` take an `OAuthContext` (http, clock).
+- Added by F4a, all with defaults: `ConnectorTool.personal`, `.returns_content`, `.daily_quota`; `Connector.description`, `.connect_schema`, `.hidden_settings`, `.max_accounts`, `.configured()`, `.connect()`, `.on_connected()`, `.on_removed()`; `.third_party_opt_in`, `.shared_limit`; `ConnectorContext.counterpart_phone`, `.action_id` (the confirmation's id, for providers that take a reference); `ToolResult.uncertain`; `Connection`; `ProviderUnauthorized`.
+
+An account row is what enables a connector, also for those that need no credentials. Its status is `connected`, `pending` (Telegram before Start is pressed) or `error`.
 
 Credential homes:
-- **App-level credentials** (env): Google OAuth client, Spotify client, Telegram bot token, platform RapidAPI and Razorpay **test** keys.
+- **App-level credentials** (env): Google OAuth client, Spotify client id (PKCE, so no secret), Telegram bot token, platform RapidAPI and Razorpay **test** keys.
 - **Per-user tokens and keys** live in `connector_accounts`.
 
 Adding a connector takes one file and one registry line.
 
 **OAuth (finding 9)**
-- `GET /api/v1/connectors/{id}/oauth/start` (user JWT) creates `oauth_states` and sets an HttpOnly SameSite=Lax cookie `voxa_oauth_nonce`. Only its hash is stored.
-- Redirect to the provider with `redirect_uri=https://$DOMAIN/connectors/callback`, a **dashboard page behind Clerk**.
+- `GET /api/v1/connectors/{id}/oauth/start` (user JWT) returns `{authorization_url}`, creates `oauth_states` and sets an HttpOnly SameSite=Lax cookie `voxa_oauth_nonce`. Only its hash is stored.
+- The dashboard proxy passes this one cookie, on the two OAuth routes only.
+- The browser goes to the provider with `redirect_uri=https://$DOMAIN/connectors/callback`, a **dashboard page behind Clerk**.
 - The page POSTs `/api/v1/connectors/oauth/complete {state, code}` with the user's JWT and the cookie. The backend requires `state.user_id == scope.user_id`, `hash(cookie) == cookie_nonce_hash`, an unconsumed state and TTL ≤ 10 min. Any mismatch → 400 and an audit entry.
 - No unauthenticated OAuth callback exists.
+
+**Refresh.** A refresh that has started is finished even if the tool call that needed it times out: the provider may already have replaced the refresh token.
 
 **Refresh failures (finding 20).** `invalid_grant` → account `error`, `connector.error` event, Telegram/email notice, and a "Reconnect" call-to-action in the dashboard. In calls, the tool says "Your Google connection needs reconnecting in the dashboard."
 
@@ -648,17 +654,30 @@ Adding a connector takes one file and one registry line.
 - The worker installs a dispatcher with `ToolRegistry.set_connector_dispatcher()`; without one the tool fails and never falls back to a builtin.
 - The worker calls `POST /internal/v1/tools/execute` with `X-Call-Token` (finding 23).
 - The executor requires `call.status ∈ {dialing, in_progress}`, a token-hash match, and enters `with_scope(call.workspace_id)`. It loads only that workspace's accounts.
+- The decision, and a spent confirmation, are committed before the provider is contacted: a crash can lose an action, never repeat one.
+- **Uncertain outcomes.** A timeout, a read error after sending, a 5xx or an unreadable success on a `write` or above answers `unknown`: the caller is told it may have gone through, and nothing retries it. Only a 4xx or a connection that was never made counts as "not done".
+- The worker's bridge remembers what it did. The same action asked for again within 5 minutes of the same call returns the earlier result, unless the caller said "again" since. An action interrupted by the caller runs to its end and is reported.
+  - This memory is the worker's. A restarted worker has lost it, and with it the conversation, so the model has no earlier request to repeat; the caller would have to ask again. `auto` actions deliberately have no stored key of call, tool and arguments: the control plane could not tell that request from a wanted second one and would refuse it.
+- Connector tools are added after `runnable_config`, so a plan's webhook tools are settled first.
 
 ### 7.3 Policy, confirmation, PIN (finding 8)
 1. **Principal.** Personal tools require `principal == 'user'` and `principal_user_id == account.user_id`. For inbound user calls, **every tier including read** needs `pin_verified_at` when `require_pin_inbound` is set (default on).
-2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn.
+2. **Mode.** `never` → deny. `auto` → run. `confirm` → readback + token; `confirm_action` needs a post-readback affirmative caller turn. Defaults: read and draft `auto`, the rest `confirm`.
+   - The most specific `tool_policies` row wins: the tool, then the connector's `*`, then `connector_id='*'`, `tool_name='tier:<tier>'` (created at sign-up). `money` can never be `auto`.
+   - `sheets.append_row` is refused in calls with third parties unless the agent's `third_party_tools` names it.
+   - The control plane writes the sentence; the engine speaks it word for word. The model sees neither the sentence nor the token.
+   - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. The lexicon is an allow-list: one word it does not know, a digit or a name makes the reply unclear, and unclear means ask again (3 read-backs at most).
+   - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and before the agent said anything else. Later words cannot become a yes, only take one back. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
+   - The question holds no "yes" or "no": on a phone line the engine drops words it has just spoken as its own echo.
+   - A token is for one call, tool and set of arguments, once, within 3 minutes.
+   - Once a tool that returns other people's text has answered in a call, or if the agent has webhook tools of its own (the worker runs those, so their answers are not seen here), `auto` becomes `confirm` for `write` and above, so injected text cannot act.
 3. **PIN is DTMF only.**
    - The engine enters `pin_capture` (`session.set_pin_capture(True)`): the STT provider receives silence instead of caller audio, and late STT text is dropped from transcript, LLM and monitor.
    - The worker collects `sip_dtmf_received` digits until `#` or 8 digits, then posts them to `/internal/v1/calls/{id}/pin`. The control plane verifies with argon2id.
    - The digits never appear in tool arguments, transcripts, events, webhooks or analysis.
    - Time limits. The worker's keypad collector owns the one that matters: 30 s without a key, then it says so and ends capture. The engine sends no silence prompts during capture and ends it itself 45 s after the last key (`PIN_CAPTURE_LIMIT_S`, event `pin_capture.expired`), only so that a collector that fails cannot leave the caller unheard. The transport reports every key to `session.note_keypress()`, without the digit; outside capture it resets the idle clock.
    - A spoken PIN is rejected: "Please use the keypad."
-4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. A hard stop after 20 failures per user per day requires a dashboard PIN reset. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN, so a spoofer cannot lock the real owner out of their assistant. With 6+ digits and 20 tries per day, brute force is infeasible.
+4. **Lockout per (user, caller number).** Backoff 1 min → 15 min → 1 h → 24 h after 3/5/7/9 failures. No more than 20 failures per user in 24 h. Failures are forgotten after 24 h, or by a reset in the dashboard. Every new lock emits `pin.locked`, so the owner hears of it. A caller ID can be forged, so calls we placed and browser calls are counted apart from inbound ones: a spoofer can use up the inbound tries only, never lock the owner out of those. Outbound "call me now" from the logged-in dashboard is trusted and skips the PIN. With 6+ digits and 20 tries per day, brute force is infeasible.
 5. **Pre-PIN.** The neutral greeting is "Namaste, yeh Voxa assistant hai. Apna PIN keypad par daaliye." There is no name and no personal facts. The briefing hydrator does not run. After success, the control plane returns the personal context and the engine calls `add_system_note()`.
 6. **Money** always needs confirmation, plus PIN if one is set.
 7. Every decision is written to `tool_audit`. Tool results are treated as untrusted data.
@@ -668,13 +687,13 @@ Per-user accounts unless noted.
 
 | # | Adapter | Auth | Tools (tier) | Setup |
 |---|---|---|---|---|
-| W1-1 | `razorpay_links` | Platform **test** keys by default (per-user rate limit 10 links/day; webhook dedupe via `webhook_receipts`); user's own keys optional | `payment_link.create` (external_send) | Platform Razorpay test account |
-| W1-2 | `telegram` | Platform bot; per-user chat via start code | `telegram.send_message` (external_send; own linked chats) | BotFather |
-| W1-3 | `weather` | none (Open-Meteo) | read | none |
-| W1-4 | `flight` | Platform RapidAPI (AeroDataBox); per-user 20/day | read | RapidAPI |
+| W1-1 | `razorpay_links` | Platform **test** keys by default (10 links/day per user, and 30 in all for the platform, which is Razorpay's limit on test links; webhook dedupe via `webhook_receipts`, by event and by link; links are called test links); user's own keys optional | `payment_link.create` (external_send) | Platform Razorpay test account |
+| W1-2 | `telegram` | Platform bot; per-user chat via start code | `telegram.send_message` (external_send; own linked chat, no recipient argument) | BotFather |
+| W1-3 | `weather` | none (Open-Meteo; flag `CONNECTOR_WEATHER=true`, non-commercial terms) | `weather.forecast` (read) | none |
+| W1-4 | `flight` | Platform RapidAPI (AeroDataBox); per-user 20/day | `flight.status` (read) | RapidAPI |
 | W1-5 | `webhook` | Per-endpoint secret | tier per config; HMAC; pinned-IP SSRF guard | none |
-| W1-6 | `sheets` | Google OAuth `drive.file` | append (write), read (read) | Shared Google app |
-| W1-7 | `spotify` | OAuth | play/queue/pause (write) | Spotify app + extended quota |
+| W1-6 | `sheets` | Google OAuth `drive.file` | `sheets.append_row` (write), `sheets.read_range` (read); one spreadsheet, made on connecting | Shared Google app |
+| W1-7 | `spotify` | OAuth; flag `CONNECTOR_SPOTIFY=false` | play/queue/pause (write) | Spotify app + extended quota |
 | W2-8..11 | `gcal`, `gmail` (draft/send; `email.summaries` behind `GMAIL_READ=false`), `gcontacts` (`contact.resolve`, ≤3 candidates), `gtasks` | One Google OAuth app, **published "In production"** (unverified warning accepted), sensitive scopes only | per §11 | Google app |
 | W2-12 | `rail` | Platform RapidAPI | read, graceful failure | RapidAPI |
 | W2-13 | `notion` | User token | read/write | none |
@@ -707,8 +726,8 @@ Per-user accounts unless noted.
   - 10 s timeout, 1 MB response cap.
 
 **Inbound hooks.**
-- `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`.
-- `/hooks/telegram`: secret header checked, dedupe on `update_id`.
+- `/hooks/razorpay/{hook_id}`: signature checked, dedupe on `webhook_receipts(provider, event_id)`. `hook_id` is `platform`, or the account id for a user's own keys, which can only speak for that user's workspace. Answers 503 until `emit()` exists, so that Razorpay retries.
+- `/hooks/telegram`: secret header checked, dedupe on `update_id`. `/start <code>` links a private chat, `/stop` unlinks it.
 
 **Notifications.** Per user: Telegram, email (platform SMTP), dashboard push via the workspace monitor stream. Controlled by `notify_prefs`.
 
@@ -925,7 +944,7 @@ All routes are under `/api/v1` except `/internal`.
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 

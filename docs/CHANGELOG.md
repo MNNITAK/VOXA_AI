@@ -69,6 +69,31 @@ Newest first.
   outcome from the dialer is refused; `gethostbyname` is blocked too.
 - ci: `lint_bans` sees `_dispatch` through relative imports.
 
+### Added (F4 connectors)
+- connectors: framework (accounts, policies, confirmation, audit) and the first
+  seven: Razorpay payment links, Telegram, weather, flight status, webhook,
+  Google Sheets, Spotify. Tested against fakes of the documented APIs only.
+- api: `/connectors…`, `/tool-policies`, `/tool-audit`, `/hooks/razorpay/{id}`,
+  `/hooks/telegram`; worker only: `/tools/execute`, `/tools/confirm`,
+  `/calls/{id}/pin`.
+- security: OAuth bound to the user, the browser and one use; keypad PIN with
+  lockout; signed outbound requests to public, pinned addresses only.
+- engine: read-backs are spoken by the engine and answered by the caller, never
+  by the model. One clear yes, begun after the whole question was heard, runs
+  one action once. Anything else is asked again; an early "no" cancels.
+  Connector tools reach calls once the W0-4 follow-ups are merged.
+- connectors: an action whose answer was lost is reported as "may have gone
+  through" and never retried.
+- connectors: `CONNECTOR_SPOTIFY` (off) and `CONNECTOR_WEATHER` (on); see
+  docs/HUMAN_TODO.md for the terms behind them.
+- connectors: the platform's Razorpay test account stops at 30 links in total.
+- agents: `third_party_tools` lists connector tools an agent may use with other
+  people; `sheets.append_row` needs it.
+- pin: failures expire after 24 hours, forged caller IDs cannot lock the owner
+  out of calls we place, and each lock emits `pin.locked`.
+- dashboard: `/connectors/callback`; the proxy passes the `voxa_oauth_nonce`
+  cookie on the OAuth routes.
+
 ### Added (W0-3 call lifecycle)
 - Every outbound call goes through a journalled dial: a phone is dialled at most
   once, whatever crashes. A reconciler ends calls nobody reports on.
@@ -126,6 +151,7 @@ Newest first.
   working hours or daily limits.
 - **Security:** pages with a file extension in the path (`/agents/x.png`) need a
   session too.
+
 ### Added (F1 public access and deployment)
 - docker: `docker-compose.prod.yml`, the production stack. Caddy with automatic
   HTTPS is the only service with a published port, `/internal` answers 404, and

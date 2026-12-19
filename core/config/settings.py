@@ -228,6 +228,9 @@ class Settings(BaseSettings):
     # -- feature flags ---------------------------------------------------------------
     gmail_read: bool = False
     connector_swiggy: bool = False
+    #: Their terms are for the owner to decide on; see docs/HUMAN_TODO.md.
+    connector_spotify: bool = False
+    connector_weather: bool = True
 
     # -- notifications and ops ---------------------------------------------------------
     smtp_host: str | None = None
