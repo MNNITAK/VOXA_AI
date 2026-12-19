@@ -144,7 +144,9 @@
     "spotify_pause": "Pause the music",
     "account_connect": "Connected the service",
     "account_disconnect": "Disconnected the service",
-    "oauth_complete": "Signed in to connect"
+    "oauth_complete": "Signed in to connect",
+    "appointment_find_times": "Offer free appointment times",
+    "appointment_book": "Book an appointment for a caller"
   },
   "permissions": {
     "howTitle": "How your assistant decides",

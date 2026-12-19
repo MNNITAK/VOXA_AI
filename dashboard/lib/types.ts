@@ -101,11 +101,24 @@ export interface AgentConfig {
   llm: ProviderChain;
   tools: ToolConfig[];
   capture_fields: CaptureField[];
+  /** Connector tools the agent may use with callers. */
+  third_party_tools: string[];
+  caller_actions: CallerActions;
   max_call_duration_s: number;
   transfer_number: string | null;
   record_call: boolean;
   variables: Record<string, string>;
   [key: string]: unknown;
+}
+
+/** `core.config.schemas.CallerActionsConfig`. */
+export interface CallerActions {
+  /** 0 is Monday. */
+  booking_days: number[];
+  booking_opens: string;
+  booking_closes: string;
+  booking_minutes: number;
+  payment_limit_rupees: number | null;
 }
 
 export interface ToolConfig {

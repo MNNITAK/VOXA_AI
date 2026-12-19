@@ -144,7 +144,9 @@
     "spotify_pause": "संगीत रोकना",
     "account_connect": "सेवा जोड़ी गई",
     "account_disconnect": "सेवा हटाई गई",
-    "oauth_complete": "जोड़ने के लिए साइन-इन"
+    "oauth_complete": "जोड़ने के लिए साइन-इन",
+    "appointment_find_times": "अपॉइंटमेंट के खाली समय बताना",
+    "appointment_book": "कॉल करने वाले के लिए अपॉइंटमेंट बुक करना"
   },
   "permissions": {
     "howTitle": "असिस्टेंट कैसे तय करता है",

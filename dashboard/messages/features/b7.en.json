@@ -1,0 +1,42 @@
+{
+  "title": "What this agent may do for callers",
+  "subtitle": "Everything is off until you switch it on. Callers never hear what is in your calendar, contacts or email. Save the agent to apply your changes.",
+  "booking": {
+    "title": "Book appointments",
+    "hint": "Offers free times from your Google Calendar, reads the chosen one back and books it. Callers learn only which times are free. You get a message about every booking."
+  },
+  "days": "Days",
+  "day": {
+    "0": "Mon",
+    "1": "Tue",
+    "2": "Wed",
+    "3": "Thu",
+    "4": "Fri",
+    "5": "Sat",
+    "6": "Sun"
+  },
+  "opens": "First appointment starts",
+  "closes": "Last appointment ends",
+  "minutes": "Length",
+  "minutesValue": "{count} minutes",
+  "hoursWrong": "The last appointment must end after the first one, with room for at least one.",
+  "payment": {
+    "title": "Send a payment link",
+    "hint": "Sends a UPI and card payment link to the caller's own number after reading the amount back. It never takes card details on the call."
+  },
+  "limit": "Highest amount per link, in rupees",
+  "limitHint": "From 1 to 100,000. Without an amount, no links are sent.",
+  "weather": {
+    "title": "Look up the weather",
+    "hint": "For any place a caller asks about."
+  },
+  "flight": {
+    "title": "Look up a flight",
+    "hint": "Departure, arrival and delay for a flight number."
+  },
+  "connectFirst": "Connect {name} first.",
+  "reconnectFirst": "{name} has to be reconnected before this works.",
+  "openConnectors": "Open Connectors",
+  "never": "You have set this to “Never” on the Connectors page, so it stays off.",
+  "webhooks": "Your webhooks that are allowed with other people work for every agent: {names}. You choose that on the Connectors page."
+}
