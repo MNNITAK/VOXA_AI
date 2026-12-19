@@ -40,11 +40,12 @@ _YES = _words(
     "yes yeah yep yup yess sure ok okay okey correct confirm confirmed absolutely definitely",
     "haan han haa haanji hanji bilkul theek thik",
     "हाँ हां हाँजी हांजी बिल्कुल बिलकुल ठीक ओके यस कन्फर्म",
-    "होय",  # Marathi
+    "होय हो hoy",  # Marathi
     "হ্যাঁ হ্যা হাঁ",  # Bengali
     "હા હાજી",  # Gujarati
     "ਹਾਂ ਹਾਂਜੀ",  # Punjabi
     "ହଁ",  # Odia
+    "aama aamaa aamam aamanga avunu avunandi howdu haudu houdu athe",  # Tamil, Telugu, Kannada, Malayalam
     "ஆமா ஆமாம் ஆம் ஆமாங்க சரி சரிங்க",  # Tamil
     "అవును అవునండి సరే సరేనండి ఔను",  # Telugu
     "ಹೌದು ಸರಿ ಆಯ್ತು",  # Kannada
@@ -81,7 +82,7 @@ _NEITHER_PHRASES = _phrases(
 #: One of these anywhere refuses.
 _NO = _words(
     "no nope nah not never don't dont can't cant cannot cancel stop wrong incorrect",
-    "nahi nahin nai naheen mat ruko ruk rukiye rehne chhodo chhod chodo chod galat mana band",
+    "illa illai nahi nahin nai naheen mat ruko ruk rukiye rehne chhodo chhod chodo chod galat mana band",
     "नहीं नही मत रुको रुकिए रुक रहने छोड़ो छोड़ो छोड़ छोड़ गलत ग़लत मना बंद कैंसल नो",
     "नको नाही चूक",
     "নয় বাতিল ভুল",

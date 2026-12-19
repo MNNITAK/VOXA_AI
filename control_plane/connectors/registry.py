@@ -16,6 +16,7 @@ from control_plane.connectors.adapters import (
     weather,
     webhook,
 )
+from control_plane.connectors.adapters.google import GoogleConnector, GoogleSuite
 from control_plane.connectors.base import Connector
 from core.config.settings import get_settings
 
@@ -40,6 +41,17 @@ def available(connector_id: str) -> Connector | None:
     if cls is None or not cls.built or (cls.flag and not getattr(get_settings(), cls.flag, False)):
         return None
     return cls()
+
+
+def connectable(connector_id: str) -> Connector | None:
+    """Like :func:`available`, and also ``google:gcal,gmail``: several Google services in one sign-in."""
+    group, _, members = connector_id.partition(":")
+    if group != GoogleSuite.group or not members:
+        return available(connector_id)
+    found = [available(name) for name in sorted(set(members.split(",")))]
+    if not all(isinstance(c, GoogleConnector) for c in found):
+        return None
+    return GoogleSuite(found)
 
 
 def _all() -> list[Connector]:

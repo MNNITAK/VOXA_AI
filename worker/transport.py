@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from livekit import api, rtc
@@ -85,6 +86,10 @@ class LiveKitTransport:
         self._tasks: list[asyncio.Task[Any]] = []
         self._closed = False
         self._caller_left = asyncio.Event()
+        #: Asks the control plane about a transfer. Set by ``worker.compliance``.
+        self.approve_transfer: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+        #: Reports an approved transfer that failed: the audit id and the error.
+        self.transfer_failed: Callable[[int, str], Awaitable[None]] | None = None
         #: The last ``sip.callStatus`` seen, for the log when nobody answers.
         self.sip_status: str | None = None
 
@@ -253,30 +258,47 @@ class LiveKitTransport:
     # ------------------------------------------------------------------ #
 
     async def transfer(self, destination: str) -> bool:
-        """Hand the caller to a human via SIP REFER."""
-        if self._api is None:
-            logger.error("call %s: transfer requested with no API client", self.session.call_id)
+        """Hand the caller to a human, if the control plane allows it."""
+        return await self.transfer_with_approval(destination)
+
+    async def transfer_with_approval(self, label: str) -> bool:
+        """The only way to a SIP REFER (§6.6). No approval, no transfer.
+
+        The number comes back with the approval and goes to the carrier only:
+        not to the model, the events or the logs.
+        """
+        call_id = self.session.call_id
+        if self._api is None or self.approve_transfer is None or not self.participant_identity:
+            logger.error("call %s: transfer requested, but this call cannot be transferred", call_id)
             return False
-        if not self.participant_identity:
-            logger.error("call %s: no SIP participant to transfer", self.session.call_id)
+        try:
+            approval = await self.approve_transfer(label)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("call %s: transfer not approved: %s", call_id, exc)
+            return False
+        number = approval.get("destination_e164")
+        audit_id = approval.get("audit_id")
+        if approval.get("allowed") is not True or not number or audit_id is None:
+            logger.warning("call %s: transfer refused: %s", call_id, approval.get("reasons"))
             return False
 
-        target = _sip_uri(destination)
         try:
             await self._api.sip.transfer_sip_participant(
                 api.TransferSIPParticipantRequest(
                     room_name=self.room.name,
                     participant_identity=self.participant_identity,
-                    transfer_to=target,
+                    transfer_to=_sip_uri(number),
                     # Dialtone would play over the agent's "connecting you now".
                     play_dialtone=False,
                 )
             )
-            logger.info("call %s: transferred to %s", self.session.call_id, target)
-            return True
         except Exception as exc:  # noqa: BLE001
-            logger.error("call %s: transfer to %s failed: %s", self.session.call_id, target, exc)
+            logger.error("call %s: transfer %s failed: %s", call_id, audit_id, type(exc).__name__)
+            if self.transfer_failed is not None:
+                await self.transfer_failed(audit_id, type(exc).__name__)
             return False
+        logger.info("call %s: transferred (audit %s)", call_id, audit_id)
+        return True
 
     async def hangup(self) -> None:
         with contextlib.suppress(Exception):

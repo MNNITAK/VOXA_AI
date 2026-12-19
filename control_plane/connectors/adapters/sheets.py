@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from control_plane.connectors.adapters.google import GoogleConnector
+from control_plane.connectors.adapters.google import auth as _auth
 from control_plane.connectors.base import ConnectorContext, ConnectorTool, RiskTier, ToolResult
 from control_plane.connectors.http import check, json_object
 
@@ -21,10 +22,6 @@ MAX_ROWS = 50
 
 def _sheet(ctx: ConnectorContext) -> str | None:
     return (ctx.account.settings or {}).get("spreadsheet_id") if ctx.account else None
-
-
-def _auth(ctx: ConnectorContext) -> dict[str, str]:
-    return {"Authorization": f"Bearer {ctx.credentials['access_token']}"}
 
 
 def _missing() -> ToolResult:

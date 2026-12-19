@@ -108,7 +108,9 @@ def decide(
         # Caller ID can be forged, so an inbound "user" proves it with the PIN
         # before anything, reads included. No profile means the safe default.
         inbound_user = call.principal == Principal.USER and call.direction == CallDirection.INBOUND
-        if inbound_user and (profile is None or profile.require_pin_inbound):
+        # On the shared number only a caller ID says who it is, so the user cannot switch this off.
+        always = (call.call_metadata or {}).get("route") == "personal"
+        if inbound_user and (always or profile is None or profile.require_pin_inbound):
             return Decision(Verdict.PIN, "pin_inbound") if has_pin else Decision(Verdict.DENY, "pin_not_set")
         if tool.tier is RiskTier.MONEY and has_pin:
             return Decision(Verdict.PIN, "pin_money")

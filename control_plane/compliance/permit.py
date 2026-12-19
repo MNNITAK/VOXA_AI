@@ -37,6 +37,8 @@ class DialPermit:
     attempt_id: str | None
     call_id: str
     phone: str
+    #: The number to call from. No other may be shown to the person called.
+    caller_id: str | None
     nonce: str
     #: Expiry, epoch seconds (UTC).
     exp: int
@@ -44,11 +46,13 @@ class DialPermit:
     sig: str
 
     def signing_payload(self) -> bytes:
-        return _payload(self.attempt_id, self.call_id, self.phone, self.nonce, self.exp)
+        return _payload(self.attempt_id, self.call_id, self.phone, self.caller_id, self.nonce, self.exp)
 
 
-def _payload(attempt_id: str | None, call_id: str, phone: str, nonce: str, exp: int) -> bytes:
-    return "|".join(["v1", attempt_id or "-", call_id, phone, nonce, str(exp)]).encode()
+def _payload(
+    attempt_id: str | None, call_id: str, phone: str, caller_id: str | None, nonce: str, exp: int
+) -> bytes:
+    return "|".join(["v2", attempt_id or "-", call_id, phone, caller_id or "-", nonce, str(exp)]).encode()
 
 
 def _sign(payload: bytes) -> str:
@@ -64,6 +68,7 @@ def issue_permit(
     attempt_id: str | None,
     call_id: str,
     phone: str,
+    caller_id: str | None = None,
     now: datetime | None = None,
     ttl_s: int = PERMIT_TTL_S,
 ) -> DialPermit:
@@ -75,14 +80,15 @@ def issue_permit(
         attempt_id=attempt_id,
         call_id=call_id,
         phone=phone,
+        caller_id=caller_id,
         nonce=nonce,
         exp=exp,
-        sig=_sign(_payload(attempt_id, call_id, phone, nonce, exp)),
+        sig=_sign(_payload(attempt_id, call_id, phone, caller_id, nonce, exp)),
     )
 
 
 def verify_permit(
-    permit: DialPermit, *, call_id: str, phone: str, now: datetime | None = None
+    permit: DialPermit, *, call_id: str, phone: str, caller_id: str | None = None, now: datetime | None = None
 ) -> None:
     """Raise :class:`PermitInvalid` unless the permit is authentic, live and matches."""
     if not hmac.compare_digest(_sign(permit.signing_payload()), permit.sig):
@@ -91,10 +97,14 @@ def verify_permit(
         raise PermitInvalid("expired")
     if permit.exp - _epoch(now) > PERMIT_TTL_S:
         raise PermitInvalid("expiry beyond the permitted window")
+    if not permit.attempt_id:
+        raise PermitInvalid("permit is for no attempt, so nothing could consume it")
     if permit.call_id != call_id:
         raise PermitInvalid("permit is for a different call")
     if permit.phone != phone:
         raise PermitInvalid("permit is for a different phone")
+    if permit.caller_id != caller_id:
+        raise PermitInvalid("permit is for another number to call from")
 
 
 @runtime_checkable

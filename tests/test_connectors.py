@@ -153,7 +153,10 @@ async def test_oauth_round_trip_stores_encrypted_tokens(oauth_connector, provide
             nonce = client.cookies[oauth.COOKIE]
             done = await client.post(f"{API}/connectors/oauth/complete", json={"state": state, "code": "c1"})
             assert done.status_code == 200, done.text
-            assert done.json() == {"connector_id": "fakeoauth", "redirect_to": "/personal/settings"}
+            assert done.json() == {
+                "connector_id": "fakeoauth", "redirect_to": "/personal/settings",
+                "connected": ["Fake OAuth"], "declined": [],
+            }
             listed = await client.get(f"{API}/connectors")
 
     sent = parse_qs(provider.requests[0].content.decode())
@@ -274,7 +277,7 @@ async def test_oauth_declined_or_partial_consent_connects_nothing(oauth_connecto
         ("/\\evil.example", oauth.DEFAULT_REDIRECT),
         ("https://evil.example", oauth.DEFAULT_REDIRECT),
         ("/x\r\nSet-Cookie: a=b", oauth.DEFAULT_REDIRECT),
-        (None, "/settings"),  # a page that exists
+        (None, "/"),  # a page that exists
     ],
 )
 def test_oauth_only_returns_to_our_own_pages(asked, used):

@@ -57,6 +57,8 @@ ABANDONED_RETRY_S = 15.0
 UNSURE = (CallStatus.DECLINED, CallStatus.FAILED)
 #: How late a wake-up may still ring (§5.3).
 PERSONAL_GRACE_S = 15 * 60.0
+#: No phone rings for longer than this (the dial gives up sooner).
+RINGS_S = 60.0
 #: A refusal for lack of channels comes at once. After this long the phone may
 #: have rung, whatever the code says, and then it is not rung again.
 REFUSED_WITHIN_S = 5.0
@@ -143,8 +145,24 @@ async def fail(
     await announce(session, EventType.BRIEF_FAILED, brief, now=now)
 
 
-async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: datetime) -> None:
-    at = in_hours(brief, at)
+async def _again(
+    session: AsyncSession, brief: CallBrief, at: datetime, *, now: datetime, since: datetime | None = None
+) -> None:
+    """Schedule another try. One of a wake-up or a reminder may be neither moved nor
+    later than its grace, which counts from ``since``: the moment this try was due."""
+    from control_plane.briefs.occurrences import catch_up  # it builds on this module
+
+    await catch_up(session, brief)
+    personal = brief.kind in PERSONAL_KINDS
+    since = since or at
+    wanted = max(at, now)
+    at = in_hours(brief, wanted)
+    if personal and (at != wanted or at - since > timedelta(seconds=PERSONAL_GRACE_S)):
+        if brief.status == BriefStatus.IN_PROGRESS:
+            _done(brief, now)  # somebody, or a machine, did pick up
+        else:
+            await fail(session, brief, "MISSED", now=now)
+        return
     if has_lapsed(brief, at):
         if brief.status == BriefStatus.IN_PROGRESS:
             _done(brief, now)  # they did pick up
@@ -152,7 +170,7 @@ async def _again(session: AsyncSession, brief: CallBrief, at: datetime, *, now: 
             await fail(session, brief, "EXPIRED", now=now)
         return
     _move(brief, BriefEvent.RETRY)
-    brief.next_attempt_at, brief.deferred_since, brief.failing_since = at, None, None
+    brief.next_attempt_at, brief.deferred_since, brief.failing_since = at, since if personal else None, None
     logger.info("brief %s: next attempt at %s", brief.id, at.isoformat())
     await announce(session, EventType.BRIEF_SCHEDULED, brief, now=now, next_attempt_at=at.isoformat())
 
@@ -256,7 +274,8 @@ async def _after_answer(
                 return None  # only the analysis can tell; it calls settle_analysed()
             outcome = "voicemail" if call.outcome == CallOutcome.VOICEMAIL else None
         if outcome and should_retry(outcome, policy, brief.attempts_made):
-            return await _again(session, brief, now + retry_delay(policy, brief.attempts_made), now=now)
+            over = min(call.ended_at or now, now) if brief.kind in PERSONAL_KINDS else now
+            return await _again(session, brief, over + retry_delay(policy, brief.attempts_made), now=now)
     _done(brief, call.ended_at)
 
 
@@ -286,7 +305,7 @@ async def _after_no_answer(
         if abandoned >= MAX_ABANDONED:
             return await fail(session, brief, reason, now=now)
         delay = timedelta(seconds=ABANDONED_RETRY_S * 2 ** (abandoned - 1))
-        return await _again(session, brief, now + delay, now=now)
+        return await _again(session, brief, now + delay, now=now, since=brief.deferred_since)
 
     if (
         (call.status == CallStatus.DECLINED or (call.status in UNSURE and brief.kind in PERSONAL_KINDS))
@@ -314,11 +333,20 @@ async def _after_no_answer(
     policy = retry_policy(brief)
     if outcome and should_retry(outcome, policy, brief.attempts_made):
         if brief.status == BriefStatus.DIALING:
-            await _again(session, brief, now + retry_delay(policy, brief.attempts_made), now=now)
+            over = _rang_until(call, attempt, now) if brief.kind in PERSONAL_KINDS else now
+            await _again(session, brief, over + retry_delay(policy, brief.attempts_made), now=now)
         return None  # scheduled already
     if outcome and outcome in policy.only_if:
         reason = "MAX_ATTEMPTS"
     await fail(session, brief, reason, now=now, event=_lost(brief))
+
+
+def _rang_until(call: Call, attempt: BriefAttempt, now: datetime) -> datetime:
+    """When an unanswered call was over, however late we hear of it."""
+    over = min(call.ended_at or now, now)
+    if attempt.sip_requested_at is not None:
+        over = min(over, attempt.sip_requested_at + timedelta(seconds=RINGS_S))
+    return over
 
 
 def was_refused(call: Call, attempt: BriefAttempt, sip_status_code: int | None, *, at: datetime) -> bool:
@@ -328,10 +356,11 @@ def was_refused(call: Call, attempt: BriefAttempt, sip_status_code: int | None, 
     return (
         sip_status_code in CONGESTION_CODES
         and attempt.sip_requested_at is not None
-        and at - attempt.sip_requested_at <= timedelta(seconds=REFUSED_WITHIN_S)
+        and timedelta(0) <= at - attempt.sip_requested_at <= timedelta(seconds=REFUSED_WITHIN_S)
         and attempt.answered_at is None
         and call.answered_at is None
         and not call.transcript
+        and not (call.call_metadata or {}).get("rang")  # the worker saw it ring
         # The worker may have reported first. Only "failed" says nothing about the phone.
         and call.status in (CallStatus.DIALING, CallStatus.FAILED, CallStatus.CANCELED)
     )
@@ -343,16 +372,14 @@ async def _when_lines_free(session: AsyncSession, brief: CallBrief, now: datetim
         select(BriefAttempt).where(BriefAttempt.brief_id == brief.id).order_by(BriefAttempt.attempt_no.desc())
     )
     refused = list(itertools.takewhile(lambda attempt: attempt.refused_at is not None, attempts.scalars()))
-    since = refused[-1].sip_requested_at
+    since = brief.deferred_since or refused[-1].sip_requested_at
     assert since is not None
     wait = min(CONGESTED_RETRY_S * 2 ** (len(refused) - 1), CONGESTED_RETRY_MAX_S)
     again = now + timedelta(seconds=wait * random.uniform(1 - JITTER, 1 + JITTER))
     if again - since > timedelta(seconds=PERSONAL_GRACE_S):
         return False
     brief.attempts_made = max(brief.attempts_made - 1, 0)  # nothing rang
-    await _again(session, brief, again, now=now)
-    if brief.status == BriefStatus.SCHEDULED:
-        brief.deferred_since = since
+    await _again(session, brief, again, now=now, since=since)
     return True
 
 

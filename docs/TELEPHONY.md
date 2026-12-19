@@ -119,6 +119,32 @@ python -m scripts.sip_trunk create \
 
 ---
 
+## Who may send us calls
+
+An inbound trunk without allowed addresses takes calls from anybody on the internet who finds it,
+at your expense and with any caller ID they like. Restrict it to your carrier:
+
+1. Ask the carrier's support for the complete list of their SIP **signalling** addresses, and to tell
+   you before it changes. Media (RTP) addresses are a different list and not needed here.
+2. See what is set now, and the trunk's id:
+
+   ```bash
+   python -m scripts.sip_trunk inbound-status
+   ```
+3. Set the list. It replaces the old one; the trunk and its dispatch rule stay as they are:
+
+   ```bash
+   python -m scripts.sip_trunk inbound-allow --trunk-id ST_xxx --addresses 203.0.113.10,203.0.113.64/27
+   ```
+   In LiveKit Cloud it is **Telephony → SIP trunks → the inbound trunk → Allowed addresses**.
+4. Call the number at once from a normal phone. If it no longer connects, an address is missing: put the
+   old list back and ask which address the call came from (`scripts/diagnose_inbound.md`, section 4).
+
+This keeps strangers off the trunk. It does not make caller IDs true: those can be forged before the call
+reaches the carrier, which is why personal things need a PIN.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -132,6 +158,8 @@ python -m scripts.sip_trunk create \
 | Rings, never answers | Normal for an unattended number — the engine records `no_answer` |
 | Recorded message before the agent | Twilio trial announcement. Upgrade to remove |
 | Caller hears the agent, agent hears nothing | Codec or one-way audio. Confirm the trunk allows PCMU/PCMA |
+
+Incoming calls do not arrive: [`scripts/diagnose_inbound.md`](../scripts/diagnose_inbound.md).
 
 Diagnose from the platform side on the **Logs** page — failed calls show the
 carrier's error verbatim, and the **Calls** detail view has the full event

@@ -57,6 +57,10 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
     self_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     is_series: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     parent_brief_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    #: Of an occurrence of a series: the time the rule gave it (``run_at`` differs once
+    #: it was moved by hand), and the ``version`` of the series it was made from.
+    occurrence_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    series_version: Mapped[int | None] = mapped_column(Integer)
     root_brief_id: Mapped[str | None] = mapped_column(String(36))
 
     # -- links -----------------------------------------------------------------

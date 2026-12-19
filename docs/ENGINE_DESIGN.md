@@ -220,6 +220,39 @@ already hearing audio derived from that provider's output; splicing in a second
 generation produces two half-sentences. So a mid-stream failure **truncates the
 turn** and the engine recovers on the next one.
 
+### When nobody can hear the caller
+
+Losing STT is the one failure the agent cannot talk its way around. While no stream
+is open, audio is kept (the last 10 s) and a new connection is tried at most 2 s after the
+last one failed, also while the line carries no audio. An attempt takes 5 s at most and
+gives every provider a turn, benched ones too: 2.5 s each with two of them, 3 s alone.
+
+Giving up is due after a limit in lost audio, not in time: 8 s of it without a stream
+(`STT_GIVE_UP_S`), or 10 s of voice, TV included, into streams that then broke
+(`STT_FLAPPING_VOICE_S`). Any transcript resets both, and so does a stream that stays open
+for 10 s (`STT_PROVEN_S`); one that lasted 2 s resets the first,
+as it has had the audio kept for it. PIN entry pauses them.
+
+Past the limit it goes on reconnecting for as long as the agent speaks. The call ends only
+when the agent is silent and one more attempt, started then, has failed. Past the first limit that
+means it could not connect or took no audio; past either, that its stream broke again
+within 10 s, without a word.
+
+| From the break to the apology, at most | |
+|---|---|
+| STT refuses connections | 9 s |
+| It never completes them, or connects and takes no audio | 14 s |
+| It connects and keeps breaking, with a voice on the line | 30 s |
+| The same, caller silent | the normal silence timeout may come first |
+
+Add what the agent is still saying, and time without audio. At the start of a call it is
+8 s, and 5 s for one more try.
+
+Then the agent lets its current sentence finish, apologises in the call's language
+(`core/engine/apology.py`), hangs up with reason `stt_unavailable`, and the call is
+recorded as failed. The apology needs TTS: if the same vendor's TTS is down too, the
+call still ends, without it. Links without a key are not part of the chain.
+
 ### Why sticky failover defaults on
 
 Re-probing a dead primary on every turn costs a full timeout each time, and the

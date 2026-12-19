@@ -26,10 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.api.deps import WorkerCall, require_service_token
 from control_plane.api.schemas import InboundResolveRequest
 from control_plane.briefs import lifecycle
+from control_plane.compliance import suppression
 from control_plane.db.models import Call
 from control_plane.db.session import get_session, session_scope
 from control_plane.security.calltoken import call_token_matches
 from control_plane.services import credentials as credential_service
+from control_plane.services import selftest
 from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
@@ -38,6 +40,7 @@ from control_plane.tenancy.queries import locate
 from core.briefs.outcome import call_status_for_disconnect
 from core.briefs.plan import CallPlan
 from core.config.enums import CallStatus, FinalSource
+from core.utils.clock import system_clock
 from core.utils.jsonsafe import json_safe
 
 logger = logging.getLogger(__name__)
@@ -98,6 +101,8 @@ class CallNotAnswered(BaseModel):
     reason: str = Field(default="", max_length=64)
     error: str | None = Field(default=None, max_length=2000)
     ended_at: float | None = None
+    #: The worker saw the phone ring.
+    rang: bool = False
 
 
 class Acknowledged(BaseModel):
@@ -139,6 +144,7 @@ async def call_not_answered(call: WorkerCall, report: CallNotAnswered) -> dict[s
             "ended_reason": outcome,
             "error": report.error,
             "ended_at": report.ended_at,
+            "rang": report.rang,
         },
     )
 
@@ -196,11 +202,23 @@ async def resolve_inbound_call(
         )
     except InboundRejected as exc:
         logger.warning("inbound rejected for %s: %s", payload.dialled, exc)
+        await session.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     # The worker uses the call token as soon as it has this response, which can
     # be before the session dependency commits.
     await session.commit()
     return assignment
+
+
+class Heartbeat(BaseModel):
+    #: Whether the worker is registered with LiveKit; null when it cannot tell.
+    registered: bool | None = None
+
+
+@router.post("/worker/heartbeat", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+async def worker_heartbeat(payload: Heartbeat, session: AsyncSession = Depends(get_session)) -> None:
+    """Sent every 15 s by each worker's main process. The number self-test reads it."""
+    await selftest.record_heartbeat(session, registered=payload.registered, now=system_clock.now())
 
 
 # --------------------------------------------------------------------------- #
@@ -292,6 +310,7 @@ async def _find_call(call_id: str) -> Call | None:
 
 #: What a worker may put in its report, and the type it has to have.
 _REPORT_FIELDS: dict[str, type] = {
+    "rang": bool,
     "transcript": list,
     "events": list,
     "metrics": dict,
@@ -343,6 +362,8 @@ async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
                 ended_at=_when(result.get("ended_at")),
                 **fields,
             )
+        if fields.get("transcript"):
+            await suppression.settle_transcript(call_id, now=system_clock.now())
     finally:
         await hub.end_call(
             call_id, fields.get("metrics"), workspace_id=require_tenant_scope().workspace_id

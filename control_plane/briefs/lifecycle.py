@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import settle
 from control_plane.briefs.settle import BLOCKED, UNKNOWN_OUTCOME
+from control_plane.compliance import disclosure
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -40,6 +41,7 @@ from control_plane.db.models import (
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs import enqueue
+from control_plane.metering import pools
 from control_plane.metering.ledger import upsert_usage
 from control_plane.services import contacts as contact_service
 from control_plane.tenancy.queries import get_scoped
@@ -214,6 +216,7 @@ async def finalise(
     ended_reason: str | None = None,
     sip_status_code: int | None = None,
     sip_call_id: str | None = None,
+    rang: bool = False,
     now: datetime | None = None,
 ) -> Call | None:
     """Write the durable record of a call that ended. Safe to repeat.
@@ -229,6 +232,8 @@ async def finalise(
         logger.warning("finalise: no call record for %s", call_id)
         return None
 
+    if rang:
+        call.call_metadata = {**(call.call_metadata or {}), "rang": True}
     first = call.final_source == FinalSource.NONE
     if not first and (source == FinalSource.RECONCILED or call.final_source == FinalSource.REPORTED):
         if sip_status_code is not None:
@@ -250,6 +255,9 @@ async def finalise(
     answered = call.answered_at is not None or (
         bool(transcript) and not (call.sip_status_code and call.sip_status_code >= 300)
     )
+
+    if attempt is not None and (answered or rang):
+        attempt.refused_at = None  # the dialer, which spoke first, could not know
 
     known = None if first else call.status
     call.final_source, call.finalised_at = source, now
@@ -304,7 +312,9 @@ async def finalise(
             ended_at=call.ended_at.isoformat() if call.ended_at else None,
         )
     await settle.settle(session, call, attempt, brief, answered=answered, now=now)
-    await _record_usage(session, call, attempt, answered=answered, now=now)
+    unresolved = ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
+    await _record_usage(session, call, attempt, answered=answered, unresolved=unresolved, settled=not first, now=now)
+    await disclosure.settle(session, call, attempt, at=now)
     await _advance_campaign(session, call, brief, first=first, now=now)
     await update_contact(session, call, count=first)
     return call
@@ -436,6 +446,8 @@ async def settle_overdue(session: AsyncSession, call_id: str, *, now: datetime) 
 
 async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | None) -> UsagePool:
     """The daily budget a call draws from (§6.7)."""
+    if call.direction == CallDirection.INBOUND and (pool := (call.call_metadata or {}).get("pool")):
+        return UsagePool(pool)  # on the shared number it depends on the PIN
     purpose = attempt.effective_purpose if attempt else None
     if purpose == "personal_self":
         return UsagePool.SELF
@@ -447,24 +459,53 @@ async def usage_pool(session: AsyncSession, call: Call, attempt: BriefAttempt | 
     return UsagePool.APPROVED if trust == TrustLevel.APPROVED else UsagePool.SANDBOX
 
 
+def _line_open(call: Call) -> float:
+    """How long the carrier charges for: at least as long as the worker measured."""
+    since = call.answered_at
+    if since is None and call.direction != CallDirection.OUTBOUND:
+        since = call.started_at
+    if since is None or call.ended_at is None:
+        return call.duration_s or 0.0
+    return max(call.duration_s or 0.0, (call.ended_at - since).total_seconds())
+
+
 async def _record_usage(
-    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, now: datetime
+    session: AsyncSession, call: Call, attempt: BriefAttempt | None, *, answered: bool, unresolved: bool = False,
+    settled: bool = False, now: datetime,
 ) -> None:
-    """Absolute values, so a replayed or upgraded record never counts twice."""
+    """Absolute values, so a replayed or upgraded record never counts twice.
+
+    Only a call that certainly did not happen, or certainly was not answered, gives
+    its booking back. ``unresolved``: the reporter does not know how it ended.
+    ``settled``: the ledger holds what the reconciler charged; a late report can only
+    raise that, since the line may have been open after the worker had stopped.
+    """
     if attempt is not None:
         happened = AttemptState(attempt.state).possibly_dialed
     else:
         happened = call.started_at is not None
     if not happened:
+        # What the gate booked for it is free again.
+        await pools.release(session, call.id, kinds=(UsageSourceKind.CALL, UsageSourceKind.WEB_CALL))
         return
-    seconds = call.duration_s if answered or call.direction != CallDirection.OUTBOUND else 0.0
+    talked = answered or call.direction != CallDirection.OUTBOUND
+    seconds = _line_open(call) if talked or unresolved else 0.0
     refused = attempt is not None and attempt.refused_at is not None and not answered
+    # The worker knows neither what the carrier charges nor every provider's price,
+    # so its figure can only raise the cost.
+    cost = max(call.cost_total or 0.0, pools.call_cost(seconds))
+    unknown = not call.metrics and (talked or unresolved)
+    if unknown and (booked := await pools.booked(session, call.id)) and booked >= cost:
+        return  # nobody measured it, so what was booked stands
+    if settled:
+        seconds = max(seconds, await pools.booked(session, call.id, UsageCategory.SECONDS))
+        cost = max(cost, await pools.booked(session, call.id))
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
     for category, amount in (
         (UsageCategory.CALLS, 0 if refused else 1),
         (UsageCategory.SECONDS, round(seconds, 3)),
-        (UsageCategory.USD, round(call.cost_total, 6)),
+        (UsageCategory.USD, round(cost, 6)),
     ):
         await upsert_usage(
             session,

@@ -29,6 +29,7 @@ from core.briefs.plan import CallPlan  # noqa: E402
 from core.sim import in_virtual_time  # noqa: E402
 
 PHONE = "+919800000001"
+CALLER_ID = "+918000000002"
 ROOM = build_room_name("c1")
 
 
@@ -91,12 +92,12 @@ def dial(monkeypatch):
     async def run(client: FakeClient, *, wrap=lambda journal: journal, **plan):
         monkeypatch.setattr(module.telephony, "dial_client", lambda: client)
         monkeypatch.setattr(module.telephony, "_client", lambda: client)
-        permit = issue_permit(attempt_id="a1", call_id="c1", phone=PHONE)
+        permit = issue_permit(attempt_id="a1", call_id="c1", phone=PHONE, caller_id=CALLER_ID)
         journal = MemoryJournal.for_permit(permit)
         call = CallPlan(**{
             "call_id": "c1", "workspace_id": "ws", "phone": PHONE, "direction": "outbound",
             "purpose": "service", "timezone": "Asia/Kolkata", "agent_config": {},
-            "max_duration_s": 600, "call_token": "secret", **plan,
+            "max_duration_s": 600, "call_token": "secret", "caller_id_e164": CALLER_ID, **plan,
         })
         try:
             result = await LiveKitDialBackend().place_call(permit, call, wrap(journal))
@@ -116,6 +117,7 @@ async def test_an_answered_call(dial):
     ((request, timeout),) = client.sip_requests
     assert request.wait_until_answered and request.ringing_timeout.seconds == 30 < timeout
     assert (request.sip_call_to, request.sip_trunk_id) == (PHONE, "ST_1")
+    assert request.sip_number == CALLER_ID, "not whichever number of the trunk LiveKit picks"
     assert request.max_call_duration.seconds == 660
 
 
