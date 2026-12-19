@@ -129,8 +129,7 @@ async def test_what_an_edit_does_to_a_call_that_is_made(monkeypatch, clock, stat
         )
     when = {"waiting": -8, "moved by hand, before 12:00": -5, "moved by hand, after 12:00": 5,
             "waiting for retry": 3, "finished": 5}.get(state)
-    outcome = Outcome.ANSWERED if state == "finished" else Outcome.BUSY if "rings" in state else None
-    outcome = outcome or (Outcome.BUSY if state in ("ringing", "waiting for retry") else Outcome.ANSWERED)
+    outcome = Outcome.BUSY if state in ("ringing", "waiting for retry") else Outcome.ANSWERED
 
     with fake_telephony(clock=clock, default=Dial(outcome, ring_s=0)) as fake:
         ringing = fake._ring
@@ -245,7 +244,8 @@ async def test_a_paused_series_that_is_resumed_rings_at_its_next_time(clock):  #
                 await service.resume(session, series)
         await change(series, clock)
     await materialise_once(clock=clock)
-    assert [b.status for b in await occurrences(early)] == ["cancelled"] or len(await occurrences(early)) == 2
+    assert sorted(b.status for b in await occurrences(early)) == ["cancelled", "scheduled"]
+    assert [b.status for b in await occurrences(late)] == ["cancelled"]
     assert (await brief_of(late)).next_attempt_at == NOON + timedelta(days=1)
 
 
