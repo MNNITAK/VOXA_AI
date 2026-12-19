@@ -127,6 +127,29 @@ Newest first.
 - worker: a call the engine gave up just before the line closed unanswered left a
   second report behind, which could be delivered first.
 
+### Added (F7 pipeline)
+- stt: admins are warned (sidebar, Settings, Agents) when speech recognition has
+  no backup. A Deepgram key under Credentials switches it on from the next call,
+  also for agents saved with Sarvam alone.
+- engine: after 8 s of caller audio that no STT stream could take, or 10 s of voice
+  into streams that keep breaking, the agent makes one more attempt; if that fails too
+  it apologises in the call's language and hangs up, and the call is recorded as
+  failed. Reconnecting never stops before that, waits at most 2 s between attempts
+  (was 15 s), and a stream open for 10 s counts as working.
+- dashboard: provider warnings are translated, and unknown or missing ones no
+  longer break the page.
+- bench: `bench.live_latency` (real providers, behind a flag and a spending cap)
+  and `bench.worker_load` (CPU and memory per call). See docs/LOAD.md.
+- metrics: `lone_backchannels`, also logged.
+
+### Fixed (F7 pipeline)
+- stt: a chain whose backup had no key never went back to Sarvam after a short
+  drop, and the caller stayed unheard. Links without a key are left out.
+- stt: Deepgram streams no longer ask for language detection, which exists only
+  for recordings. Hindi and English are followed together, other languages by name.
+- chain: with every provider benched by its circuit breaker, they are tried anyway.
+- engine: a first STT connection that fails is tried once more.
+
 ### Changed (F5 follow-ups)
 - jobs: the most urgent first, then workspaces take turns, so one's backlog
   never delays another's. Finished jobs are deleted after `JOB_RETENTION_DAYS` (30).

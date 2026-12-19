@@ -516,6 +516,25 @@ def indian_stt_chain() -> ProviderChain:
     )
 
 
+def with_stt_backup(config: AgentConfig) -> AgentConfig:
+    """``config`` with Deepgram behind its only STT provider.
+
+    Agents saved without a backup get one this way as soon as the platform has a
+    Deepgram key; without one the link is ignored (``registry.build_chain``). A
+    chain that already mentions Deepgram, even switched off, is left alone, and
+    so is a language it does not hear.
+    """
+    backup = indian_stt_chain().links[-1]
+    if len({link.provider for link in config.stt.enabled_links()}) != 1:
+        return config
+    if any(link.provider == backup.provider for link in config.stt.links):
+        return config
+    if backup.provider not in languages.get(config.language.input_language).provider_codes:
+        return config
+    stt = config.stt.model_copy(update={"links": [*config.stt.links, backup]})
+    return config.model_copy(update={"stt": stt})
+
+
 def default_llm_chain() -> ProviderChain:
     """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
 

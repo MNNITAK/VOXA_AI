@@ -1049,7 +1049,7 @@ All routes are under `/api/v1` except `/internal`.
   - Modelled latencies (virtual time) are identical on every machine and always gated. CPU time per frame and per turn is advisory, or gated at +25% against the base commit measured in the same job on the same runner.
   - CI runs `python -m bench.engine_latency --check` and gates modelled latency only: the committed baseline comes from another platform, so CPU time is advisory there.
   - The baseline was recorded on integration with W0-5, after the W0-1 merge. Re-record it with the delta noted in the commit.
-- `bench/live_latency.py` (F7): real providers on the VM. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
+- `bench/live_latency.py` (F7, [LOAD.md](LOAD.md)): real providers on the VM, behind a flag and a spending cap. `bench/worker_load.py`: CPU and memory per call, offline. **Release gate:** it also runs during a concurrent ingest load (20 PDFs) plus 3 simultaneous sim calls. First-audio p95 must stay within 10% of idle (finding 13).
 - `bench/knowledge_latency.py` (B1): p95 < 300 ms with 20 workspaces.
 
 ---

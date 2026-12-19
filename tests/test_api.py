@@ -224,6 +224,37 @@ async def test_credentials_are_stored_encrypted_and_never_returned(client):
     assert (await client.delete(f"{API}/admin/credentials/deepgram")).status_code == 204
 
 
+async def test_a_deepgram_key_is_all_the_stt_backup_needs(client, monkeypatch):
+    for name in ("SARVAM_API_KEY", "DEEPGRAM_API_KEY", "ASSEMBLYAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def store(provider):
+        stored = await client.put(
+            f"{API}/admin/credentials", json={"provider": provider, "secret": "vault-secret"}
+        )
+        assert stored.status_code == 200
+
+    async def warnings():
+        health = (await client.get(f"{API}/meta/health")).json()["warnings"]
+        agent = (await client.get(f"{API}/agents/{agent_id}")).json()["warnings"]
+        return health, agent
+
+    for provider in ("sarvam", "groq"):
+        await store(provider)
+    # Saved with no backup in its own chain.
+    config = AgentConfig(name="One ear").model_dump(mode="json")
+    config["stt"]["links"] = config["stt"]["links"][:1]
+    created = await client.post(f"{API}/agents", json={"name": "One ear", "config": config})
+    agent_id = created.json()["id"]
+    for (warning,) in await warnings():
+        assert (warning["code"], warning["provider"]) == ("stt_backup_needs_key", "Sarvam AI")
+
+    await store("deepgram")
+    assert await warnings() == ([], [])
+    for provider in ("sarvam", "groq", "deepgram"):
+        await client.delete(f"{API}/admin/credentials/{provider}")
+
+
 async def test_unknown_provider_credential_is_rejected(client):
     response = await client.put(
         f"{API}/admin/credentials", json={"provider": "not-a-real-provider", "secret": "x"}
