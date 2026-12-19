@@ -38,7 +38,8 @@ _ASKS = affirm._phrases(
 #: Said in answer to the question, these agree with it.
 _AGREES = affirm._phrases(
     "stop", "stop it", "stop calling", "stop calling me", "stop all calls", "please stop", "don't call",
-    "dont call", "don't call me", "dont call me", "don't call again", "dont call again", "do not call",
+    "dont call", "don't call me", "dont call me", "don't call again", "dont call again",
+    "don't call me again", "dont call me again", "do not call me again", "stop calling me again", "do not call",
     "do not call me", "do not call again", "no more calls",
     "mat karo", "mat karna", "mat kijiye", "mat karein", "call mat karo", "call mat karna", "call mat kijiye",
     "dobara call mat karna", "dobara mat karna", "band karo", "band kar do", "band kar dijiye",

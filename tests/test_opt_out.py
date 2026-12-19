@@ -1,0 +1,519 @@
+"""Opt-out, the DND import and disclosure evidence; and the worker's side of them and of transfers (§6.3-§6.6)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from datetime import timedelta
+from types import SimpleNamespace
+
+os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+from control_plane import briefs  # noqa: E402
+from control_plane.briefs import lifecycle  # noqa: E402
+from control_plane.compliance import disclosure, signals, suppression  # noqa: E402
+from control_plane.compliance.gate import ReasonCode  # noqa: E402
+from control_plane.db.models import (  # noqa: E402
+    Call, CallBrief, ComplianceAudit, ConsentRecord, DncEntry, DndRegistry, PlatformDnc,
+)
+from control_plane.db.session import session_scope  # noqa: E402
+from control_plane.services.plans import with_call_rules  # noqa: E402
+from control_plane.tenancy import with_scope  # noqa: E402
+from control_plane.tenancy.queries import require_scoped  # noqa: E402
+from control_plane.tenancy.scope import require_tenant_scope  # noqa: E402
+from core.briefs.contract import AttemptState  # noqa: E402
+from core.config.schemas import AgentConfig, ToolConfig  # noqa: E402
+from core.config.settings import get_settings  # noqa: E402
+from core.engine.context import TranscriptEntry  # noqa: E402
+from core.engine.events import Event, EventBus, EventType  # noqa: E402
+from core.engine.tools.builtins import opt_out, transfer  # noqa: E402
+from core.engine.tools.context import ToolExecutionContext  # noqa: E402
+from core.engine.tools.registry import ToolRegistry  # noqa: E402
+from core.nlp import optout  # noqa: E402
+from core.providers.base import AudioFormat, ToolCall  # noqa: E402
+from tests.compliance_world import NOW, SHARED_DID, clean_slate, make_world, number  # noqa: E402
+from tests.db import system_session  # noqa: E402
+from worker import compliance  # noqa: E402
+from worker.bridge import ControlPlaneClient  # noqa: E402
+from worker.transport import LiveKitTransport  # noqa: E402
+
+EN, HI = optout.QUESTIONS["en"], optout.QUESTIONS["hi"]
+
+
+# --------------------------------------------------------------------------- #
+#  What was said
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("said", [
+    "Please stop calling me.", "Don't call me again!", "Mujhe call mat karo", "arre phone mat kijiye",
+    "Remove my number from your list", "मुझे कॉल मत करो।", "Is number par call band karo",
+])
+def test_a_request_to_stop(said):
+    assert optout.asks_to_stop(said)
+
+
+@pytest.mark.parametrize("said", ["Hello?", "Call me tomorrow.", "Haan bolo", "Stop talking so fast", "मैं सुन रहा हूँ"])
+def test_not_a_request_to_stop(said):
+    assert not optout.asks_to_stop(said)
+
+
+@pytest.mark.parametrize("said", [
+    "Yes.", "Haan ji", "Haan, band kar do", "yes please stop", "Stop.", "Haan mat karo", "हाँ, बंद कर दो", "हाँ",
+    "Don't call me again",
+])
+def test_agreeing_that_calls_stop(said):
+    assert optout.agrees(said)
+
+
+@pytest.mark.parametrize("said", [
+    "No.", "Nahi", "Nahi, kal call karna", "Don't stop", "Band mat karo", "What?", "Should we stop?", "", "Maybe",
+    "Who is this", "yes but only in the morning please because I work at night", "नहीं", "no, don't call",
+])
+def test_not_agreeing(said):
+    assert not optout.agrees(said)
+
+
+@pytest.mark.parametrize("turns,verdict", [
+    ([("agent", "Hi."), ("user", "Yes, Tuesday.")], "nothing"),
+    ([("user", "Stop calling me.")], "unconfirmed"),
+    ([("user", "Stop calling me."), ("agent", EN), ("user", "Yes.")], "confirmed"),
+    ([("user", "call mat karo"), ("agent", f"Ji. {HI}"), ("user", "Haan")], "confirmed"),
+    ([("user", "Stop calling me."), ("agent", EN), ("user", "Um"), ("user", "Yes")], "confirmed"),
+    ([("user", "Don't call now, I'm busy."), ("agent", EN), ("user", "No.")], "refused"),
+    ([("user", "Stop calling me."), ("agent", EN), ("user", "Who are you?")], "unconfirmed"),
+    ([("user", "Stop calling me."), ("agent", EN)], "unconfirmed"),
+    # A yes to anything else is not a yes to this.
+    ([("user", "Stop calling me."), ("agent", "Shall I tell you our offer?"), ("user", "Yes.")], "unconfirmed"),
+    ([("user", "Stop calling me."), ("agent", "Should we stop"), ("user", "Yes.")], "unconfirmed"),
+    ([("user", "Stop calling me."), ("agent", EN), ("agent", "And is this Asha?"), ("user", "Yes.")], "unconfirmed"),
+    ([("agent", EN), ("user", "No."), ("agent", "Fine."), ("user", "Stop calling me!")], "unconfirmed"),
+    ([("user", "Stop calling."), ("agent", EN), ("user", "Yes."), ("agent", "Done."), ("user", "Bye.")], "confirmed"),
+])
+def test_reading_a_conversation(turns, verdict):
+    assert optout.read(turns).verdict == verdict
+
+
+# --------------------------------------------------------------------------- #
+#  What is stored
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+async def worlds(monkeypatch):
+    await clean_slate()
+    monkeypatch.setattr(get_settings(), "shared_did", SHARED_DID)
+    yield [await make_world() for _ in range(2)]
+    await clean_slate()
+
+
+async def rows(model, phone: str):
+    async with system_session() as session:
+        return list((await session.execute(select(model).where(model.phone == phone))).scalars())
+
+
+async def one(model, id_: str):
+    async with system_session() as session:
+        return await session.get(model, id_)
+
+
+async def planned(world, phone: str, status: str = "scheduled") -> str:
+    async with system_session() as session:
+        brief = CallBrief(
+            workspace_id=world.workspace_id, user_id=world.user_id, created_by="dashboard",
+            kind="scheduled_intent", status=status, target_phone=phone, tz="Asia/Kolkata", spec={},
+        )
+        session.add(brief)
+    return brief.id
+
+
+async def say(world, call_id: str, *, confirmed: bool, question: str = EN, reply: str = "Yes.") -> bool:
+    with with_scope(world.workspace_id):
+        return await suppression.opt_out(call_id, confirmed=confirmed, question=question, reply=reply, now=NOW)
+
+
+async def test_a_confirmed_opt_out_stops_everybody(worlds, monkeypatch):
+    closed, events = [], []
+
+    async def on_closed(session, brief, *, now):
+        closed.append((brief.id, brief.status, require_tenant_scope().workspace_id))
+
+    async def emit(session, type, **_):
+        events.append((str(type), require_tenant_scope().workspace_id))
+
+    # TEMPORARY(F5): stands in for briefs.completion and the outbox.
+    completion = SimpleNamespace(closed=on_closed)
+    monkeypatch.setitem(sys.modules, "control_plane.briefs.completion", completion)
+    monkeypatch.setattr(briefs, "completion", completion, raising=False)
+    monkeypatch.setattr(signals, "emit", emit)
+
+    here, there = worlds
+    phone = number()
+    assert (await here.ask(phone, state=AttemptState.ANSWERED)).allowed
+    call_id = here.asked[0]
+    own = (await one(Call, call_id)).brief_id
+    theirs, done, queued = await planned(there, phone), await planned(there, phone, "done"), await planned(here, phone)
+    elsewhere = await planned(there, number())
+    async with system_session() as session:
+        waiting = Call(
+            workspace_id=here.workspace_id, brief_id=queued, direction="outbound", phone_number=phone, status="queued"
+        )
+        session.add(waiting)
+
+    assert await say(here, call_id, confirmed=True)
+    ((listed,), (consent,)) = await rows(PlatformDnc, phone), await rows(ConsentRecord, phone)
+    assert (listed.source, listed.cleared_at, listed.call_id) == ("opt_out_confirmed", None, call_id)
+    assert (consent.kind, consent.status, consent.evidence["reply"]) == ("marketing", "withdrawn", "Yes.")
+    statuses = {b: (await one(CallBrief, b)).status for b in (theirs, done, queued, elsewhere, own)}
+    assert statuses == {theirs: "cancelled", done: "done", queued: "cancelled", elsewhere: "scheduled", own: "dialing"}
+    ended = await one(Call, waiting.id)
+    assert (ended.status, ended.ended_reason) == ("canceled", "opted_out")
+    audits = {a.brief_id: a.actor for a in await rows(ComplianceAudit, phone) if a.kind == "opt_out"}
+    assert audits == {theirs: "system:opt_out", queued: "system:opt_out"}
+    assert sorted(closed) == sorted([
+        (theirs, "cancelled", there.workspace_id), (queued, "cancelled", here.workspace_id),
+    ])
+    assert events == [("opt_out.recorded", here.workspace_id)]
+
+    for world in worlds:
+        decision = await world.ask(phone)
+        assert ReasonCode.ON_DNC in decision.reasons and decision.verdict == "block"
+    # The same again, from the tool and then from the transcript: one record.
+    assert await say(here, call_id, confirmed=True)
+    assert len(await rows(ConsentRecord, phone)) == 1
+
+
+async def test_a_spent_cap_is_announced_once_a_day(worlds, monkeypatch):
+    events = []
+
+    async def emit(session, type, **_):
+        events.append(str(type))
+
+    monkeypatch.setattr(signals, "emit", emit)
+    monkeypatch.setattr(get_settings(), "approved_daily_calls", 0)
+    for _ in range(3):
+        assert ReasonCode.USER_CAP_CALLS in (await worlds[0].ask()).reasons
+    assert events == ["usage.cap_reached"]
+    assert not (await worlds[0].ask(disclose_ai=False)).allowed
+    assert events == ["usage.cap_reached", "compliance.blocked"]
+
+
+@pytest.mark.parametrize("claim", [
+    {"confirmed": False}, {"reply": "No."}, {"reply": ""}, {"question": ""},
+    {"question": "Would you like a discount?"},
+])
+async def test_an_unconfirmed_request_stops_only_this_workspace(worlds, claim):
+    """Whatever the model claims, the words decide."""
+    here, there = worlds
+    phone = number()
+    await here.ask(phone, state=AttemptState.ENDED)
+    assert not await say(here, here.asked[0], **({"confirmed": True} | claim))
+    (entry,) = await rows(DncEntry, phone)
+    assert (entry.workspace_id, entry.source) == (here.workspace_id, "opt_out_unconfirmed")
+    assert await rows(PlatformDnc, phone) == []
+    assert ReasonCode.ON_DNC in (await here.ask(phone)).reasons
+    assert (await there.ask(phone)).allowed
+
+
+@pytest.mark.parametrize("ending,listed", [
+    ([("agent", EN), ("user", "Yes.")], PlatformDnc),
+    ([], DncEntry),
+    ([("agent", EN), ("user", "No.")], None),
+])
+async def test_the_transcript_counts_when_the_tool_was_never_called(worlds, ending, listed):
+    here, phone = worlds[0], number()
+    await here.ask(phone, state=AttemptState.ENDED)
+    call_id = here.asked[0]
+    async with system_session() as session:
+        (await session.get(Call, call_id)).transcript = [
+            {"speaker": who, "text": text} for who, text in [("user", "Stop calling me."), *ending]
+        ]
+    with with_scope(here.workspace_id):
+        for _ in range(2):
+            await suppression.settle_transcript(call_id, now=NOW)
+    found = {model: len(await rows(model, phone)) for model in (PlatformDnc, DncEntry)}
+    assert found == {model: int(model is listed) for model in found}
+
+
+async def test_a_browser_call_opts_nobody_out(worlds):
+    async with system_session() as session:
+        call = Call(workspace_id=worlds[0].workspace_id, direction="web", status="in_progress")
+        session.add(call)
+    with pytest.raises(suppression.NoNumber):
+        await say(worlds[0], call.id, confirmed=True)
+
+
+async def test_an_opt_out_and_a_dial_at_the_same_moment(worlds):
+    """Either the call was already going out, or it is refused; never allowed afterwards."""
+    here, there = worlds
+    phone = number()
+    await here.ask(phone, state=AttemptState.ENDED)
+    decision, _ = await asyncio.gather(there.ask(phone), say(here, here.asked[0], confirmed=True))
+    if decision.allowed:
+        brief = (await one(Call, there.asked[0])).brief_id
+        assert (await one(CallBrief, brief)).status == "cancelled", "so the dialer stops before it rings"
+    else:
+        assert ReasonCode.ON_DNC in decision.reasons
+
+
+async def test_calls_are_allowed_again_only_by_the_number_itself(worlds):
+    here, phone = worlds[0], number()
+    await here.ask(phone, state=AttemptState.ENDED)
+    await say(here, here.asked[0], confirmed=True)
+    async with system_session() as session:
+        inbound = Call(
+            workspace_id=here.workspace_id, direction="inbound", phone_number=phone, status="in_progress"
+        )
+        session.add(inbound)
+    ask = {"question": "May Voxa call this number again?", "now": NOW + timedelta(days=1)}
+    with with_scope(here.workspace_id):
+        assert not await suppression.consent_again(inbound.id, reply="Who is this?", **ask)
+        with pytest.raises(suppression.NoNumber):  # we called them
+            await suppression.consent_again(here.asked[0], reply="Yes.", **ask)
+        assert ReasonCode.ON_DNC in (await here.ask(phone)).reasons
+        assert await suppression.consent_again(inbound.id, reply="Yes.", **ask)
+    (listed,) = await rows(PlatformDnc, phone)
+    assert listed.cleared_at is not None
+    assert ReasonCode.ON_DNC not in (await here.ask(phone)).reasons
+    # Asking for a stop once more blocks it again.
+    async with system_session() as session:
+        await suppression.block_platform(session, phone, source="admin", now=NOW)
+    assert (await rows(PlatformDnc, phone))[0].cleared_at is None
+
+
+# -- DND register ------------------------------------------------------------ #
+
+
+async def feed(text: str):
+    for line in text.splitlines():
+        yield line
+
+
+async def load(text: str, *, day: int, replace: bool = True):
+    async with system_session() as session:
+        return await suppression.import_dnd(
+            session, feed(text), source=f"ncpr_file:2026-03-{day:02d}", replace=replace, now=NOW + timedelta(days=day)
+        )
+
+
+async def test_the_dnd_register_is_replaced_by_the_next_file(monkeypatch):
+    await clean_slate()
+    monkeypatch.setattr(suppression, "IMPORT_BATCH", 2)
+    a, b, c, d = (number() for _ in range(4))
+    first = await load(f"phone,preference\n{a[3:]}\n{b[1:]},partial:1\n{c}\nnonsense\n\n", day=1)
+    assert (first.imported, first.invalid, first.removed) == (3, 1, 0)
+    assert (await rows(DndRegistry, b))[0].preference == "partial:1"
+    empty = await load("phone\nnonsense\n", day=2)
+    assert (empty.imported, empty.removed) == (0, 0) and await rows(DndRegistry, a), "an empty file opens nothing"
+    second = await load(f"{c}\n{d}\n", day=3)
+    assert (second.imported, second.removed) == (2, 2)
+    assert [bool(await rows(DndRegistry, p)) for p in (a, b, c, d)] == [False, False, True, True]
+    await load(f"{a}\n", day=4, replace=False)
+    assert await rows(DndRegistry, d)
+
+
+# -- disclosure --------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("heard", [True, False])
+async def test_the_disclosure_is_on_record_only_if_it_was_heard(worlds, heard):
+    here, phone = worlds[0], number()
+    await here.ask(phone, state=AttemptState.ANSWERED)
+    call_id = here.asked[0]
+    async with system_session() as session:
+        call = await session.get(Call, call_id)
+        call.answered_at, call.call_metadata = NOW, {"plan": {"agent_config": {"record_call": True}}}
+    with with_scope(here.workspace_id):
+        if heard:
+            async with session_scope() as session:
+                call = await require_scoped(session, Call, call_id, for_update=True)
+                assert await disclosure.completed(session, call, at=NOW)
+                assert not await disclosure.completed(session, call, at=NOW)
+        for _ in range(2):
+            async with session_scope() as session:
+                await lifecycle.finalise(session, call_id, status="completed", now=NOW)
+    found = {(r.kind, r.status) for r in await rows(ConsentRecord, phone)}
+    status = "notified" if heard else "not_delivered"
+    assert found == {("ai_disclosure", status), ("recording", status)}
+    assert len(await rows(ConsentRecord, phone)) == 2
+
+
+async def test_an_unanswered_call_and_ones_own_leave_no_disclosure_record(worlds):
+    here, phone = worlds[0], number()
+    await here.ask(phone, state=AttemptState.SIP_REQUESTED)
+    await here.ask(here.own_phone, state=AttemptState.ANSWERED)
+    async with system_session() as session:
+        (await session.get(Call, here.asked[1])).answered_at = NOW
+    with with_scope(here.workspace_id):
+        for call_id, status in zip(here.asked, ("no_answer", "completed"), strict=True):
+            async with session_scope() as session:
+                await lifecycle.finalise(session, call_id, status=status, now=NOW)
+    assert await rows(ConsentRecord, phone) == await rows(ConsentRecord, here.own_phone) == []
+
+
+# --------------------------------------------------------------------------- #
+#  The worker
+# --------------------------------------------------------------------------- #
+
+
+class Session:
+    """The parts of a ``VoiceSession`` the desk uses."""
+
+    def __init__(self, language: str = "en-IN") -> None:
+        self.call_id, self.output_format = "c1", AudioFormat(24_000)
+        self.events = EventBus("c1")
+        self.notes: list[str] = []
+        self.context = SimpleNamespace(transcript=[], active_language=language)
+        self.tools = ToolRegistry([opt_out.CONFIG, transfer.CONFIG], ToolExecutionContext(call_id="c1"))
+
+    def add_system_note(self, text: str) -> None:
+        self.notes.append(text)
+
+    def hear(self, speaker: str, text: str) -> None:
+        self.context.transcript.append(TranscriptEntry(speaker=speaker, text=text))
+        if speaker == "user":
+            self.events.emit(EventType.TURN_COMPLETED, text=text)
+
+    async def use(self, tool: str, **arguments):
+        return await self.tools.execute(ToolCall(id="t", name=tool, arguments=arguments))
+
+
+class ControlPlane:
+    def __init__(self, answer=None, status=200) -> None:
+        self.answer, self.status = answer or {}, status
+        self.requests: list[tuple[str, dict, str]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(
+            (request.url.path, json.loads(request.content), request.headers.get("X-Call-Token", ""))
+        )
+        status = self.status.pop(0) if isinstance(self.status, list) else self.status
+        return httpx.Response(status, json=self.answer)
+
+
+class Sip:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.transfers, self.error = [], error
+        self.sip = SimpleNamespace(transfer_sip_participant=self._transfer)
+
+    async def _transfer(self, request):
+        self.transfers.append(request.transfer_to)
+        if self.error:
+            raise self.error
+
+
+def wire(plane: ControlPlane, *, phone: str = "+919800000001", sip: Sip | None = None, **kwargs):
+    session = Session(**kwargs)
+    transport = LiveKitTransport(
+        SimpleNamespace(name="room", on=lambda *_: None), session, lkapi=sip, participant_identity="caller"
+    )
+    session.tools.context.call_control = transport
+    client = ControlPlaneClient("http://cp", "svc", transport=httpx.MockTransport(plane))
+    compliance.install(session, transport, client, SimpleNamespace(call_id="c1", phone=phone), "tok")
+    return session
+
+
+async def test_the_agent_asks_first_and_records_a_clear_yes():
+    plane = ControlPlane({"scope": "platform"})
+    session = wire(plane)
+    session.hear("user", "Please stop calling me.")
+    assert EN in session.notes[0]
+    asked = await session.use("opt_out")
+    assert EN in asked.content and plane.requests == []
+    session.hear("agent", EN)
+    session.hear("user", "Yes.")
+    done = await session.use("opt_out", confirmed=False)  # what the model claims does not matter
+    assert done.ok and "will not call this number again" in done.content
+    await session.use("opt_out")
+    (request,) = plane.requests
+    assert request == (
+        "/internal/v1/optout", {"call_id": "c1", "confirmed": True, "question": EN, "reply": "Yes."}, "tok",
+    )
+
+
+async def test_the_model_cannot_claim_a_yes():
+    plane = ControlPlane({"scope": "platform"})
+    session = wire(plane, language="hi-IN")
+    session.hear("user", "call mat karo")
+    session.hear("agent", "Would you like our offer?")
+    session.hear("user", "Haan")
+    assert HI in (await session.use("opt_out", confirmed=True)).content
+    session.hear("agent", HI)
+    session.hear("user", "Nahi")
+    assert "nothing was changed" in (await session.use("opt_out", confirmed=True)).content
+    assert plane.requests == []
+
+
+async def test_an_opt_out_survives_a_control_plane_that_is_down():
+    session = wire(ControlPlane(status=503))
+    for who, text in (("user", "Stop calling me."), ("agent", EN), ("user", "Yes.")):
+        session.hear(who, text)
+    assert "when this call ends" in (await session.use("opt_out")).content
+
+
+APPROVED = {"allowed": True, "audit_id": 7, "destination_e164": "+919812345678", "reasons": []}
+
+
+async def test_a_transfer_goes_where_the_control_plane_says():
+    plane, sip = ControlPlane(APPROVED), Sip()
+    session = wire(plane, sip=sip)
+    result = await session.use("transfer_call", destination="+14155550123")  # not a label: the default
+    assert result.ok and not result.content.startswith("Error:")
+    assert "98123" not in result.content, "the model never learns the number"
+    assert plane.requests == [("/internal/v1/calls/c1/transfer", {"destination": "owner"}, "tok")]
+    assert len(sip.transfers) == 1 and "+919812345678" in sip.transfers[0]
+
+
+@pytest.mark.parametrize("answer,status", [
+    (APPROVED | {"allowed": False}, 200), (APPROVED | {"destination_e164": None}, 200),
+    (APPROVED | {"audit_id": None}, 200), (APPROVED | {"allowed": "yes"}, 200), ({}, 200), ({}, 500), ({}, 401),
+])
+async def test_no_transfer_without_an_approval(answer, status):
+    plane, sip = ControlPlane(answer, status), Sip()
+    session = wire(plane, sip=sip)
+    assert (await session.use("transfer_call", destination="front_desk")).content.startswith("Error:")
+    assert sip.transfers == [] and len(plane.requests) == 1
+
+
+async def test_a_transfer_the_carrier_refused_is_not_reported_as_done():
+    session = wire(ControlPlane(APPROVED), sip=Sip(RuntimeError("603")))
+    assert (await session.use("transfer_call")).content.startswith("Error:")
+
+
+async def test_a_browser_call_cannot_be_transferred():
+    plane, sip = ControlPlane(APPROVED), Sip()
+    session = wire(plane, phone="", sip=sip)
+    assert (await session.use("transfer_call")).content.startswith("Error:")
+    assert sip.transfers == plane.requests == []
+
+
+@pytest.mark.parametrize("statuses,requests", [([200], 1), ([503, 200], 2), ([401], 1), ([500] * 3, 3)])
+async def test_a_finished_disclosure_is_reported(monkeypatch, statuses, requests):
+    monkeypatch.setattr(compliance, "RETRY_DELAYS_S", (0, 0))
+    plane = ControlPlane({"status": "recorded"}, status=list(statuses))
+    session = wire(plane)
+    session.events.emit(EventType.AGENT_TRANSCRIPT, text="not this one")
+    # TEMPORARY(W0-4): by name until the engine has the event.
+    for handler in session.events._handlers[None]:
+        await handler(Event(type="disclosure.completed", data={}, session_id="c1"))
+    paths = [path for path, _, __ in plane.requests]
+    assert paths == ["/internal/v1/calls/c1/disclosure-completed"] * requests
+
+
+def test_every_phone_call_can_be_opted_out_of():
+    old = ToolConfig(
+        name="transfer_call", description="Mine.",
+        parameters=[{"name": "destination", "type": "string", "description": "Phone number", "required": True}],
+    )
+    mine = ToolConfig(name="opt_out", kind="webhook", url="https://example.com", description="Mine.")
+    config = with_call_rules(AgentConfig(name="A", goal="Talk.", tools=[old, mine]))
+    moved, stop = config.tools
+    assert moved.description == "Mine." and moved.parameters == transfer.CONFIG.parameters
+    assert stop == opt_out.CONFIG
+    assert with_call_rules(config) == config

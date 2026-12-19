@@ -734,6 +734,7 @@ async def test_race_to_ring_the_same_person(monkeypatch):
     for cap, code in (("freq_cap_24h", R.FREQ_CAP_24H), ("freq_cap_7d", R.FREQ_CAP_7D)):
         with monkeypatch.context() as patch:
             patch.setattr(get_settings(), cap, 1)
+            await clean_slate()
             phone = number()
             await _one_gets_through((w.ask(phone, state=AttemptState.ENDED) for w in worlds), code)
 
@@ -777,6 +778,9 @@ async def test_race_for_the_last_browser_call(sandbox, monkeypatch, cap, code):
         await flag("pools", {"sandbox": 0.04})
         worlds = [await make_world(trust="sandbox", did=False) for _ in range(N)]
     results = await asyncio.gather(*(_admit(w) for w in worlds), return_exceptions=True)
+    for result in results:
+        if not isinstance(result, int | BudgetExceeded):
+            raise result
     granted = [r for r in results if isinstance(r, int)]
     assert len(granted) == 1 and granted[0] <= 600
     assert {r.reason_code for r in results if isinstance(r, BudgetExceeded)} == {code}
