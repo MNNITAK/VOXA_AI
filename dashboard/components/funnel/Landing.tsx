@@ -396,7 +396,7 @@ const INCLUDED = [
   "Agent builder and training",
   "Customer records and call history",
   "Live monitoring and analytics",
-  "Automatic provider failover",
+  "A spare language model",
 ];
 
 const TRUST_ITEMS = [
@@ -407,17 +407,17 @@ const TRUST_ITEMS = [
   },
   {
     title: "Encrypted at rest",
-    desc: "Provider credentials live in an encrypted vault, and there is no endpoint anywhere that hands a stored secret back.",
+    desc: "Provider credentials live in an encrypted vault and are never shown in the dashboard.",
     c: "oklch(68% 0.15 45)",
   },
   {
-    title: "Every modality has a backup",
-    desc: "Speech, voice and language each run as an ordered chain, so one vendor having a bad day does not take your phone down.",
+    title: "A spare language model",
+    desc: "If the main language model fails during a call, a second one takes over. Speech and voice depend on one provider today.",
     c: "oklch(64% 0.13 200)",
   },
   {
-    title: "Failover is already warmed up",
-    desc: "A provider that fails once is benched for the calls that follow, rather than being rediscovered by every caller in the queue.",
+    title: "Failures are remembered",
+    desc: "A language model that fails is rested for the calls that follow, rather than being tried again by every caller.",
     c: "oklch(62% 0.14 145)",
   },
   {
