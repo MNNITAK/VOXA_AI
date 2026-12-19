@@ -190,8 +190,9 @@ services:
     cpu_shares: 512
     mem_limit: 512m
 
-  # Definition only. B1 adds the `embedder` package, its Dockerfile COPY line
-  # and its /health route, and then removes the profile.
+  # Finds passages by meaning. Optional: without it they are found by their words.
+  # Start it with COMPOSE_PROFILES=embedder in .env. The first start downloads
+  # the model (123 MB, pinned by hash) into its volume.
   embedder:
     <<: *hardening
     image: *release-image
@@ -199,6 +200,8 @@ services:
     command: ["uvicorn", "embedder.app:app", "--host", "0.0.0.0", "--port", "8100"]
     environment:
       ORT_NUM_THREADS: "1"
+      EMBEDDER_MODEL_DIR: /models
+    volumes: ["embedder-model:/models"]
     networks: [backend]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8100/health"]
@@ -225,5 +228,6 @@ networks:
 volumes:
   voxa-pgdata:
   worker-spool:
+  embedder-model:
   caddy-data:
   caddy-config:
