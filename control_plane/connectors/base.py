@@ -100,6 +100,8 @@ class CallFacts:
     timezone: str
     #: What the agent speaks.
     language: str
+    #: What :meth:`ConnectorTool.look_up` found.
+    found: Any = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,15 @@ class ConnectorTool(ABC):
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         """:meth:`readback`, for a tool whose sentence depends on when it is said."""
         return self.readback(args)
+
+    async def look_up(
+        self, session: AsyncSession, args: dict[str, Any], facts: CallFacts, *, user_id: str | None
+    ) -> Any:
+        """Rows that :meth:`question` and :meth:`readback_at` need, as ``facts.found``.
+
+        Runs after every check of who may do this. Reads the user's own data only.
+        """
+        return None
 
     def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         """What to ask the caller, when valid arguments still cannot be carried out,

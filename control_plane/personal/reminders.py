@@ -65,7 +65,7 @@ _ANSWER_TIME = timedelta(minutes=5)
 #: Where the user's own words are kept, and what the assistant is told they are.
 _FACT = "what to remind them of"
 _WAKE_WORDS = frozenset(
-    "wake wakeup wake-up waking alarm jagana jagane uthana uthane जगाना जगाने उठाना उठाने अलार्म".split()
+    "wake wakeup wake-up waking up alarm call jagana jagane uthana uthane जगाना जगाने उठाना उठाने अलार्म".split()
 )
 
 
@@ -215,16 +215,23 @@ async def _shown(
     return shown
 
 
-async def find(session: AsyncSession, which: str, *, user_id: str, clock: Clock = system_clock) -> list[ReminderOut]:
-    """The upcoming ones that somebody means by ``which``: those with most of its words."""
+def find(which: str, known: list[tuple[str, ReminderOut]]) -> tuple[list[tuple[str, ReminderOut]], bool]:
+    """Those of ``known`` that somebody may mean, and whether it is clear which.
+
+    ``known`` pairs each reminder with how it is named aloud, its time included.
+    Clear means that exactly one has every word: "call mom" is not "call the bank".
+    """
+    said = which.casefold().strip()
+    if exact := [r for r in known if said in (r[0].casefold(), r[1].text.casefold())]:
+        return exact, len(exact) == 1
     wanted = words.keywords(which)
-    waking = any(word in _WAKE_WORDS for word in wanted)
-    scored = [
-        (sum(word in reminder.text.lower() for word in wanted) + (waking and reminder.kind == "wakeup"), reminder)
-        for reminder in await upcoming(session, user_id=user_id, clock=clock)
-    ]
+    scored = []
+    for name, reminder in known:
+        has = set(words.keywords(name)) | (_WAKE_WORDS if reminder.kind == "wakeup" else set())
+        scored.append((sum(word in has for word in wanted), (name, reminder)))
     best = max((score for score, _ in scored), default=0)
-    return [reminder for score, reminder in scored if score == best] if best else []
+    likely = [r for score, r in scored if score == best] if best else []
+    return likely, len(likely) == 1 and best == len(wanted)
 
 
 async def cancel(session: AsyncSession, reminder_id: str, *, user_id: str, clock: Clock = system_clock) -> None:

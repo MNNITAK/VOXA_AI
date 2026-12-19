@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from control_plane.connectors import executor
 from control_plane.db.models import Agent, Call, CallBrief, Note, Task, ToolPolicy, UserPhone, UserProfile
 from control_plane.db.session import session_scope
+from control_plane.personal import reminders
 from control_plane.scheduler.dialer import Dialer
 from control_plane.sim import fake_telephony
 from core.utils.clock import FakeClock
@@ -191,18 +192,82 @@ async def test_a_reminder_is_cancelled_by_its_words():
     person = await ready_person()
     async with http_client() as client:
         call = await call_of(person)
-        for text in ("gym bag", "gym fees"):
-            await run_confirmed(client, call, "reminder.create", {"text": text, "when": "tomorrow at 7 am"})
+
+        async def scheduled() -> list[str]:
+            return sorted(str(b.spec["context"]["facts"]) for b in await rows(CallBrief, person) if b.status == "scheduled")
+
+        async def unclear(which: str) -> str:
+            asked = await run(client, call, "reminder.cancel", {"which": which})
+            assert asked["status"] == "failed", asked
+            return asked["content"]
+
+        assert "no reminder is set" in await unclear("gym")
+        for text in ("gym bag", "gym fees", "call the bank"):
+            await run_confirmed(client, call, "reminder.create", {"text": text, "when": "tomorrow at 7 pm"})
         await run_confirmed(client, call, "wakeup.create", {"when": "every day at 6 am"})
 
-        _, which = await run_confirmed(client, call, "reminder.cancel", {"which": "gym"})
-        assert which["status"] == "failed" and "2 reminders match" in which["content"]
+        assert "gym bag" in (listed := await unclear("gym")) and "gym fees" in listed and "bank" not in listed
+        assert "call the bank" in await unclear("call mom")  # one shared word is not enough
+        assert "gym bag" in await unclear("passport")  # what there is
+        assert len(await scheduled()) == 4
+
         readback, done = await run_confirmed(client, call, "reminder.cancel", {"which": "gym fees reminder"})
-        assert "gym fees" in readback and done["status"] == "ok"
-        _, done = await run_confirmed(client, call, "reminder.cancel", {"which": "my wake-up call"})
-        assert done["status"] == "ok"
-    left = [b for b in await rows(CallBrief, person) if b.status == "scheduled"]
-    assert len(left) == 1 and "gym bag" in str(left[0].spec)
+        assert "gym fees, " in readback and "7:00 pm" in readback and done["status"] == "ok"
+        readback, done = await run_confirmed(client, call, "reminder.cancel", {"which": "my wake-up call"})
+        assert "wake-up call, every day" in readback and done["status"] == "ok"
+        assert len(await scheduled()) == 2
+
+        # Two with the same words are told apart by the line that was read out.
+        await run_confirmed(client, call, "reminder.create", {"text": "gym bag", "when": "tomorrow at 9 pm"})
+        line = next(x for x in (await unclear("gym bag")).splitlines() if "9:00 pm" in x).removeprefix("- ")
+        readback, done = await run_confirmed(client, call, "reminder.cancel", {"which": line})
+        assert "9:00 pm" in readback and done["status"] == "ok"
+
+
+async def test_another_reminder_than_the_one_read_out_is_not_cancelled():
+    person = await ready_person()
+    async with http_client() as client:
+        call = await call_of(person)
+        await run_confirmed(client, call, "reminder.create", {"text": "gym", "when": "tomorrow at 7 pm"})
+        asked = await run(client, call, "reminder.cancel", {"which": "gym"})
+        (first,) = await rows(CallBrief, person)
+        with scoped(person):
+            async with session_scope() as session:
+                await reminders.cancel(session, first.id, user_id=person.user_id)
+                at = datetime.now(UTC) + timedelta(days=3)
+                wanted = reminders.ReminderCreate(text="gym", run_at=at)
+                await reminders.create(session, wanted, user_id=person.user_id)
+        assert await answer(client, call, asked["confirmation_token"], "yes") == "yes"
+        done = await run(client, call, "reminder.cancel", {"which": "gym"}, asked["confirmation_token"])
+    assert done["status"] == "failed" and "changed" in done["content"]
+    assert [b.status for b in await rows(CallBrief, person)] == ["cancelled", "scheduled"]
+
+
+async def test_seven_is_seven_where_the_user_lives():
+    person = await ready_person()
+    async with system_session() as session:
+        await session.execute(
+            update(UserProfile).where(UserProfile.user_id == person.user_id).values(timezone="Asia/Dubai")
+        )
+    async with http_client() as client:
+        call = await call_of(person, HINDI)  # the workspace is in India
+        readback, done = await run_confirmed(client, call, "wakeup.create", {"when": "kal shaam saat baje"})
+        assert "shaam 7 baje, Dubai ke samay se" in readback and "Dubai" in done["content"]
+    (brief,) = await rows(CallBrief, person)
+    assert brief.run_at.astimezone(ZoneInfo("Asia/Dubai")).hour == 19 and brief.tz == "Asia/Dubai"
+
+
+@pytest.mark.parametrize("principal,zone", [("user", "Asia/Dubai"), ("unknown", "Asia/Kolkata")])
+async def test_the_plan_has_the_zone_of_the_user_on_the_call(principal, zone):
+    from control_plane.services.plans import attach_plan
+    from core.config.schemas import AgentConfig
+
+    person = await new_person(timezone="Asia/Dubai")
+    call_id, _ = await new_call(person, principal=principal)
+    async with system_session() as session:
+        call = await session.get(Call, call_id)
+        await attach_plan(session, call, AgentConfig(name="A"))
+        assert call.call_metadata["plan"]["timezone"] == zone
 
 
 async def test_a_stranger_gets_none_of_it():

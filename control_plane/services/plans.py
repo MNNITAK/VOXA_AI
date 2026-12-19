@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.compile import with_connector_tools
-from control_plane.db.models import Call, User, Workspace
+from control_plane.db.models import Call, User, UserProfile, Workspace
 from control_plane.security.calltoken import mint_call_token
 from control_plane.tenancy import system_scope
 from core.briefs.plan import CallPlan
@@ -58,6 +58,14 @@ async def runnable_config(
     )
 
 
+async def _own_zone(session: AsyncSession, call: Call) -> str | None:
+    """Where the user on the call lives, for "now" and "tomorrow". None for anybody else."""
+    if not call.principal_user_id:
+        return None
+    query = select(UserProfile.timezone).where(UserProfile.user_id == call.principal_user_id)
+    return (await session.execute(query)).scalar_one_or_none()
+
+
 async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) -> str:
     """Store the call's plan on its row and return a fresh call token.
 
@@ -76,7 +84,9 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
         workspace_id=call.workspace_id,
         direction=str(call.direction),
         purpose="service",
-        timezone=(workspace.timezone if workspace else None) or get_settings().default_timezone,
+        timezone=await _own_zone(session, call)
+        or (workspace.timezone if workspace else None)
+        or get_settings().default_timezone,
         # A browser call has nobody to dial.
         phone=call.phone_number or "",
         agent_config=config.model_dump(mode="json"),

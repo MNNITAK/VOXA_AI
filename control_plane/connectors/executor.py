@@ -253,9 +253,12 @@ async def _decide(
     if not bound.connector.configured(account):
         return deny("not_configured", f"{bound.connector.name} is not set up on this platform yet.", "failed")
 
-    facts = call_facts(call, now)
-    if confirmation_token is None and (unclear := tool.question(args, facts)):
-        return deny("unclear_arguments", unclear, "failed")
+    facts = call_facts(call, now, profile)
+    if confirmation_token is None:
+        found = await tool.look_up(session, args, facts, user_id=call.principal_user_id)
+        facts = replace(facts, found=found)
+        if unclear := tool.question(args, facts):
+            return deny("unclear_arguments", unclear, "failed")
 
     limits = _limits(call, tool)
     action_id = None
@@ -360,10 +363,12 @@ async def _has_external_content(
     return any(name not in tools or tools[name].tool.returns_content for name in names)
 
 
-def call_facts(call: Call, now: datetime) -> CallFacts:
+def call_facts(call: Call, now: datetime, profile: UserProfile | None) -> CallFacts:
+    """``profile``: of the user on the call, whose "seven" is seven where they live."""
     plan = (call.call_metadata or {}).get("plan") or {}
     language = (_agent_config(call).get("language") or {}).get("output_language") or "en"
-    return CallFacts(now, plan.get("timezone") or get_settings().default_timezone, str(language))
+    zone = (profile.timezone if profile else None) or plan.get("timezone")
+    return CallFacts(now, zone or get_settings().default_timezone, str(language))
 
 
 def question(call: Call) -> str:
