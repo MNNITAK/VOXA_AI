@@ -67,7 +67,7 @@ def test_a_short_outage_does_not_end_the_call_or_lose_words():
     result = outage(back_after_s=4, listen_s=12)
     assert result.ended_by == "caller"
     assert "Can you hear me?" in result.lines("user")
-    assert "Yes, I can." in result.lines("agent")
+    assert result.agent_said("Yes, I can")
 
 
 def test_every_spoken_indian_language_has_its_own_apology():

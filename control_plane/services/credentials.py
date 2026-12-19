@@ -283,7 +283,7 @@ def stt_backup_warning(config: AgentConfig, usable: set[str]) -> str | None:
         return None
     if not serving:
         return "Speech recognition has no working key. Calls cannot run. Check the Credentials page."
-    name = registry.get_class(Modality.STT, serving[0]).info.name
+    name = next(info.name for info in registry.catalogue(Modality.STT) if info.id == serving[0])
     warning = (
         f"Speech recognition has no backup: only {name} is available. If it fails during a "
         "call, the agent apologises and hangs up."
