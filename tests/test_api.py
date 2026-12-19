@@ -283,7 +283,7 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     )
 
     assert response.status_code == 201
-    await run_dials()
+    await run_dials(response.json()["id"])
     body = (await client.get(f"{API}/calls/{response.json()['id']}")).json()
     assert body["status"] == "failed"
     assert "simulated" in (body["error"] or "")

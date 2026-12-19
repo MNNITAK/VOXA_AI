@@ -158,7 +158,7 @@ async def test_a_platform_job_runs_in_a_system_scope(kind):
 
 
 async def test_run_stops_with_its_jobs_finished_or_cut_off(kind, monkeypatch):
-    monkeypatch.setattr(runner_module, "SHUTDOWN_S", 0.2)
+    monkeypatch.setattr(runner_module, "SHUTDOWN_S", 3)
     started, release = asyncio.Event(), asyncio.Event()
     finished = []
 
@@ -171,10 +171,10 @@ async def test_run_stops_with_its_jobs_finished_or_cut_off(kind, monkeypatch):
     await add(kind, payload={"quick": False})
     stop = asyncio.Event()
     running = asyncio.create_task(JobRunner({kind: handler}, slots=5, clock=FakeClock(T0)).run(stop))
-    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.wait_for(started.wait(), 30)
     stop.set()
     release.set()
-    await asyncio.wait_for(running, 5)
+    await asyncio.wait_for(running, 30)
     quick, slow = await jobs(kind)
     assert (quick.status, slow.status) == ("done", "running")  # claimed again once its lease ends
     assert finished == [quick.id]

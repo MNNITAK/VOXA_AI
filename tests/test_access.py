@@ -450,6 +450,18 @@ def _assert_clean(fake: FakeLiveKit, call_id: str) -> str:
     return metadata["call_token"]
 
 
+async def test_dials_left_by_other_tests_stay_out_of_the_way(client, livekit):
+    agent_id = await _agent(client)
+    left, mine = [
+        (
+            await client.post(f"{API}/calls", json={"agent_id": agent_id, "phone_number": phone})
+        ).json()["id"]
+        for phone in ("+919800000004", "+919800000005")
+    ]
+    await run_dials(mine)
+    assert [json.loads(d.metadata)["call_id"] for d in livekit.dispatches] == [mine] != [left]
+
+
 async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     agent_id = await _agent(client)
     created = await client.post(
@@ -458,7 +470,7 @@ async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     )
     body = created.json()
     assert (created.status_code, body["status"]) == (201, "queued"), body
-    await run_dials()
+    await run_dials(body["id"])
     body = (await client.get(f"{API}/calls/{body['id']}")).json()
     assert body["status"] == "in_progress", body  # the fake answers at once
 
@@ -500,10 +512,10 @@ async def test_the_plan_is_readable_before_the_phone_rings(client, livekit):
         return SimpleNamespace(id="AD_1")
 
     livekit.agent_dispatch.create_dispatch = dispatch
-    await client.post(
+    created = await client.post(
         f"{API}/calls", json={"agent_id": agent_id, "phone_number": "+919800000002"}
     )
-    await run_dials()
+    await run_dials(created.json()["id"])
     assert seen == [200]
 
 
@@ -542,7 +554,7 @@ async def test_a_retry_gets_its_own_plan_and_token(client, livekit):
         )
     ).json()
     assert (await client.post(f"{API}/calls/{first['id']}/retry")).status_code == 400  # not over
-    await run_dials()
+    await run_dials(first["id"])
     token = json.loads(livekit.dispatches[0].metadata)["call_token"]
     ended = {"status": "failed"}
     headers = {**SERVICE, "X-Call-Token": token}
@@ -550,7 +562,7 @@ async def test_a_retry_gets_its_own_plan_and_token(client, livekit):
     second = (await client.post(f"{API}/calls/{first['id']}/retry")).json()
     again = (await client.post(f"{API}/calls/{first['id']}/retry")).json()
     assert again["id"] == second["id"]  # a second click does not ring twice
-    await run_dials()
+    await run_dials(second["id"])
 
     jobs = [json.loads(d.metadata) for d in livekit.dispatches]
     assert [j["call_id"] for j in jobs] == [first["id"], second["id"]]

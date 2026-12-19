@@ -207,7 +207,7 @@ async def test_legacy_launch_is_audited(client):
     created = await client.post(f"{API}/calls", json={"agent_id": agent["id"], "phone_number": "+14155550199"})
     assert created.status_code == 201, created.text
     call_id = created.json()["id"]
-    await run_dials()
+    await run_dials(call_id)
 
     async with system_session() as session:
         rows = (
