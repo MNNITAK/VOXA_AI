@@ -27,7 +27,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.compliance import costguard
@@ -66,6 +66,7 @@ from core.briefs.contract import (
     Purpose,
     derive_purpose,
 )
+from core.briefs.outcome import CONGESTION_CODES
 from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, UsageSourceKind
 from core.config.settings import Settings, get_settings
 
@@ -179,9 +180,17 @@ class Decision:
         return self.verdict == "allow"
 
 
+#: A carrier without a free channel says so at once, and no phone rings. Later than
+#: this it may have rung, whatever the code says.
+REFUSED_WITHIN = timedelta(seconds=5)
+#: Such attempts count towards no frequency cap, but one number gets no more of them
+#: in 24 hours. The daily limits on calls count them as well.
+REFUSED_DAILY = 20
+
 #: Retry delays for refusals that pass by themselves.
 CONCURRENCY_RETRY = timedelta(seconds=30)
 IN_FLIGHT_RETRY = timedelta(minutes=2)
+REFUSED_RETRY = timedelta(hours=1)
 PAUSED_RETRY = timedelta(minutes=15)
 ERROR_RETRY = timedelta(minutes=5)
 
@@ -765,17 +774,25 @@ async def _check_frequency(
     session: AsyncSession, req: DialRequest, found: _Findings, purpose: Purpose, settings: Settings
 ) -> None:
     """Checks 13 and 14. An attempt counts from the moment the phone may have rung,
-    and a transfer, which rings it just the same, from its approval."""
+    and a transfer, which rings it just the same, from its approval. One that the
+    carrier had no channel for rang nobody; :data:`REFUSED_DAILY` bounds those."""
     now, tomorrow = req.now, _next_day(req.now)
     midnight = tomorrow - timedelta(days=1)
     today = or_(BriefAttempt.sip_requested_at >= midnight, BriefAttempt.state.in_(costguard.LIVE_ATTEMPTS))
     to_phone = Call.phone_number == req.phone
+    no_channel = func.coalesce(
+        and_(
+            BriefAttempt.sip_status_code.in_(CONGESTION_CODES),
+            BriefAttempt.ended_at - BriefAttempt.sip_requested_at <= REFUSED_WITHIN,
+        ),
+        False,
+    )
 
-    def attempts(*where: Any):
+    def attempts(*where: Any, rang: bool = True):
         return (
             select(BriefAttempt.sip_requested_at)
             .join(Call, Call.id == BriefAttempt.call_id)
-            .where(Call.id != req.call_id, *where)
+            .where(Call.id != req.call_id, no_channel.is_(not rang), *where)
         )
 
     def transfers(column: Any, *where: Any):
@@ -786,6 +803,17 @@ async def _check_frequency(
     async def count(*where: Any) -> int:
         with platform_read():
             return len((await session.execute(attempts(*where))).all())
+
+    with platform_read():
+        refused = await session.execute(
+            attempts(to_phone, BriefAttempt.sip_requested_at > now - timedelta(days=1), rang=False)
+        )
+    if len(refused.all()) >= REFUSED_DAILY:
+        code = {"personal_self": ReasonCode.SELF_CAP, "verification": ReasonCode.VERIFY_CAP}.get(
+            purpose, ReasonCode.FREQ_CAP_24H
+        )
+        found.later("frequency", code, now + REFUSED_RETRY, personal=_is_personal(req))
+        return
 
     if purpose == "personal_self":
         made = await count(to_phone, today, BriefAttempt.effective_purpose == "personal_self")

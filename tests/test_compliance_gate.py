@@ -646,6 +646,35 @@ async def test_the_helpline_needs_no_budget_but_has_a_cap_and_obeys_the_kill_swi
     refused((await transfer(other, "helpline"))[0], "block", R.DIALING_PAUSED)
 
 
+@pytest.mark.parametrize("purpose,cap", [("service", 3), ("personal_self", 30), ("verification", 2)])
+async def test_a_call_the_carrier_had_no_line_for_rang_nobody(approved, monkeypatch, purpose, cap):
+    """It does not count towards the caps, but it cannot go on for ever either."""
+    monkeypatch.setattr(get_settings(), "self_daily_usd", 100)
+    own = purpose == "personal_self"
+    phone = approved.own_phone if own else number()
+    request = {"requested_purpose": purpose}
+    if purpose == "verification":
+        async with system_session() as session:
+            session.add(UserPhone(workspace_id=approved.workspace_id, user_id=approved.user_id, e164=phone))
+    ended = {"state": AttemptState.ABANDONED}
+
+    async def before(n, **how):
+        for i in range(n):
+            await approved.rang(phone, ago=timedelta(minutes=10 + i), purpose=purpose, **how)
+
+    await before(cap - 1, sip=486)
+    await before(10, sip=503, after_s=1)
+    await before(gate.REFUSED_DAILY - 11, sip=429, after_s=2)
+    assert (await approved.ask(phone, **ended, **request)).allowed
+    await before(1, sip=503, after_s=4)
+    assert not (await approved.ask(phone, **ended, **request)).allowed, "a storm of refusals"
+    monkeypatch.setattr(gate, "REFUSED_DAILY", 1_000)
+    assert (await approved.ask(phone, **ended, **request)).allowed
+    # After this long it may have rung, whatever the code says.
+    await before(1, sip=503, after_s=20)
+    assert not (await approved.ask(phone, **ended, **request)).allowed
+
+
 async def test_a_transferred_call_rings_the_person_like_any_other(approved):
     """It counts towards how often one person is called, by everybody."""
     phone = await front_desk(approved, number())

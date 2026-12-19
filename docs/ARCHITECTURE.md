@@ -545,7 +545,7 @@ In order, except that 6 comes before 5; each is written to `compliance_audit.che
 | 10 | DNC: `platform_dnc` (P) + workspace `dnc_entries` + `contacts.do_not_call`. Self is exempt only for its own workspace's entries; platform DNC still applies | block | `ON_DNC` |
 | 11 | DND: `dnd_registry` (P). Applies to `promotional`. For `service`, applies when there is no consent record or prior inbound call from that number | block | `DND_REGISTERED` |
 | 12 | Hours in the recipient's tz (09:00–21:00, wrap-around supported). For `+91` that is India, always; a zone typed into a contact and the brief's window only narrow it. Self is exempt. Verification is **not** exempt | defer | `OUTSIDE_HOURS` |
-| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Approved transfers count as calls. Verification: 2 per target per day and 3 per week platform-wide; 3 per day and 5 per week per account | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
+| 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Approved transfers count as calls. A dial the carrier refused at once for lack of a channel (429, 503 within 5 s) rang nobody and does not count, but one number gets at most 20 of those in 24 h. Verification: 2 per target per day and 3 per week platform-wide; 3 per day and 5 per week per account | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
 | 14 | Distinct third-party targets per workspace per day ≤ 30 | defer | `USER_CAP_TARGETS` |
 | 15 | Agent ready | block | `AGENT_NOT_READY` |
 | 16 | Disclosure required unless self | block | `DISCLOSURE_REQUIRED` |
