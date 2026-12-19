@@ -754,10 +754,11 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   - **Admin:** Users & approvals, DIDs & registration, Global pools & kill switch, Providers & keys, Platform DNC, Health.
   - The pages that predate this list keep a place in it: Contacts, Campaigns and Voices under Business; Logs and System settings under Admin.
 - `lib/nav.ts` is the single source for the menu. An item with `status: "planned"` opens an honest "coming soon" page from the catch-all `app/[...slug]`. To ship a page, add `app/<href>/page.tsx` (it wins over the catch-all) and set the status to `existing`.
-- The menu shows Admin when `GET /me` says `is_platform_admin`, or, while the API lacks `GET /me`, on a local API with sign-in off. Everyone else gets a notice on admin pages, which then send no request. The platform supplies provider keys, so other users see no provider setup. The API enforces access either way.
+- The menu shows Admin when `GET /me` says `is_platform_admin`. Everyone else gets a notice on admin pages, which then send no request. The platform supplies provider keys, so other users see no provider setup. The API enforces access either way.
 - `GET /me` is `Me` in `dashboard/lib/types.ts`. `GET /usage` is not built; `Usage` there is the shape the page expects.
 - i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both files in `dashboard/messages/` must have the same keys; the type check enforces it.
 - Times are shown and entered in the browser's time zone. Every API request carries it as `X-Timezone`; a new workspace takes its `timezone` from that header.
+- A person signed in without an account (403 `signup_closed`, 429 `signup_limit`) gets a screen that says why, instead of the shell.
 - `/legal` is a public placeholder that says no terms or privacy policy are published yet.
 - The sign-up steps that sold plans (`/start/buy`, `/start/index`) are gone: the beta has no billing. They redirect to `/`.
 

@@ -30,6 +30,14 @@ Newest first.
 - dashboard: charts are drawn at the size they are shown, so phones can read them.
 - dashboard: `/legal` says no terms are published yet, instead of a 404. The
   planned price is off the landing page.
+- dashboard: people the API refuses at sign-up (`signup_closed`, `signup_limit`)
+  are told why. Only admins can add webhook tools.
+- dashboard: the first steps on the home page ignore the personal assistant and
+  count browser calls only. Voices opens on the voice service new agents use.
+- dashboard: the landing page no longer claims customers, call recordings,
+  working hours or daily limits.
+- **Security:** pages with a file extension in the path (`/agents/x.png`) need a
+  session too.
 
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines
