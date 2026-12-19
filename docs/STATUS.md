@@ -19,5 +19,5 @@ merged (to `integration`), blocked.
 | W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
 | F1 public access | `feat/f1-public-access` | changes required | earlier blockers fixed; 2 small data-loss paths left in the rollback scripts; deploy needs domain + Clerk keys |
 | F4 connectors | `feat/f4-connector-framework` | changes required | 3 blockers in spoken confirmation (double send, refusals read as yes, unheard read-back); Calendar, Gmail and Contacts are wave 2 |
-| F6 dashboard shell | `feat/f6-dashboard-shell` | changes required | 4 small fixes (landing claims, first run with W0-T, voices default, error states), then integrates W0-T |
+| F6 dashboard shell | `feat/f6-dashboard-shell` | in review | fixes done and integrated with W0-T; re-review running |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |
