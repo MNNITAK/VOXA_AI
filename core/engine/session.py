@@ -1661,58 +1661,72 @@ class VoiceSession:
 
     async def _monitor_loop(self) -> None:
         """Watch for a silent caller and for the maximum call duration."""
+        while not self._closed:
+            await asyncio.sleep(0.5)
+            try:
+                if await self._monitor_tick():
+                    return
+            except Exception:  # noqa: BLE001
+                # Keep watching: this loop is also what ends an endless call.
+                logger.exception("call %s: monitor tick failed", self.call_id)
+
+    async def _monitor_tick(self) -> bool:
+        """One look at the clocks. True once the call has been ended."""
         cfg = self.config.turn_detection
+
+        # The limit applies to the conversation; while the phone rings it is
+        # only a backstop.
+        ringing_s = (self.answered_at or 0.0) - self.metrics.started_at
+        if self.metrics.duration_s - max(0.0, ringing_s) >= self.config.max_call_duration_s:
+            logger.info("call %s: max duration reached", self.call_id)
+            await self.end_call("max_duration")
+            return True
+
+        if self.answered_at is None:
+            return False
+
+        # Caller silence counts from when the agent stopped talking, not from
+        # session creation: outbound sessions start while the phone rings, and a
+        # long greeting can outlast the window.
+        if self.state is not SessionState.LISTENING or self.playback.is_draining:
+            self.turn_detector.mark_agent_active()
+            return False
+        self.turn_detector.mark_agent_active(self.playback.drained_at)
+        if self.turn_detector.has_pending_text:
+            return False
+
+        if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:
+            return False
+
+        if self._silence_prompts_sent >= cfg.max_silence_prompts:
+            logger.info("call %s: caller unresponsive, hanging up", self.call_id)
+            self.events.emit(EventType.SILENCE_TIMEOUT, action="hangup")
+            await self.end_call("silence_timeout")
+            return True
+
+        prompts = cfg.silence_prompts or ["Are you still there?"]
+        prompt = prompts[self._silence_prompts_sent % len(prompts)]
+        self._silence_prompts_sent += 1
+        self.events.emit(
+            EventType.SILENCE_TIMEOUT, action="prompt", attempt=self._silence_prompts_sent
+        )
+        # Reset the idle clock so the next prompt is a full window away.
+        self.turn_detector.reset()
+        await self._say_unless_superseded(prompt)
+        return False
+
+    async def _say_unless_superseded(self, text: str, *, interruptible: bool = True) -> None:
+        """:meth:`say`, for a caller that must outlive the line.
+
+        The caller speaking cancels the line, and ``say()`` passes that on as a
+        ``CancelledError`` that looks like our own cancellation but is not.
+        """
         try:
-            while not self._closed:
-                await asyncio.sleep(0.5)
-
-                # The limit applies to the conversation; while the phone rings
-                # it is only a backstop.
-                ringing_s = (self.answered_at or 0.0) - self.metrics.started_at
-                if (
-                    self.metrics.duration_s - max(0.0, ringing_s)
-                    >= self.config.max_call_duration_s
-                ):
-                    logger.info("call %s: max duration reached", self.call_id)
-                    await self.end_call("max_duration")
-                    return
-
-                if self.answered_at is None:
-                    continue
-
-                # Caller silence counts from when the agent stopped talking,
-                # not from session creation: outbound sessions start while the
-                # phone rings, and a long greeting can outlast the window.
-                if self.state is not SessionState.LISTENING or self.playback.is_draining:
-                    self.turn_detector.mark_agent_active()
-                    continue
-                self.turn_detector.mark_agent_active(self.playback.drained_at)
-                if self.turn_detector.has_pending_text:
-                    continue
-
-                if self.turn_detector.idle_ms() < cfg.silence_timeout_ms:
-                    continue
-
-                if self._silence_prompts_sent >= cfg.max_silence_prompts:
-                    logger.info("call %s: caller unresponsive, hanging up", self.call_id)
-                    self.events.emit(EventType.SILENCE_TIMEOUT, action="hangup")
-                    await self.end_call("silence_timeout")
-                    return
-
-                prompts = cfg.silence_prompts or ["Are you still there?"]
-                prompt = prompts[self._silence_prompts_sent % len(prompts)]
-                self._silence_prompts_sent += 1
-                self.events.emit(
-                    EventType.SILENCE_TIMEOUT, action="prompt", attempt=self._silence_prompts_sent
-                )
-                # Reset the idle clock so the next prompt is a full window away.
-                self.turn_detector.reset()
-                await self.say(prompt)
-
+            await self.say(text, interruptible=interruptible)
         except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("call %s: monitor loop crashed", self.call_id)
+            task = asyncio.current_task()
+            if self._closed or (task is not None and task.cancelling()):
+                raise
 
     async def end_call(self, reason: str = "completed") -> None:
         """Speak the closing message (if any), then hang up."""
@@ -1723,7 +1737,7 @@ class VoiceSession:
 
         if self.config.end_call_message:
             with contextlib.suppress(Exception):
-                await self.say(self.config.end_call_message, interruptible=False)
+                await self._say_unless_superseded(self.config.end_call_message, interruptible=False)
                 await self._drain_playback()
 
         self.events.emit(EventType.CALL_ENDED_BY_AGENT, reason=reason)

@@ -224,3 +224,48 @@ def test_an_outage_at_the_answer_ends_the_call_as_failed():
     result = run_virtual(call.run)
     assert (result.ended_by, result.payload["status"]) == ("agent", "failed")
     assert result.duration_s < 30
+
+
+# --------------------------------------------------------------------------- #
+#  The monitor loop
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("after", ["silence", "max_duration"])
+def test_speaking_over_a_silence_prompt_does_not_stop_the_monitor(after):
+    """The caller's turn cancels the prompt, which used to cancel the monitor."""
+    spoke = []
+
+    def on_session(session, line):
+        def talk_over(event):
+            if event.data["action"] == "prompt" and (after == "max_duration" or not spoke):
+                spoke.append(asyncio.ensure_future(session._on_turn_committed("Yes?", "test", None)))
+
+        session.events.subscribe(EventType.SILENCE_TIMEOUT, talk_over)
+
+    config = sim_agent_config(max_call_duration_s=120)
+    result = run_virtual(
+        sim([Silence(900)], config=config, on_session=on_session).run, limit_s=1_000
+    )
+    assert spoke and result.ended_by == "agent"
+    (ended,) = result.of_type(EventType.CALL_ENDED_BY_AGENT)
+    if after == "silence":
+        assert prompts(result) == ["prompt", "prompt", "prompt", "hangup"] and result.duration_s < 60
+    else:
+        assert ended.data["reason"] == "max_duration" and result.duration_s < 130
+
+
+def test_a_failing_tick_does_not_stop_the_monitor():
+    def on_session(session, line):
+        say, calls = session.say, []
+
+        async def say_once_broken(text, **kwargs):
+            calls.append(text)
+            if len(calls) == 2:
+                raise RuntimeError("boom")
+            await say(text, **kwargs)
+
+        session.say = say_once_broken
+
+    result = run_virtual(sim([Silence(900)], on_session=on_session).run, limit_s=1_000)
+    assert prompts(result) == ["prompt", "prompt", "hangup"]
