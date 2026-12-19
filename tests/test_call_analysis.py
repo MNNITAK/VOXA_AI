@@ -15,13 +15,14 @@ from sqlalchemy import select  # noqa: E402
 from control_plane.briefs import lifecycle  # noqa: E402
 from control_plane.briefs.analysis import run_analysis_job  # noqa: E402
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, UsageLedger, Workspace  # noqa: E402
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import session_scope  # noqa: E402
 from control_plane.jobs import ClaimedJob  # noqa: E402
 from control_plane.metering import llm  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.scope import Scope  # noqa: E402
 from core.config.enums import UsagePool  # noqa: E402
 from core.providers.base import Usage  # noqa: E402
+from tests.compliance_world import clean_slate  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
 WS = DEFAULT_WORKSPACE_ID
@@ -55,7 +56,7 @@ class FakeChain:
 
 @pytest.fixture(autouse=True)
 async def _database():
-    await init_db()
+    await clean_slate()  # the pools are shared with every test before this one
 
 
 @pytest.fixture
