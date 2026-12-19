@@ -114,6 +114,7 @@ async def test_the_caller_hears_the_readback_and_their_answer_decides(reply, sen
         await line.say(reply, "confirm_action")
         await line.until(lambda: len(line.requests) >= 2 + sent)
         await line.until(lambda: not fakes.FakeLLM.next_tool_calls)
+        assert 0 <= line.requests[1][1].pop("waited_s") < 30
         assert line.requests[1] == ("confirm", {"call_id": "live", "confirmation_token": "tok-1", "reply": reply})
         assert line.sends == sent and len(line.requests) == 2 + sent
         assert "tok-1" not in str(line.session.snapshot()) and "tok-1" not in str(fakes.FakeLLM.last_messages)
