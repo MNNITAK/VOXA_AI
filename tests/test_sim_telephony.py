@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import itertools
 import os
 import uuid
 from dataclasses import replace
@@ -23,7 +24,7 @@ from control_plane.compliance.permit import (  # noqa: E402
     PermitInvalid,
     issue_permit,
 )
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, ComplianceAudit  # noqa: E402
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call, ComplianceAudit  # noqa: E402
 from control_plane.db.session import init_db  # noqa: E402
 from control_plane.services import telephony  # noqa: E402
 from control_plane.services.telephony import TelephonyError, place_call  # noqa: E402
@@ -58,7 +59,11 @@ from core.sim.vtime import DEFAULT_START  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
+#: These tests are about what happens once a call may be made.
+pytestmark = pytest.mark.usefixtures("gate_open")
+
 PHONE = "+919800000001"
+_numbers = itertools.count(919820000001)
 FULL_DIAL = ["consume_permit", "record_dispatch", "still_wanted", "mark_sip_requested", "record_sip_outcome"]
 
 
@@ -415,13 +420,18 @@ def test_the_simulator_dials_only_through_place_call():
 # --------------------------------------------------------------------------- #
 
 
-async def headless(dial, brain, steps, call_kwargs=None, **plan_overrides):
+async def headless(dial, brain, steps, call_kwargs=None, *, verdict="allow", **plan_overrides):
     await init_db()
-    plan = make_plan(**plan_overrides)
+    plan = make_plan(**{"phone": f"+{next(_numbers)}", **plan_overrides})
+    if call_kwargs is None:
+        async with system_session() as session:
+            agent = Agent(workspace_id=DEFAULT_WORKSPACE_ID, name="Sim", config={})
+            session.add(agent)
+        call_kwargs = {"agent_id": agent.id, "disclose_ai": True}
 
     async def main():
         with fake_telephony(default=dial) as fake:
-            return await run_headless_call(plan, brain, ScriptedCaller(steps), fake=fake, **(call_kwargs or {}))
+            return await run_headless_call(plan, brain, ScriptedCaller(steps), fake=fake, **call_kwargs)
 
     result = await in_virtual_time(main)
     async with system_session() as session:
@@ -429,7 +439,7 @@ async def headless(dial, brain, steps, call_kwargs=None, **plan_overrides):
         audits = (
             await session.execute(select(ComplianceAudit).where(ComplianceAudit.call_id == plan.call_id))
         ).scalars().all()
-    assert [a.verdict for a in audits] == ["allow"]
+    assert [a.verdict for a in audits] == [verdict]
     return plan, result, row
 
 
@@ -488,7 +498,7 @@ async def test_nothing_is_said_while_the_phone_rings():
 
 
 async def test_the_gate_is_told_the_truth_about_the_call(monkeypatch):
-    from control_plane.db.models import Agent, CallBrief, Contact
+    from control_plane.db.models import CallBrief, Contact
     from control_plane.sim import headless as module
 
     await init_db()
@@ -512,8 +522,8 @@ async def test_the_gate_is_told_the_truth_about_the_call(monkeypatch):
         return await can_dial(session, request)
 
     monkeypatch.setattr(module, "can_dial", spy)
-    _, _, row = await headless(Outcome.BUSY, ScriptedAgent(), [], brief_id=ids[2])
-    await headless(Outcome.BUSY, ScriptedAgent(), [])
+    _, _, row = await headless(Outcome.BUSY, ScriptedAgent(), [], {}, verdict="block", brief_id=ids[2])
+    await headless(Outcome.BUSY, ScriptedAgent(), [], {}, verdict="block")
     await headless(Outcome.BUSY, ScriptedAgent(), [], {"agent_id": ids[0], "disclose_ai": True})
     seen = [(r.agent_id, r.contact_id, r.self_demo, r.disclose_ai) for r in requests]
     assert seen == [(ids[0], ids[1], True, False), (None, None, False, False), (ids[0], None, False, True)]

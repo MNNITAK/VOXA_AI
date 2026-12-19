@@ -450,6 +450,7 @@ def _assert_clean(fake: FakeLiveKit, call_id: str) -> str:
     return metadata["call_token"]
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_dials_left_by_other_tests_stay_out_of_the_way(client, livekit):
     agent_id = await _agent(client)
     left, mine = [
@@ -462,6 +463,7 @@ async def test_dials_left_by_other_tests_stay_out_of_the_way(client, livekit):
     assert [json.loads(d.metadata)["call_id"] for d in livekit.dispatches] == [mine] != [left]
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     agent_id = await _agent(client)
     created = await client.post(
@@ -497,6 +499,7 @@ async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     assert (await worker.fetch_credentials())["sarvam"] == "vault-secret"
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_the_plan_is_readable_before_the_phone_rings(client, livekit):
     """The worker asks from another connection while the dial is in progress."""
     agent_id = await _agent(client)
@@ -543,6 +546,7 @@ async def test_web_call_metadata_is_call_id_and_token_only(client, livekit):
     assert len(livekit.dispatches) == 1
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_a_retry_gets_its_own_plan_and_token(client, livekit):
     agent_id = await _agent(client)
     first = (

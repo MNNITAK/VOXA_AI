@@ -20,6 +20,7 @@ from control_plane.db.models import BriefAttempt, Call, SystemFlag, UsageLedger,
 from control_plane.events.types import EventType
 from control_plane.metering import pools
 from control_plane.metering.pools import BudgetExceeded
+from control_plane.security import ratelimit
 from control_plane.tenancy.platform import platform_read
 from control_plane.tenancy.queries import get_scoped
 from control_plane.tenancy.scope import require_tenant_scope, system_scope
@@ -135,24 +136,24 @@ class Lines:
 
 
 async def lines_in_use(session: AsyncSession, *, workspace_id: str, call_id: str) -> Lines:
-    own_phone = func.coalesce(BriefAttempt.effective_purpose, "") == "personal_self"
+    # At most MAX_CONCURRENT_CALLS rows, so they are counted here.
     with platform_read():
         rows = (
             await session.execute(
-                select(Call.workspace_id == workspace_id, own_phone, Call.attempt_id.is_(None), func.count(Call.id))
+                select(Call.workspace_id, Call.attempt_id, BriefAttempt.effective_purpose)
                 .outerjoin(BriefAttempt, BriefAttempt.id == Call.attempt_id)
                 .where(is_live(), Call.id != call_id)
-                .group_by(Call.workspace_id == workspace_id, own_phone, Call.attempt_id.is_(None))
             )
         ).all()
     total = others = mine = mine_others = 0
-    for same_workspace, to_self, undialled, count in rows:
-        total += count
-        others += 0 if to_self else count
+    for owner, attempt_id, purpose in rows:
+        to_self = purpose == "personal_self"
+        total += 1
+        others += not to_self
         # Browser and inbound calls use a line but are not calls the workspace placed.
-        if same_workspace and not undialled:
-            mine += count if to_self else 0
-            mine_others += 0 if to_self else count
+        if owner == workspace_id and attempt_id is not None:
+            mine += to_self
+            mine_others += not to_self
     return Lines(total, others, mine, mine_others)
 
 
@@ -176,11 +177,11 @@ async def admit_web_call(session: AsyncSession, *, call_id: str, seconds: int, n
     approved = workspace.trust_level == TrustLevel.APPROVED
     pool = UsagePool.APPROVED if approved else UsagePool.SANDBOX
     if not approved:
-        made = await pools.total(
-            session, category=UsageCategory.CALLS, at=now, workspace_id=workspace_id,
-            kinds=(UsageSourceKind.WEB_CALL,), leave_out=call_id,
-        )
-        if made >= pools.limit(get_settings().web_daily_calls):
+        # Every start counts, connected or not: each one opens a room.
+        daily = int(pools.limit(get_settings().web_daily_calls))
+        if not await ratelimit.hit(
+            session, f"webcall:{workspace_id}", limit=daily, window_s=ratelimit.DAY_S, now=now
+        ):
             raise BudgetExceeded("USER_CAP_CALLS", "no browser calls are left for today")
     left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id)
     shortest = min(seconds, MIN_CALL_S)

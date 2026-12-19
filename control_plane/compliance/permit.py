@@ -91,6 +91,8 @@ def verify_permit(
         raise PermitInvalid("expired")
     if permit.exp - _epoch(now) > PERMIT_TTL_S:
         raise PermitInvalid("expiry beyond the permitted window")
+    if not permit.attempt_id:
+        raise PermitInvalid("permit is for no attempt, so nothing could consume it")
     if permit.call_id != call_id:
         raise PermitInvalid("permit is for a different call")
     if permit.phone != phone:

@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
+from control_plane.compliance import costguard
 from control_plane.db.models import Agent, Call, CallBrief, Contact, Workspace
 from control_plane.jobs import enqueue
 from control_plane.services import contacts as contact_service
@@ -265,6 +266,16 @@ async def start_web_call(
     config = AgentConfig.model_validate(agent.config)
     merged_variables = coerce_variables({**config.variables, **(variables or {})})
 
+    try:
+        await costguard.admit_web_call(
+            session,
+            call_id=call_id,
+            seconds=min(config.max_call_duration_s, get_settings().max_call_seconds),
+            now=datetime.now(timezone.utc),
+        )
+    except costguard.BudgetExceeded as exc:
+        raise ValueError(f"No browser call right now ({exc}).") from exc
+
     result = await telephony.create_web_room(call_id)
     token = await telephony.access_token(result.room_name, f"web-{call_id[:8]}")
 
@@ -310,6 +321,11 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
 
     config = AgentConfig.model_validate(agent.config)
     config.variables = {**config.variables, **(call.variables or {})}
+
+    granted = await costguard.granted_seconds(session, call.id)
+    if granted < 30:
+        raise ValueError("this call was never admitted; start a new one")
+    config.max_call_duration_s = min(config.max_call_duration_s, granted)
 
     token = await attach_plan(session, call, config)
     call.status = CallStatus.IN_PROGRESS

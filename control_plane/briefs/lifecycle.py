@@ -35,6 +35,7 @@ from control_plane.db.models import (
     Workspace,
 )
 from control_plane.jobs import enqueue
+from control_plane.metering import pools
 from control_plane.metering.ledger import upsert_usage
 from control_plane.services import contacts as contact_service
 from control_plane.tenancy.queries import get_scoped
@@ -380,7 +381,11 @@ async def _record_usage(
     else:
         happened = call.started_at is not None
     if not happened:
+        # What the gate booked for it is free again.
+        await pools.release(session, call.id, kinds=(UsageSourceKind.CALL, UsageSourceKind.WEB_CALL))
         return
+    # Nobody knows how long this one lasted, so the gate's estimate stands.
+    unknown = attempt is not None and not call.metrics and call.ended_reason in (UNKNOWN_OUTCOME, WORKER_LOST)
     seconds = call.duration_s if answered or call.direction != CallDirection.OUTBOUND else 0.0
     pool = await usage_pool(session, call, attempt)
     kind = UsageSourceKind.WEB_CALL if call.direction == CallDirection.WEB else UsageSourceKind.CALL
@@ -389,6 +394,8 @@ async def _record_usage(
         (UsageCategory.SECONDS, round(seconds, 3)),
         (UsageCategory.USD, round(call.cost_total, 6)),
     ):
+        if unknown and category != UsageCategory.CALLS:
+            continue
         await upsert_usage(
             session,
             workspace_id=call.workspace_id,

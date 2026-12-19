@@ -23,7 +23,7 @@ from control_plane.compliance.gate import Decision, DialRequest, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact
 from control_plane.db.session import session_scope
-from control_plane.jobs import ClaimedJob
+from control_plane.jobs import ClaimedJob, enqueue
 from control_plane.scheduler.journal import DatabaseJournal, abandon
 from control_plane.security.calltoken import mint_call_token
 from control_plane.services.telephony import DialUnresolved, TelephonyError, build_room_name, place_call
@@ -129,6 +129,8 @@ async def _claim(
     decision = await _ask_gate(session, call, brief, attempt, contact, plan, clock)
     attempt.audit_id = decision.audit_id
     if not decision.allowed or decision.permit is None:
+        if decision.verdict == "defer" and await _try_later(session, call, attempt, brief, decision):
+            return None
         reasons = ", ".join(decision.reasons) or decision.verdict
         reason = "deferred" if decision.verdict == "defer" else lifecycle.BLOCKED
         await abandon(session, call, attempt, reason, clock=clock)
@@ -139,13 +141,48 @@ async def _claim(
     token, call.call_token_hash = mint_call_token()
     attempt.permit_nonce = decision.permit.nonce
     attempt.effective_purpose = decision.effective_purpose
-    plan.purpose = decision.effective_purpose or plan.purpose
+    _apply(decision, plan)
     call.call_metadata = {**call.call_metadata, "plan": plan.model_dump(mode="json")}
     call.status = CallStatus.DIALING
     call.started_at = now
     call.room_name = build_room_name(call.id)
     plan.call_token = token
     return decision.permit, plan
+
+
+def _apply(decision: Decision, plan: CallPlan) -> None:
+    """The call runs as it was allowed: for how long, and from which number."""
+    plan.purpose = decision.effective_purpose or plan.purpose
+    plan.max_duration_s = min(plan.max_duration_s, decision.max_duration_s or 0)
+    plan.agent_config = {**plan.agent_config, "max_call_duration_s": plan.max_duration_s}
+    plan.caller_id_number_id = decision.caller_id_number_id
+    plan.caller_id_e164 = decision.caller_id_e164
+    plan.outbound_trunk_id = decision.outbound_trunk_id
+
+
+async def _try_later(
+    session: AsyncSession, call: Call, attempt: BriefAttempt, brief: CallBrief, decision: Decision
+) -> bool:
+    """TEMPORARY(F2): queue the call again, as if it had not been looked at.
+
+    False when its time would come only after it has expired.
+    """
+    retry_at = decision.retry_at
+    if retry_at is None or retry_at >= call.created_at + timedelta(seconds=MAX_QUEUE_S):
+        return False
+    call.attempt_id = None
+    brief.attempts_made -= 1
+    await session.delete(attempt)
+    await session.flush()
+    await enqueue(
+        session,
+        DIAL_JOB,
+        {"call_id": call.id},
+        key=f"dial:{call.id}:{retry_at.timestamp():.0f}:{decision.audit_id}",
+        run_at=retry_at,
+    )
+    logger.info("call %s: not before %s (%s)", call.id, retry_at.isoformat(), ", ".join(decision.reasons))
+    return True
 
 
 async def _ask_gate(

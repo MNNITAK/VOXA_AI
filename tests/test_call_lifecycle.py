@@ -51,6 +51,9 @@ from core.utils.clock import FakeClock  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
+#: These tests are about what happens once a call may be made.
+pytestmark = pytest.mark.usefixtures("gate_open")
+
 API = "/api/v1"
 INTERNAL = "/internal/v1"
 WS = DEFAULT_WORKSPACE_ID
@@ -369,7 +372,7 @@ async def test_a_call_that_is_over_is_not_dialled(step, by, monkeypatch):
     assert call.final_source != FinalSource.NONE and call.ended_at is not None
     if by == "worker":
         assert call.error == "no credentials"
-    assert await ledger(call_id) == {}
+    assert not any((await ledger(call_id)).values())  # the gate's booking is undone
 
 
 async def test_the_phone_stops_ringing_when_the_call_is_cancelled(monkeypatch):

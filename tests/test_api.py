@@ -245,6 +245,7 @@ async def test_call_listing_paginates(client):
     assert len(body["items"]) <= 5
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     """A carrier rejection must be recorded on the call, not raised as a 500.
 
@@ -279,7 +280,7 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
 
     response = await client.post(
         f"{API}/calls",
-        json={"agent_id": agents[0]["id"], "phone_number": "+14155551234"},
+        json={"agent_id": agents[0]["id"], "phone_number": "+919800055123"},
     )
 
     assert response.status_code == 201

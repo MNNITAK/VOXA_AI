@@ -64,7 +64,7 @@ containers = ["control_plane"]
 layers = [
   "main",
   "api",
-  "services : connectors : compliance.gate : briefs : (compliance.costguard) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "services : connectors : compliance.gate : briefs : compliance.costguard : (compliance.disclosure) : (compliance.signals) : (compliance.suppression) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
   "tenancy : metering : auth : crypto : events.outbox : events.types : compliance.audit : compliance.permit : (jobs) : (security)",
   "db.models",
 ]
@@ -81,7 +81,7 @@ name = "db imports no domain package"
 type = "layers"
 containers = ["control_plane"]
 layers = [
-  "main : api : services : connectors : briefs : compliance.gate : (compliance.costguard) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "main : api : services : connectors : briefs : compliance.gate : compliance.costguard : (compliance.disclosure) : (compliance.signals) : (compliance.suppression) : (scheduler) : (sim) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
   "db",
 ]
 
@@ -99,7 +99,7 @@ name = "services.telephony imports only compliance.permit from the control plane
 type = "layers"
 containers = ["control_plane"]
 layers = [
-  "main : api : auth : briefs : connectors : db : events : metering : tenancy : compliance.audit : compliance.gate : (compliance.costguard) : services.analytics : services.bootstrap : services.calls : services.contacts : services.credentials : services.inbound : services.monitor : services.users : services.vad : (scheduler) : (sim) : (jobs) : (security) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
+  "main : api : auth : briefs : connectors : db : events : metering : tenancy : compliance.audit : compliance.gate : compliance.costguard : (compliance.disclosure) : (compliance.signals) : (compliance.suppression) : services.analytics : services.bootstrap : services.calls : services.contacts : services.credentials : services.inbound : services.monitor : services.users : services.vad : (scheduler) : (sim) : (jobs) : (security) : (notify) : (personal) : (leads) : (knowledge) : (builder) : (verification)",
   "services.telephony",
   "compliance.permit",
 ]
