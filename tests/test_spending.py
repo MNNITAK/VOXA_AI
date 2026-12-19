@@ -406,6 +406,7 @@ async def test_an_inbound_call_is_refused(monkeypatch, stop, code):
 
 
 async def test_an_inbound_call_is_booked_and_ends_with_its_budget(monkeypatch):
+    monkeypatch.setattr(get_settings(), "personal_reserve_pct", 0)
     world = await reachable(trust="sandbox")
     first = await answer(world)
     assert first["plan"]["max_duration_s"] == first["plan"]["agent_config"]["max_call_duration_s"] == 300
