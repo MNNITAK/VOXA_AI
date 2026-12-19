@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+### Added (B7 actions for business agents)
+- agents: a section where the owner chooses what an agent may do for callers, in English
+  and Hindi. **Changed:** weather, flights and payment links are now off for callers until
+  switched on there; `calendar.free_busy` and `calendar.create_event` are the owner's alone.
+- `appointment.find_times` and `appointment.book`: offer free times from the owner's Google
+  Calendar, read one back, book it once. The owner is told (`appointment.booked`).
+- Payment links for callers go to their own number, up to the owner's limit. Card numbers
+  are refused.
+- `AgentConfig.caller_actions`: deploy the control plane and the worker together.
+
 ### Added (P2 Connectors page)
 - dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
   disconnect services, choose per tool whether the assistant asks first, and see what it
