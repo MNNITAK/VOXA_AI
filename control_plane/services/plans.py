@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, User, Workspace
+from control_plane.knowledge.search import approved_facts
 from control_plane.security.calltoken import mint_call_token
-from control_plane.tenancy import system_scope
+from control_plane.tenancy import system_scope, with_scope
 from core.briefs.plan import CallPlan
 from core.config.schemas import AgentConfig, coerce_variables
 from core.config.settings import get_settings
@@ -58,6 +59,20 @@ async def runnable_config(
     )
 
 
+#: Goes before the owner's approved text.
+_FACTS = (
+    "## Facts about the business, approved by its owner\n"
+    "Say amounts, dates, times and names exactly as written here. If a caller asks for something that is "
+    "neither here nor found by a look-up, do not guess: offer to confirm it and call back."
+)
+
+
+async def facts_for(session: AsyncSession, agent_id: str | None) -> str | None:
+    """The part of a plan's ``extra_context`` with the agent's approved fact sheet (§11.2 B1)."""
+    facts = await approved_facts(session, agent_id) if agent_id else None
+    return f"{_FACTS}\n{facts}" if facts else None
+
+
 async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) -> str:
     """Store the call's plan on its row and return a fresh call token.
 
@@ -70,6 +85,8 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
     config = await runnable_config(session, workspace, config)
     metadata = without_plan(call.call_metadata)
     config = await with_connector_tools(session, call, config)
+    with with_scope(call.workspace_id):
+        facts = await facts_for(session, call.agent_id)
 
     plan = CallPlan(
         call_id=call.id,
@@ -82,6 +99,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig) ->
         agent_config=config.model_dump(mode="json"),
         variables=coerce_variables(call.variables or {}),
         max_duration_s=min(config.max_call_duration_s, 900),
+        extra_context=facts,
         metadata=metadata,
     )
     token, token_hash = mint_call_token()

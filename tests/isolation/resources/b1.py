@@ -63,5 +63,5 @@ plan(
 # Each takes an ``agent_id``: add a test with another user's. A search must not find their text.
 plan_without_id(
     *(("POST", f"{K}/sources/{kind}") for kind in ("file", "url", "faq")), ("POST", f"{K}/search"),
-    why="tested in test_references.py",
+    why="tested in test_knowledge.py",
 )

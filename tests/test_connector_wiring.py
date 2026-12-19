@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from control_plane.connectors import compile as compiler
+from control_plane.connectors import registry
 from control_plane.db.models import Call
 from tests.db import system_session
 from control_plane.security.pin import hash_pin
@@ -28,10 +29,17 @@ from worker.bridge import QUICK_TIMEOUT_S, TOOL_TIMEOUT_S, ControlPlaneClient, C
 # --------------------------------------------------------------------------- #
 
 
+#: Every workspace has them, so they say nothing about the accounts tested here.
+OURS = {t.name for c in registry.CONNECTORS.values() if c.internal and c.built for t in c().tools()}
+
+
 async def _compiled(person, config=None, **call) -> list[dict]:
     call_id, _ = await new_call(person, **call)
     async with system_session() as session:
-        return await compiler.tool_configs(session, await session.get(Call, call_id), config or AgentConfig(name="A"))
+        configs = await compiler.tool_configs(
+            session, await session.get(Call, call_id), config or AgentConfig(name="A")
+        )
+    return [c for c in configs if c["name"] not in OURS]
 
 
 async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
