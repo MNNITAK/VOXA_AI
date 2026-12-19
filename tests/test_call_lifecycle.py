@@ -234,7 +234,8 @@ async def test_the_sip_outcome_decides_who_a_campaign_calls_again(outcome, statu
     assert call.answered_at is None and call.ended_at is not None and call.duration_s == 0
     assert (attempt.state, attempt.call_status, attempt.sip_status_code) == ("ended", status, code)
     assert (brief.status, brief.failure_reason) == ("failed", status.upper())
-    assert await ledger(call_id) == {"calls": 1, "seconds": 0, "usd": 0}
+    refused = code == 503  # at once: no channel was free and nothing rang
+    assert await ledger(call_id) == {"calls": 0 if refused else 1, "seconds": 0, "usd": 0}
 
     campaign, contact = await campaign_rows(campaign_id)
     assert contact.status == ("queued" if retried else status)
