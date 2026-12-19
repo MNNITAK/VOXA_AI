@@ -44,13 +44,16 @@ class ToolExecuteRequest(BaseModel):
 
 
 class ToolExecuteResponse(BaseModel):
-    status: Literal["ok", "failed", "denied", "confirm", "pin_required"]
+    #: ``unknown``: an action was started and may or may not have happened.
+    status: Literal["ok", "failed", "unknown", "denied", "confirm", "pin_required"]
     #: For the model.
     content: str
     #: ``confirm`` only: spoken word for word by the engine, not by the model.
     readback: str | None = None
     #: ``confirm`` only: kept by the worker, never shown to the model.
     confirmation_token: str | None = None
+    #: Something was changed or sent.
+    acted: bool = False
 
 
 class ToolConfirmRequest(BaseModel):

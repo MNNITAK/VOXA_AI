@@ -18,7 +18,7 @@ import logging
 import re
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import httpx
@@ -29,6 +29,7 @@ from control_plane.connectors import accounts, audit, confirmations, policy
 from control_plane.connectors import http as provider_http
 from control_plane.connectors.base import (
     ConnectorContext,
+    ConnectorTool,
     ProviderUnauthorized,
     ReconnectRequired,
     ToolResult,
@@ -55,6 +56,7 @@ DENIALS = {
     "principal_unknown": "This is not available on this call.",
     "not_owner": "This is only available to the account owner, who is not on this call.",
     "money_needs_owner": "This is only available to the account owner, who is not on this call.",
+    "agent_not_allowed": "The account owner has not allowed this assistant to do that with other people.",
     "policy_never": "The account owner has switched this action off. Do not offer it again.",
     "pin_not_set": "The caller has to set a PIN in the dashboard before this can be used on an incoming call.",
 }
@@ -75,13 +77,25 @@ class CallRefused(Exception):
 
 @dataclass(frozen=True)
 class Outcome:
-    status: Literal["ok", "failed", "denied", "confirm", "pin_required"]
+    #: ``unknown``: an action was started and nobody can say whether it happened.
+    status: Literal["ok", "failed", "unknown", "denied", "confirm", "pin_required"]
     #: For the model.
     content: str
     #: ``confirm`` only: the sentence to speak word for word, and the token that
     #: the worker (not the model) returns with the caller's answer.
     readback: str | None = None
     confirmation_token: str | None = None
+    #: ``ok`` only: something was changed or sent, so repeating it would do it twice.
+    acted: bool = False
+
+
+@dataclass(frozen=True)
+class _Go:
+    """The decision to run a tool."""
+
+    bound: accounts.BoundTool
+    #: The confirmation's id, if there was one.
+    action_id: str | None
 
 
 async def live_call(call_id: str, call_token: str | None) -> Call:
@@ -123,7 +137,7 @@ async def execute(
             decided = await _decide(session, call, tool_name, args, confirmation_token, clock)
         if isinstance(decided, Outcome):
             return decided
-        return await _run(call, decided, args, clock)
+        return await _run(call, decided.bound, args, decided.action_id, clock)
 
 
 async def confirm(
@@ -167,8 +181,8 @@ async def _decide(
     args: dict[str, Any],
     confirmation_token: str | None,
     clock: Clock,
-) -> Outcome | accounts.BoundTool:
-    """Everything that can refuse the call, in one transaction. A tool means "run it"."""
+) -> Outcome | _Go:
+    """Everything that can refuse the call, in one transaction."""
     now = clock.now()
     found = accounts.tools_of(await accounts.list_accounts(session))
     bound = found.get(tool_name)
@@ -219,6 +233,7 @@ async def _decide(
         profile,
         policy.mode_for(tool, bound.connector.id, policies),
         tainted=await _has_external_content(session, call, found),
+        third_party_tools=policy.third_party_tools(_agent_config(call)),
     )
     if decision.verdict is policy.Verdict.DENY:
         return deny(decision.reason, DENIALS[decision.reason])
@@ -235,8 +250,16 @@ async def _decide(
     if not bound.connector.configured(account):
         return deny("not_configured", f"{bound.connector.name} is not set up on this platform yet.", "failed")
 
+    limits = _limits(call, tool)
+    action_id = None
     if decision.verdict is policy.Verdict.CONFIRM:
         if confirmation_token is None:
+            for limit in limits:
+                # Before the question: a yes that leads nowhere is worse than no question.
+                if await ratelimit.exhausted(
+                    session, limit.key, limit=limit.count, window_s=limit.window_s, now=now
+                ):
+                    return deny(limit.reason, limit.text, "failed")
             readback = tool.readback(args)
             if not readback and not tool.tier.requires_readback:
                 # The user asked to confirm a tool that only looks something up.
@@ -262,28 +285,55 @@ async def _decide(
                 readback=readback,
                 confirmation_token=token,
             )
-        if not await confirmations.consume(
+        action_id = await confirmations.consume(
             session, call_id=call.id, token=confirmation_token, tool_name=tool.name, args=args, now=now
-        ):
+        )
+        if action_id is None:
             return deny("confirmation_invalid", "The confirmation has expired. Ask for the action again.", "failed")
 
-    if tool.daily_quota is not None and not await ratelimit.hit(
-        session,
-        f"tool:{call.workspace_id}:{tool.name}",
-        limit=tool.daily_quota,
-        window_s=ratelimit.DAY_S,
-        now=now,
-    ):
-        return deny("quota", "Today's limit for this action is used up. It works again tomorrow.", "failed")
+    for limit in limits:
+        if not await ratelimit.hit(session, limit.key, limit=limit.count, window_s=limit.window_s, now=now):
+            return deny(limit.reason, limit.text, "failed")
 
-    note("allowed", "confirmed" if confirmation_token else decision.reason)
-    return bound
+    note("allowed", "confirmed" if action_id else decision.reason)
+    return _Go(bound, action_id)
+
+
+@dataclass(frozen=True)
+class _Limit:
+    key: str
+    count: int
+    window_s: int
+    reason: str
+    text: str
+
+
+def _limits(call: Call, tool: ConnectorTool) -> list[_Limit]:
+    limits = []
+    if tool.daily_quota is not None:
+        text = "Today's limit for this action is used up. It works again tomorrow."
+        key = f"tool:{call.workspace_id}:{tool.name}"
+        limits.append(_Limit(key, tool.daily_quota, ratelimit.DAY_S, "quota", text))
+    if tool.shared_limit is not None:
+        key, count, text = tool.shared_limit
+        limits.append(_Limit(key, count, ratelimit.FOREVER_S, "shared_limit", text))
+    return limits
+
+
+def _agent_config(call: Call) -> dict[str, Any]:
+    """The agent as this call's plan has it."""
+    plan = (call.call_metadata or {}).get("plan") or {}
+    return plan.get("agent_config") or {}
 
 
 async def _has_external_content(
     session: AsyncSession, call: Call, tools: dict[str, accounts.BoundTool]
 ) -> bool:
-    """Did a tool that returns other people's text already answer in this call?"""
+    """Can text written by others already be in this call?"""
+    if any(tool.get("kind") == "webhook" for tool in _agent_config(call).get("tools") or ()):
+        # The worker runs an agent's own webhook tools itself, so their answers
+        # are not seen here. Assume there was one.
+        return True
     names = (
         (
             await session.execute(
@@ -305,18 +355,21 @@ async def _has_external_content(
 
 def question(call: Call) -> str:
     """The closing question, in the language the agent speaks."""
-    plan = (call.call_metadata or {}).get("plan") or {}
-    language = ((plan.get("agent_config") or {}).get("language") or {}).get("output_language") or ""
+    # It holds none of the words of a plain answer: on a phone line the engine
+    # takes words it has just spoken for its own echo and drops them.
+    language = (_agent_config(call).get("language") or {}).get("output_language") or ""
     if str(language).lower().startswith("hi"):
-        return "Kya main yeh kar doon? Haan ya nahi boliye."
-    return "Shall I go ahead? Please say yes or no."
+        return "Kya main yeh kar doon?"
+    return "Shall I do this?"
 
 
 def reconnect_text(bound: accounts.BoundTool) -> str:
     return f"Your {bound.connector.name} connection {accounts.RECONNECT_TEXT}."
 
 
-async def _run(call: Call, bound: accounts.BoundTool, args: dict[str, Any], clock: Clock) -> Outcome:
+async def _run(
+    call: Call, bound: accounts.BoundTool, args: dict[str, Any], action_id: str | None, clock: Clock
+) -> Outcome:
     started = time.perf_counter()
     result, reason = await run_tool(
         bound,
@@ -329,9 +382,13 @@ async def _run(call: Call, bound: accounts.BoundTool, args: dict[str, Any], cloc
             account=bound.account,
             clock=clock,
             counterpart_phone=call.phone_number,
+            action_id=action_id,
         ),
     )
     async with session_scope() as session:
+        if not result.ok and not result.uncertain and bound.tool.shared_limit is not None:
+            key = bound.tool.shared_limit[0]
+            await ratelimit.give_back(session, key, window_s=ratelimit.FOREVER_S, now=clock.now())
         audit.record(
             session,
             workspace_id=call.workspace_id,
@@ -350,7 +407,9 @@ async def _run(call: Call, bound: accounts.BoundTool, args: dict[str, Any], cloc
     content = result.content
     if bound.tool.returns_content and result.ok:
         content = wrap_untrusted(bound.tool.name, content)
-    return Outcome("ok" if result.ok else "failed", content[: MAX_CONTENT + 500])
+    status = "ok" if result.ok else "unknown" if result.uncertain else "failed"
+    acted = result.ok and bound.tool.tier.requires_readback
+    return Outcome(status, content[: MAX_CONTENT + 500], acted=acted)
 
 
 async def run_tool(
@@ -363,11 +422,17 @@ async def run_tool(
     """
     connector, name = bound.connector, bound.connector.name
     health: str | None = None
+    acts = args is not None and bound.tool.tier.requires_readback
+    #: Nothing can have happened before the tool itself ran (token refresh).
+    ctx.acting = False
+    uncertain = False
     try:
         async with provider_http.client() as http, asyncio.timeout(RUN_TIMEOUT_S):
             ctx.http = http
             result = await _attempt(bound, args, ctx, http)
             reason = None if result.ok else (result.error or "tool_error")
+            if result.uncertain:
+                result = maybe_done(name) if acts else replace(result, uncertain=False)
             if not result.ok and args is not None:
                 # An ordinary "no such place" says nothing about the connection.
                 return result, reason
@@ -379,36 +444,50 @@ async def run_tool(
         return ToolResult(ok=False, content=reconnect_text(bound)), "needs_reconnect"
     except (TimeoutError, httpx.TimeoutException):
         health, reason = f"{name} did not answer in time.", "timeout"
-        uncertain = args is not None and bound.tool.tier.requires_readback
-        result = ToolResult(
-            ok=False,
-            content=f"{name} did not answer in time."
-            + (" It may or may not have gone through, so do not repeat it without asking." if uncertain else ""),
-        )
+        uncertain = True
+        result = ToolResult(ok=False, content=f"{name} did not answer in time.")
     except httpx.HTTPError as exc:
         health, reason = f"{name} could not be reached.", f"network:{type(exc).__name__}"
+        # Only a connection that was never made proves that nothing was sent.
+        uncertain = not isinstance(exc, (httpx.ConnectError, httpx.UnsupportedProtocol))
         result = ToolResult(ok=False, content=f"I could not reach {name} right now.")
     except provider_http.ProviderError as exc:
         health, reason = f"{name} answered with an error ({exc.status}).", f"http_{exc.status}"
+        # 4xx is a refusal. 5xx, or a success we could not read, is not.
+        uncertain = not 400 <= exc.status < 500
         result = ToolResult(ok=False, content=f"{name} could not do that right now.")
     except Exception as exc:  # noqa: BLE001 - a broken adapter must not break the call
         # The message could quote the provider or a token, so only where it happened.
         where = "".join(traceback.format_tb(exc.__traceback__)[-3:])
         logger.error("connector %s failed with %s at\n%s", connector.id, type(exc).__name__, where)
         health, reason = "Something went wrong on our side.", "internal_error"
+        uncertain = True
         result = ToolResult(ok=False, content=f"{name} could not do that right now.")
 
     await accounts.record_health(bound.account.id, error=health, clock=ctx.clock)
+    if uncertain and acts and ctx.acting:
+        result = maybe_done(name)
     return result, reason
+
+
+def maybe_done(name: str) -> ToolResult:
+    """An action was sent and its outcome is not known. Never retried automatically."""
+    return ToolResult(
+        ok=False,
+        uncertain=True,
+        content=f"{name} gave no clear answer, so it may have gone through. Tell the caller exactly that. "
+        "Do not try it again unless they ask you to.",
+    )
 
 
 async def _attempt(
     bound: accounts.BoundTool, args: dict[str, Any] | None, ctx: ConnectorContext, http: httpx.AsyncClient
 ) -> ToolResult:
     async def once() -> ToolResult:
+        ctx.acting = True
         return await (bound.connector.test(ctx) if args is None else bound.tool.run(ctx, args))
 
-    ctx.credentials = await accounts.fresh_credentials(bound.connector, bound.account, http, clock=ctx.clock)
+    ctx.credentials = await accounts.fresh_credentials(bound.connector, bound.account, clock=ctx.clock)
     try:
         return await once()
     except ProviderUnauthorized:
@@ -418,7 +497,6 @@ async def _attempt(
         ctx.credentials = await accounts.fresh_credentials(
             bound.connector,
             bound.account,
-            http,
             clock=ctx.clock,
             rejected_token=ctx.credentials.get("access_token"),
         )

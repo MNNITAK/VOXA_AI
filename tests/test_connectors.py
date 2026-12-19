@@ -11,7 +11,7 @@ import httpx
 import pytest
 from sqlalchemy import select, update
 
-from control_plane.connectors import audit, executor, oauth, registry
+from control_plane.connectors import accounts, audit, executor, oauth, registry
 from control_plane.connectors.base import Connector, ConnectorTool, ProviderUnauthorized, RiskTier, ToolResult
 from control_plane.connectors.oauth2 import OAuth2Connector
 from control_plane.connectors.schema import InvalidArguments, validate
@@ -270,11 +270,11 @@ async def test_oauth_declined_or_partial_consent_connects_nothing(oauth_connecto
     "asked,used",
     [
         ("/connectors?tab=mine", "/connectors?tab=mine"),
-        ("//evil.example", "/connectors"),
-        ("/\\evil.example", "/connectors"),
-        ("https://evil.example", "/connectors"),
-        ("/x\r\nSet-Cookie: a=b", "/connectors"),
-        (None, "/connectors"),
+        ("//evil.example", oauth.DEFAULT_REDIRECT),
+        ("/\\evil.example", oauth.DEFAULT_REDIRECT),
+        ("https://evil.example", oauth.DEFAULT_REDIRECT),
+        ("/x\r\nSet-Cookie: a=b", oauth.DEFAULT_REDIRECT),
+        (None, "/settings"),  # a page that exists
     ],
 )
 def test_oauth_only_returns_to_our_own_pages(asked, used):
@@ -360,6 +360,25 @@ async def test_a_provider_outage_does_not_ask_for_a_reconnect(oauth_connector, p
     assert result["status"] == "failed" and SECRET not in str(result)
     account = await get_account(account_id)
     assert (account.status, account.error_count) == ("connected", 1)
+
+
+async def test_a_refresh_that_has_started_is_finished(oauth_connector, provider, monkeypatch):  # noqa: F811
+    """The provider has rotated the refresh token by then: losing the answer loses the account."""
+    monkeypatch.setattr(executor, "RUN_TIMEOUT_S", 0.05)
+    person = await new_person()
+    account_id = await _oauth_account(person, expires_in=0)
+
+    async def slow(request):
+        await asyncio.sleep(0.2)
+        return token_response(access_token="new", refresh_token="refresh-2")
+
+    monkeypatch.setattr("control_plane.connectors.http._transport", httpx.MockTransport(slow))
+    async with http_client() as client:
+        result = await run(client, await new_call(person), "fakeoauth.items")
+    assert result["status"] == "failed"  # the caller did not wait
+    await asyncio.sleep(0.4)
+    stored = accounts.unseal(await get_account(account_id))
+    assert (stored["access_token"], stored["refresh_token"]) == ("new", "refresh-2")
 
 
 async def test_credentials_from_another_master_key_need_a_reconnect(fake):
@@ -643,7 +662,60 @@ async def test_the_question_follows_the_agents_language(fake):
     plan = {"agent_config": {"language": {"output_language": "hi-IN"}}}
     call = await new_call(person, call_metadata={"plan": plan})
     async with http_client() as client:
-        assert "Haan ya nahi" in (await run(client, call, "fake.send", {"text": "x"}))["readback"]
+        assert "Kya main yeh kar doon?" in (await run(client, call, "fake.send", {"text": "x"}))["readback"]
+
+
+@pytest.mark.parametrize("language", ["hi-IN", "en-IN"])
+def test_the_question_does_not_make_an_answer_look_like_its_echo(language):
+    """On a phone line the engine drops words it has just spoken itself."""
+    from core.engine.turn import BargeInGate
+
+    plan = {"agent_config": {"language": {"output_language": language}}}
+    asked = executor.question(Call(call_metadata={"plan": plan}))
+    for reply in ("yes", "Haan.", "haan ji", "theek hai", "no", "nahi", "ok", "yes please", "go ahead", "bhej do"):
+        assert not BargeInGate.is_echo(reply, asked), reply
+
+
+async def test_an_agents_own_webhook_tools_count_as_outside_text(fake):
+    """The worker runs those itself, so their answers never pass the executor."""
+    person = await new_person()
+    await add_account(person, "fake")
+    plan = {"agent_config": {"tools": [{"name": "crm", "kind": "webhook", "url": "https://x.example"}]}}
+    async with http_client() as client:
+        await _set_mode(client, person, "fake.send", "auto")
+        call = await new_call(person, call_metadata={"plan": plan})
+        assert (await run(client, call, "fake.send", {"text": "x"}))["status"] == "confirm"
+
+
+async def test_the_workspace_defaults_per_risk_tier(fake):
+    """``*`` / ``tier:<tier>`` rows, as sign-up creates them; anything more specific wins."""
+    person = await new_person()
+    await add_account(person, "fake")
+    call = await new_call(person)
+    async with http_client() as client:
+        async def put(connector, tool, mode, status=200):
+            policies = [{"connector_id": connector, "tool_name": tool, "mode": mode}]
+            with signed_in(person):
+                response = await client.put(f"{API}/tool-policies", json={"policies": policies})
+            assert response.status_code == status, response.text
+
+        async def status(tool):
+            return (await run(client, call, tool, {"text": "x"}))["status"]
+
+        await put("*", "tier:read", "never")
+        assert await status("fake.open") == "denied"
+        assert await status("fake.send") == "confirm"  # another tier
+        await put("fake", "*", "confirm")
+        assert await status("fake.open") == "confirm"
+        await put("fake", "fake.open", "auto")
+        assert await status("fake.open") == "ok"
+        await put("*", "tier:money", "auto", status=422)
+        await put("*", "tier:money", "never")
+        await put("*", "tier:nothing", "auto", status=404)
+        await put("*", "*", "auto", status=404)
+        with signed_in(person):
+            (listed,) = [c for c in (await client.get(f"{API}/connectors")).json() if c["id"] == "fake"]
+    assert {t["name"]: t["mode"] for t in listed["tools"]}["fake.open"] == "auto"
 
 
 # --------------------------------------------------------------------------- #
@@ -676,7 +748,7 @@ async def test_a_broken_adapter_leaks_nothing(fake, caplog):
             result = await run(client, await new_call(person), "fake.read", {"text": "x"})
     assert result == {
         "status": "failed", "content": "Fake could not do that right now.",
-        "readback": None, "confirmation_token": None,
+        "readback": None, "confirmation_token": None, "acted": False,
     }
     assert SECRET not in caplog.text
     assert SECRET not in (await get_account(account_id)).last_error
@@ -689,7 +761,7 @@ async def test_a_slow_provider_is_cut_off_and_not_repeated_blindly(fake, monkeyp
     fake["send"].run = lambda ctx, args: asyncio.sleep(5)
     async with http_client() as client:
         _, result = await run_confirmed(client, await new_call(person), "fake.send", {"text": "x"})
-    assert result["status"] == "failed" and "do not repeat" in result["content"]
+    assert result["status"] == "unknown" and "may have gone through" in result["content"]
 
 
 async def test_invalid_arguments_are_refused_without_echoing_them(fake):

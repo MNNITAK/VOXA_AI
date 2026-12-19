@@ -31,7 +31,7 @@ TIMEOUT_MS = 15_000
 ENGINE_READY = {"json_schema", "connector_tool"} <= set(ToolConfig.model_fields)
 
 
-async def tool_configs(session: AsyncSession, call: Call) -> list[dict[str, Any]]:
+async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -> list[dict[str, Any]]:
     """``ToolConfig`` fields of every connector tool to offer, plus the builtins they need."""
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
         found = accounts.tools_of(await accounts.list_accounts(session))
@@ -59,7 +59,9 @@ async def tool_configs(session: AsyncSession, call: Call) -> list[dict[str, Any]
     confirmable = False
     for name, bound in sorted(found.items()):
         mode = policy.mode_for(bound.tool, bound.connector.id, policies)
-        if mode is PolicyMode.NEVER or policy.principal_denial(bound.tool, bound.account, call):
+        if mode is PolicyMode.NEVER or policy.principal_denial(
+            bound.tool, bound.account, call, config.third_party_tools
+        ):
             continue
         # "auto" can still turn into a confirmation mid-call.
         confirmable |= mode is PolicyMode.CONFIRM or bound.tool.tier.requires_readback
@@ -90,7 +92,7 @@ async def with_connector_tools(session: AsyncSession, call: Call, config: AgentC
         return config
     try:
         async with session.begin_nested():
-            extra = await tool_configs(session, call)
+            extra = await tool_configs(session, call, config)
     except Exception as exc:  # noqa: BLE001
         logger.error("call %s: no connector tools, compiling failed with %s", call.id, type(exc).__name__)
         return config

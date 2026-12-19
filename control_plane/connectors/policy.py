@@ -6,9 +6,10 @@ the model or a provider says is an input.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from control_plane.connectors.base import ConnectorTool, PolicyMode, RiskTier
 from control_plane.db.models import Call, ConnectorAccount, ToolPolicy, UserProfile
@@ -35,10 +36,23 @@ def default_mode(tier: RiskTier) -> PolicyMode:
     return PolicyMode.CONFIRM if tier.requires_readback else PolicyMode.AUTO
 
 
+#: ``connector_id`` of the workspace-wide defaults, one row per risk tier, named
+#: by :func:`tier_rule`. Sign-up creates them (``services.bootstrap``).
+EVERY_CONNECTOR = "*"
+
+
+def tier_rule(tier: RiskTier) -> str:
+    return f"tier:{tier.value}"
+
+
 def mode_for(tool: ConnectorTool, connector_id: str, policies: Iterable[ToolPolicy]) -> PolicyMode:
-    """The user's setting for this tool, else for its connector, else the tier's default."""
-    by_name = {p.tool_name: p for p in policies if p.connector_id == connector_id}
-    policy = by_name.get(tool.name) or by_name.get("*")
+    """The user's most specific setting: this tool, its connector, its risk tier, else our default."""
+    rules = {(p.connector_id, p.tool_name): p for p in policies}
+    policy = (
+        rules.get((connector_id, tool.name))
+        or rules.get((connector_id, "*"))
+        or rules.get((EVERY_CONNECTOR, tier_rule(tool.tier)))
+    )
     if policy is None:
         return default_mode(tool.tier)
     mode = PolicyMode(policy.mode)
@@ -51,7 +65,14 @@ def mode_for(tool: ConnectorTool, connector_id: str, policies: Iterable[ToolPoli
     return mode
 
 
-def principal_denial(tool: ConnectorTool, account: ConnectorAccount, call: Call) -> str | None:
+def third_party_tools(agent_config: Mapping[str, Any]) -> frozenset[str]:
+    """Tools the agent's owner lets it use while talking to other people."""
+    return frozenset(agent_config.get("third_party_tools") or ())
+
+
+def principal_denial(
+    tool: ConnectorTool, account: ConnectorAccount, call: Call, allowed: Collection[str]
+) -> str | None:
     """Why whoever is on this call may not use the tool at all, or None."""
     is_user = call.principal == Principal.USER
     if is_user and not call.principal_user_id:
@@ -61,6 +82,8 @@ def principal_denial(tool: ConnectorTool, account: ConnectorAccount, call: Call)
         return "not_owner"
     if tool.tier is RiskTier.MONEY and not owner:
         return "money_needs_owner"
+    if tool.third_party_opt_in and not owner and tool.name not in allowed:
+        return "agent_not_allowed"
     return None
 
 
@@ -72,9 +95,10 @@ def decide(
     mode: PolicyMode,
     *,
     tainted: bool,
+    third_party_tools: Collection[str] = (),
 ) -> Decision:
     """``tainted``: text written by others already reached the model in this call."""
-    if (denial := principal_denial(tool, account, call)) is not None:
+    if (denial := principal_denial(tool, account, call, third_party_tools)) is not None:
         return Decision(Verdict.DENY, denial)
     if mode is PolicyMode.NEVER:
         return Decision(Verdict.DENY, "policy_never")

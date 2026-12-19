@@ -163,6 +163,7 @@ class TestOut(BaseModel):
 
 
 class PolicyIn(BaseModel):
+    #: ``*`` with a ``tool_name`` of ``tier:<risk tier>`` sets a default for every connector.
     connector_id: str = Field(max_length=48)
     #: A tool name, or ``*`` for every tool of the connector.
     tool_name: str = Field(default="*", max_length=64)
@@ -408,6 +409,26 @@ def _policy_out(row: ToolPolicy) -> PolicyOut:
     return PolicyOut(connector_id=row.connector_id, tool_name=row.tool_name, tier=row.tier, mode=row.mode)
 
 
+def _tier_of(item: PolicyIn, mine: list[ConnectorAccount]) -> RiskTier:
+    """The risk tier a setting is about: the highest one it covers."""
+    if item.connector_id == policy.EVERY_CONNECTOR:
+        tier = next((t for t in RiskTier if policy.tier_rule(t) == item.tool_name), None)
+        if tier is None:
+            raise HTTPException(404, "Unknown risk tier.")
+        return tier
+    connector = _connector(item.connector_id)
+    known: dict[str, ConnectorTool] = {t.name: t for t in connector.tools()}
+    for account in mine:
+        if account.connector_id == connector.id:
+            known.update({t.name: t for t in connector.tools(account)})
+    if item.tool_name == "*":
+        tiers = [t.tier for t in known.values()] or [RiskTier.READ]
+        return max(tiers, key=policy.TIER_ORDER.__getitem__)
+    if item.tool_name not in known:
+        raise HTTPException(404, f"{connector.name} has no such tool.")
+    return known[item.tool_name].tier
+
+
 @router.put("/tool-policies", response_model=list[PolicyOut])
 async def set_policies(payload: PoliciesIn, scope: Scope) -> list[PolicyOut]:
     """Set the mode of the listed tools; others keep theirs. The tier is ours, not the client's."""
@@ -415,26 +436,15 @@ async def set_policies(payload: PoliciesIn, scope: Scope) -> list[PolicyOut]:
         mine = await accounts.list_accounts(session)
         existing = {(p.connector_id, p.tool_name): p for p in await _policies(session, scope)}
         for item in payload.policies:
-            connector = _connector(item.connector_id)
-            known: dict[str, ConnectorTool] = {t.name: t for t in connector.tools()}
-            for account in mine:
-                if account.connector_id == connector.id:
-                    known.update({t.name: t for t in connector.tools(account)})
-            if item.tool_name == "*":
-                tiers = [t.tier for t in known.values()] or [RiskTier.READ]
-                tier = max(tiers, key=policy.TIER_ORDER.__getitem__)
-            elif item.tool_name in known:
-                tier = known[item.tool_name].tier
-            else:
-                raise HTTPException(404, f"{connector.name} has no such tool.")
+            tier = _tier_of(item, mine)
             if tier is RiskTier.MONEY and item.mode is PolicyMode.AUTO:
                 raise HTTPException(422, "Actions that spend money always need your confirmation.")
-            row = existing.get((connector.id, item.tool_name))
+            row = existing.get((item.connector_id, item.tool_name))
             if row is None:
                 row = ToolPolicy(
-                    workspace_id=scope.workspace_id, connector_id=connector.id, tool_name=item.tool_name
+                    workspace_id=scope.workspace_id, connector_id=item.connector_id, tool_name=item.tool_name
                 )
-                existing[(connector.id, item.tool_name)] = row
+                existing[(item.connector_id, item.tool_name)] = row
                 session.add(row)
             row.user_id = scope.user_id
             row.tier = tier.value

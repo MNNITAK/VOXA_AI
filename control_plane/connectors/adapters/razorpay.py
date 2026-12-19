@@ -6,6 +6,7 @@ https://razorpay.com/docs/api/payments/payment-links/create-standard/
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import timedelta
@@ -29,6 +30,12 @@ API = "https://api.razorpay.com/v1/payment_links/"
 LINK_TTL = timedelta(days=3)
 #: Links per day with the platform's keys, and with the user's own.
 PLATFORM_QUOTA, OWN_QUOTA = 10, 100
+#: Razorpay allows this many test-mode links per business, ever.
+TEST_MODE_LINKS = 30
+TEST_MODE_FULL = (
+    "The shared Razorpay test account has used up its 30 payment links, so no more can be sent. "
+    "The account owner can connect their own Razorpay keys in the dashboard."
+)
 
 
 def platform_keys() -> tuple[str, str] | None:
@@ -36,6 +43,14 @@ def platform_keys() -> tuple[str, str] | None:
     settings = get_settings()
     key, secret = settings.platform_razorpay_key_id, settings.platform_razorpay_key_secret
     return (key, secret) if key and secret and key.startswith("rzp_test_") else None
+
+
+def _shared_limit() -> tuple[str, int, str] | None:
+    if (keys := platform_keys()) is None:
+        return None
+    # Per key, so that the owner switching to another test account starts afresh.
+    key = hashlib.sha256(keys[0].encode()).hexdigest()[:16]
+    return f"razorpay:test-links:{key}", TEST_MODE_LINKS, TEST_MODE_FULL
 
 
 def _auth(credentials: dict[str, Any]) -> tuple[str, str]:
@@ -75,14 +90,16 @@ class CreatePaymentLink(ConnectorTool):
         "required": ["amount_rupees", "description"],
     }
 
-    def __init__(self, daily_quota: int = PLATFORM_QUOTA) -> None:
-        self.daily_quota = daily_quota
+    def __init__(self, *, own_keys: bool = False, test_mode: bool = True) -> None:
+        self.daily_quota = OWN_QUOTA if own_keys else PLATFORM_QUOTA
+        self.shared_limit = None if own_keys else _shared_limit()
+        self.test_mode = test_mode
 
     def readback(self, args: dict[str, Any]) -> str:
         to = [args[k] for k in ("customer_phone", "customer_email") if args.get(k)]
         name = f"{args['customer_name']}, " if args.get("customer_name") else ""
         return (
-            f"I will send a payment link for {_amount(args)} rupees, for {args['description']}, "
+            f"I will send a {'test ' if self.test_mode else ''}payment link for {_amount(args)} rupees, for {args['description']}, "
             f"to {name}{' and '.join(to) or 'the number on this call'}."
         )
 
@@ -109,7 +126,8 @@ class CreatePaymentLink(ConnectorTool):
                 "currency": "INR",
                 "accept_partial": False,
                 "description": args["description"],
-                "reference_id": uuid.uuid4().hex,
+                # Razorpay refuses a second link with the same one.
+                "reference_id": ctx.action_id or uuid.uuid4().hex,
                 "customer": {k: v for k, v in customer.items() if v},
                 "notify": {"sms": bool(phone), "email": bool(email)},
                 "reminder_enable": False,
@@ -123,7 +141,10 @@ class CreatePaymentLink(ConnectorTool):
         link = json_object(_checked(response, own_keys))
         if not link.get("id"):
             raise ProviderError(response.status_code)
-        return ToolResult(ok=True, content="The payment link was sent.", data={"id": link["id"]})
+        sent = "The payment link was sent."
+        if self.test_mode:
+            sent += " It is a test link: no real money can be paid with it."
+        return ToolResult(ok=True, content=sent, data={"id": link["id"]})
 
 
 def _checked(response, own_keys: bool):  # noqa: ANN001, ANN202
@@ -154,8 +175,12 @@ class RazorpayLinks(Connector):
         return own or platform_keys() is not None
 
     def tools(self, account=None):  # noqa: ANN001, ANN201
-        own = bool(account is not None and (account.settings or {}).get("own_keys"))
-        return [CreatePaymentLink(OWN_QUOTA if own else PLATFORM_QUOTA)]
+        settings = (account.settings if account is not None else None) or {}
+        return [
+            CreatePaymentLink(
+                own_keys=bool(settings.get("own_keys")), test_mode=settings.get("mode") != "live"
+            )
+        ]
 
     async def connect(self, ctx: OAuthContext, fields: dict[str, Any]) -> Connection:
         if bool(fields.get("key_id")) != bool(fields.get("key_secret")):

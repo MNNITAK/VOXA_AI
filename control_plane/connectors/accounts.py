@@ -7,17 +7,18 @@ the workspace explicitly as well as running inside its scope.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane import crypto
+from control_plane.connectors import http as provider_http
 from control_plane.connectors import registry
 from control_plane.connectors.base import (
     Connection,
@@ -183,10 +184,13 @@ def _expiry(credentials: dict[str, Any]) -> datetime | None:
     return datetime.fromtimestamp(at, tz=timezone.utc) if at else None
 
 
+#: Refreshes in progress. A task nobody refers to can be garbage collected.
+_refreshing: set[asyncio.Task[dict[str, Any]]] = set()
+
+
 async def fresh_credentials(
     connector: Connector,
     account: ConnectorAccount,
-    http: httpx.AsyncClient,
     *,
     clock: Clock = system_clock,
     rejected_token: str | None = None,
@@ -198,7 +202,25 @@ async def fresh_credentials(
     locked meanwhile, because some providers invalidate the old refresh token
     the moment a new one is issued. Raises :class:`ReconnectRequired` when the
     user has to act, after recording that on the account.
+
+    Runs to its end even if the caller gives up: once the provider has issued a
+    new refresh token the old one may be dead, so the new one must be stored.
     """
+    task = asyncio.create_task(_fresh(connector, account, clock, rejected_token))
+    _refreshing.add(task)
+    task.add_done_callback(_refreshed)
+    return await asyncio.shield(task)
+
+
+def _refreshed(task: asyncio.Task[dict[str, Any]]) -> None:
+    _refreshing.discard(task)
+    if not task.cancelled():
+        task.exception()  # seen; whoever waits gets it, if anybody still does
+
+
+async def _fresh(
+    connector: Connector, account: ConnectorAccount, clock: Clock, rejected_token: str | None
+) -> dict[str, Any]:
     failed: ReconnectRequired | None = None
     async with session_scope() as session:
         row = (
@@ -221,7 +243,8 @@ async def fresh_credentials(
             expiring = expiry is not None and expiry <= clock.now() + REFRESH_EARLY
             rejected = rejected_token is not None and credentials.get("access_token") == rejected_token
             if expiring or rejected:
-                credentials = await connector.refresh(OAuthContext(http=http, clock=clock), credentials)
+                async with provider_http.client() as http:
+                    credentials = await connector.refresh(OAuthContext(http=http, clock=clock), credentials)
                 row.ciphertext = seal(credentials)
                 row.expires_at = _expiry(credentials)
             return credentials

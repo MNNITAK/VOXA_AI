@@ -103,6 +103,13 @@ async def razorpay(hook_id: str, request: Request) -> dict[str, str]:
                 return {"status": "duplicate"}
             if event.get("event") != "payment_link.paid":
                 return {"status": "ignored"}
+            # Razorpay can report one payment under several event ids. A link
+            # is paid once: partial payments are off.
+            link_id = _dig(event, "payload", "payment_link", "entity", "id")
+            if isinstance(link_id, str) and not await _first_time(
+                session, "razorpay", f"{hook_id}:paid:{link_id}"
+            ):
+                return {"status": "duplicate"}
             return {"status": await _payment(session, account, event)}
     except NotImplementedError:
         # TEMPORARY(F5): without an outbox the payment would be lost. Rolled
@@ -152,6 +159,8 @@ async def _payment(session: AsyncSession, account: ConnectorAccount | None, even
             await session.execute(select(Call.id).where(Call.id == call_id, Call.workspace_id == workspace_id))
         ).scalar_one_or_none():
             call_id = None
+        # The platform's own keys are always test keys (adapters/razorpay.py).
+        test_mode = account is None or (account.settings or {}).get("mode") != "live"
         paid = link.get("amount_paid") or link.get("amount")
         await outbox.emit(
             session,
@@ -163,6 +172,8 @@ async def _payment(session: AsyncSession, account: ConnectorAccount | None, even
                 "amount_paise": paid if isinstance(paid, int) else None,
                 "currency": str(link.get("currency") or "INR")[:3],
                 "call_id": call_id,
+                #: No real money moved.
+                "test_mode": test_mode,
             },
         )
         await session.flush()

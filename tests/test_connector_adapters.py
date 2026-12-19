@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -18,10 +19,11 @@ import pytest
 from sqlalchemy import select
 
 from control_plane.connectors import registry
+from control_plane.connectors.adapters import razorpay
 from control_plane.connectors.base import ConnectorTool, RiskTier
-from control_plane.db.models import ConnectorAccount, UserProfile
+from control_plane.db.models import ConnectorAccount, PendingConfirmation, UserProfile
 from control_plane.db.session import session_scope
-from control_plane.security import outbound
+from core.utils import outbound
 from core.config.settings import get_settings
 from tests.connector_kit import (
     API,
@@ -53,6 +55,7 @@ def platform(monkeypatch):
         "google_oauth_client_id": "google-client",
         "google_oauth_client_secret": "google-app-secret",
         "spotify_client_id": "spotify-client",
+        "connector_spotify": True,
         "platform_rapidapi_key": "rapid-key",
         "platform_razorpay_key_id": "rzp_test_platform1",
         "platform_razorpay_key_secret": "platform-secret",
@@ -355,7 +358,8 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
         args = {"amount_rupees": 1499.5, "description": "Cleaning"}
         readback, sent = await run_confirmed(client, call, "payment_link.create", args)
         assert "1,499.50 rupees" in readback and "the number on this call" in readback
-        assert sent["content"] == "The payment link was sent."
+        # Nobody is to take a test link for a real one.
+        assert "test payment link" in readback and "no real money" in sent["content"]
 
         # A caller cannot have the link sent to somebody else.
         for other in ({"customer_phone": "+919800000009"}, {"customer_email": "x@example.com"}):
@@ -372,7 +376,7 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
 
 
 async def test_payment_link_with_the_users_own_keys(provider):  # noqa: F811
-    good = _basic("rzp_live_abcdef12", "own-secret-1")
+    good = _basic("rzp_live_xxxxxxxx", "own-secret-1")
 
     def handler(request):
         if request.headers["authorization"] != good:
@@ -383,15 +387,15 @@ async def test_payment_link_with_the_users_own_keys(provider):  # noqa: F811
     person = await new_person()
     async with http_client() as client:
         for fields in (
-            {"key_id": "rzp_live_abcdef12"},
-            {"key_id": "rzp_live_abcdef12", "key_secret": "wrong-secret"},
+            {"key_id": "rzp_live_xxxxxxxx"},
+            {"key_id": "rzp_live_xxxxxxxx", "key_secret": "wrong-secret"},
             {"key_id": "nonsense", "key_secret": "own-secret-1"},
             {"webhook_secret": "0123456789abcdef"},
         ):
             refused = await connect(client, person, "razorpay_links", fields, status=422)
             assert "wrong-secret" not in str(refused) and "nonsense" not in str(refused)
         done = await connect(
-            client, person, "razorpay_links", {"key_id": "rzp_live_abcdef12", "key_secret": "own-secret-1"}
+            client, person, "razorpay_links", {"key_id": "rzp_live_xxxxxxxx", "key_secret": "own-secret-1"}
         )
         assert done["account"]["settings"]["mode"] == "live" and "own-secret-1" not in str(done)
         assert (await test_connection(client, person, "razorpay_links"))["ok"] is True
@@ -399,7 +403,94 @@ async def test_payment_link_with_the_users_own_keys(provider):  # noqa: F811
             client, await new_call(person), "payment_link.create",
             {"amount_rupees": 10, "description": "Test", "customer_phone": "+919800000009"},
         )
-    assert sent["status"] == "ok"
+    assert sent["status"] == "ok" and "test" not in sent["content"]
+
+
+async def test_one_confirmation_is_one_razorpay_reference(provider):  # noqa: F811
+    """Razorpay refuses a second link with the same reference, whoever repeats the request."""
+    provider.handler = lambda request: httpx.Response(200, json=LINK)
+    person = await new_person()
+    async with http_client() as client:
+        await connect(client, person, "razorpay_links")
+        call = await new_call(person, direction="outbound")
+        for _ in range(2):
+            await run_confirmed(client, call, "payment_link.create", {"amount_rupees": 5, "description": "x"})
+    async with session_scope() as session:
+        ids = set(
+            (
+                await session.execute(
+                    select(PendingConfirmation.id).where(PendingConfirmation.call_id == call[0])
+                )
+            ).scalars()
+        )
+    assert {json.loads(r.content)["reference_id"] for r in provider.requests} == ids and len(ids) == 2
+
+
+@pytest.mark.parametrize("answer", [500, 503, 200, "read", "write", "protocol"])
+async def test_a_link_that_may_exist_is_not_called_a_failure(provider, answer):  # noqa: F811
+    errors = {"read": httpx.ReadError, "write": httpx.WriteError, "protocol": httpx.RemoteProtocolError}
+
+    def handler(request):
+        if answer in errors:
+            raise errors[answer]("x")
+        return httpx.Response(answer, text="<html>")
+
+    provider.handler = handler
+    person = await new_person()
+    async with http_client() as client:
+        await connect(client, person, "razorpay_links")
+        _, result = await run_confirmed(
+            client, await new_call(person, direction="outbound"), "payment_link.create",
+            {"amount_rupees": 5, "description": "x"},
+        )
+    assert result["status"] == "unknown" and "may have gone through" in result["content"]
+    assert len(provider.requests) == 1  # never retried
+
+
+@pytest.mark.parametrize("answer", [400, 403, 429, "connect"])
+async def test_a_link_that_was_refused_is(provider, answer):  # noqa: F811
+    def handler(request):
+        if answer == "connect":
+            raise httpx.ConnectError("x")
+        return httpx.Response(answer)
+
+    provider.handler = handler
+    person = await new_person()
+    async with http_client() as client:
+        await connect(client, person, "razorpay_links")
+        _, result = await run_confirmed(
+            client, await new_call(person, direction="outbound"), "payment_link.create",
+            {"amount_rupees": 5, "description": "x"},
+        )
+    assert result["status"] == "failed" and "may have" not in result["content"]
+
+
+async def test_the_shared_test_account_stops_at_thirty_links(provider, monkeypatch):  # noqa: F811
+    """Razorpay allows 30 test links per business in total, so all workspaces share one count."""
+    monkeypatch.setattr(get_settings(), "platform_razorpay_key_id", f"rzp_test_{uuid.uuid4().hex[:12]}")
+    monkeypatch.setattr(razorpay, "TEST_MODE_LINKS", 2)
+    args = {"amount_rupees": 5, "description": "x"}
+    people = [await new_person() for _ in range(3)]
+    async with http_client() as client:
+        calls = []
+        for person in people:
+            await connect(client, person, "razorpay_links")
+            calls.append(await new_call(person, direction="outbound"))
+        provider.handler = lambda request: httpx.Response(400)
+        for _ in range(3):  # refused by Razorpay, so it used nothing up
+            await run_confirmed(client, calls[0], "payment_link.create", args)
+        provider.handler = lambda request: httpx.Response(200, json=LINK)
+        for call in calls[:2]:
+            assert (await run_confirmed(client, call, "payment_link.create", args))[1]["status"] == "ok"
+        sent = len(provider.requests)
+        full = await run(client, calls[2], "payment_link.create", args)
+        assert full["status"] == "failed" and "used up its 30" in full["content"]  # said before the question
+        assert len(provider.requests) == sent
+
+        # Their own keys do not draw on it.
+        own = {"key_id": "rzp_test_own12345", "key_secret": "own-secret-1"}
+        await connect(client, people[2], "razorpay_links", own)
+        assert (await run_confirmed(client, calls[2], "payment_link.create", args))[1]["status"] == "ok"
 
 
 async def test_platform_live_keys_are_never_used_for_a_user(provider, monkeypatch):  # noqa: F811
@@ -415,8 +506,9 @@ async def test_platform_live_keys_are_never_used_for_a_user(provider, monkeypatc
     assert result["status"] == "failed" and provider.requests == []
 
 
-def _paid(**notes):
-    link = {"id": "plink_Exy6Kqsz1", "amount": 149950, "currency": "INR", "status": "paid", "notes": notes or None}
+def _paid(link_id=None, /, **notes):
+    link_id = link_id or f"plink_{uuid.uuid4().hex[:14]}"
+    link = {"id": link_id, "amount": 149950, "currency": "INR", "status": "paid", "notes": notes or None}
     return json.dumps({"event": "payment_link.paid", "payload": {"payment_link": {"entity": link}}}).encode()
 
 
@@ -465,7 +557,18 @@ async def test_razorpay_hook_records_a_payment_once(emitted):
         ("payment.received", person.workspace_id, call[0]),
         ("payment.received", person.workspace_id, None),
     ]
-    assert emitted[0][2]["amount_paise"] == 149950
+    assert emitted[0][2]["amount_paise"] == 149950 and emitted[0][2]["test_mode"] is True
+
+
+async def test_one_link_is_paid_once_whatever_the_event_id(emitted):
+    person = await new_person()
+    body = _paid(f"plink_{person.user_id[:8]}", voxa_workspace=person.workspace_id)
+    async with http_client() as client:
+        answers = [
+            (await _razorpay_hook(client, body, event_id=f"{person.user_id[:20]}-{n}")).json()["status"]
+            for n in range(3)
+        ]
+    assert answers == ["recorded", "duplicate", "duplicate"] and len(emitted) == 1
 
 
 async def test_a_users_own_razorpay_cannot_speak_for_another_workspace(emitted):
@@ -479,7 +582,7 @@ async def test_a_users_own_razorpay_cannot_speak_for_another_workspace(emitted):
         assert (await _razorpay_hook(client, body, hook=hook)).status_code == 401  # platform secret
         done = await _razorpay_hook(client, body, hook=hook, secret="mallorys-own-secret")
         assert done.json() == {"status": "recorded"}
-    assert [e[1] for e in emitted] == [mallory.workspace_id]
+    assert [(e[1], e[2]["test_mode"]) for e in emitted] == [(mallory.workspace_id, True)]
 
 
 async def test_a_payment_is_not_lost_while_it_cannot_be_recorded(monkeypatch):
@@ -561,9 +664,7 @@ async def test_webhook_addresses_are_checked_at_connect_and_again_at_use(endpoin
         await connect(client, person, "webhook", HOOK)
         endpoint.addresses["shop.example.com"] = ["169.254.169.254"]  # rebinding
         result = await run(client, await new_call(person), "webhook.check_order", {"order_id": "1"})
-    assert result == {
-        "status": "failed", "content": "The webhook address cannot be used.", "readback": None, "confirmation_token": None,
-    }
+    assert (result["status"], result["content"]) == ("failed", "The webhook address cannot be used.")
     assert endpoint.requests == []
 
 
@@ -593,6 +694,20 @@ async def test_webhook_failures_do_not_quote_the_server(endpoint):
             endpoint.handler = lambda request, status=status, body=body: _streamed(status, body)
             result = await run(client, call, "webhook.check_order", {"order_id": "1"})
             assert result["status"] == "failed" and "obey" not in result["content"]
+
+
+async def test_a_webhook_action_that_may_have_run_is_reported_as_such(endpoint):
+    person = await new_person()
+    async with http_client() as client:
+        await connect(client, person, "webhook", {**HOOK, "tier": "write"})
+        call = await new_call(person)
+        for status, body, outcome in (
+            (500, b"", "unknown"), (200, b"x" * 2_000_000, "unknown"), (404, b"", "failed"), (302, b"", "failed"),
+        ):
+            endpoint.handler = lambda request, status=status, body=body: _streamed(status, body)
+            _, result = await run_confirmed(client, call, "webhook.check_order", {"order_id": "1"})
+            assert result["status"] == outcome, status
+    assert len(endpoint.requests) == 4
 
 
 async def test_removing_a_webhook_removes_its_policy(endpoint):
@@ -667,7 +782,12 @@ async def test_sheets(provider):  # noqa: F811
         assert google.created == 1  # reconnecting keeps the same file
 
         row = {"values": ["Asha", "=IMPORTXML(1)"]}
-        stranger = await new_call(person, principal="third_party")
+        # With other people, only an agent whose owner allowed it.
+        closed = await new_call(person, principal="third_party")
+        refused = await run(client, closed, "sheets.append_row", row)
+        assert refused["status"] == "denied" and "has not allowed" in refused["content"]
+        plan = {"agent_config": {"third_party_tools": ["sheets.append_row"]}}
+        stranger = await new_call(person, principal="third_party", call_metadata={"plan": plan})
         readback, added = await run_confirmed(client, stranger, "sheets.append_row", row)
         assert "=IMPORTXML(1)" in readback and added["content"] == "The row was added."
         append = provider.requests[-1]
@@ -718,6 +838,16 @@ async def test_spotify(provider):  # noqa: F811
             assert words in (await run_confirmed(client, call, "spotify.play", {"query": "kun"}))[1]["content"]
         assert "no song" in (await run_confirmed(client, call, "spotify.play", {"query": "zzz"}))[1]["content"]
     assert ("spotify.play", "failed", "no_active_device") in await audit_of(person)
+
+
+async def test_spotify_is_off_and_weather_on_until_the_owner_decides(monkeypatch):
+    from core.config.settings import Settings
+
+    defaults = {name: Settings.model_fields[name].default for name in ("connector_spotify", "connector_weather")}
+    assert defaults == {"connector_spotify": False, "connector_weather": True}
+    monkeypatch.setattr(get_settings(), "connector_spotify", False)
+    monkeypatch.setattr(get_settings(), "connector_weather", False)
+    assert not {"spotify", "weather"} & {c.id for c in registry.catalog()}
 
 
 async def test_the_registered_isolation_resource_holds():

@@ -89,6 +89,8 @@ class Weather(Connector):
     id = "weather"
     name = "Weather"
     auth_kind = "none"
+    #: Open-Meteo's free service is for non-commercial use.
+    flag = "connector_weather"
     description = "Current weather and a seven-day forecast for any place."
 
     def tools(self, account=None):  # noqa: ANN001, ANN201

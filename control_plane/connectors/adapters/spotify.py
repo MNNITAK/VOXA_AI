@@ -114,6 +114,8 @@ class Pause(ConnectorTool):
 class Spotify(OAuth2Connector):
     id = "spotify"
     name = "Spotify"
+    #: Off by default: Spotify's terms restrict commercial streaming integrations.
+    flag = "connector_spotify"
     description = "Play, queue and pause music on your Spotify. Needs Spotify Premium."
     scopes = ("user-modify-playback-state", "user-read-playback-state")
     authorize_url = "https://accounts.spotify.com/authorize"

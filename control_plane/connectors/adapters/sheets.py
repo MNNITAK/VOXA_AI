@@ -39,6 +39,7 @@ class AppendRow(ConnectorTool):
     description = "Add one row to the account owner's Voxa spreadsheet in Google Sheets."
     tier = RiskTier.WRITE
     personal = False
+    third_party_opt_in = True
     returns_content = False
     parameters = {
         "type": "object",

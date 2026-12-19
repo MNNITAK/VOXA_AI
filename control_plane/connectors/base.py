@@ -72,6 +72,11 @@ class ConnectorContext:
     #: The other party's number on this call, so a tool used with a third party
     #: can be limited to that person. None on web calls and deferred runs.
     counterpart_phone: str | None = None
+    #: The same for every attempt at one confirmed action, so a provider that
+    #: takes a reference can refuse the second. None when nothing was confirmed.
+    action_id: str | None = None
+    #: Set by the executor once the tool itself has begun.
+    acting: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,8 @@ class ToolResult:
     content: str
     data: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    #: With ``ok=False``: the provider may have carried it out all the same.
+    uncertain: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,6 +133,9 @@ class ConnectorTool(ABC):
     #: True: only the account's owner may use it. False also lets an agent use
     #: it while talking to somebody else (§7.3 step 1).
     personal: bool = True
+    #: With ``personal=False``: an agent may use it with somebody else only if
+    #: its ``third_party_tools`` names it.
+    third_party_opt_in: bool = False
     #: The result can contain text written by others. Once such a result is in
     #: a call, ``auto`` no longer applies to ``write`` and above, so injected
     #: text cannot act without the caller's yes. Set False only for tools whose
@@ -133,6 +143,9 @@ class ConnectorTool(ABC):
     returns_content: bool = True
     #: Uses per workspace and day, for tools that spend platform credentials.
     daily_quota: int | None = None
+    #: A limit that all workspaces share and that never resets:
+    #: ``(key, limit, what to tell the caller once it is reached)``.
+    shared_limit: tuple[str, int, str] | None = None
 
     def readback(self, args: dict[str, Any]) -> str | None:
         """The sentence read to the caller before a ``write``+ tool runs.

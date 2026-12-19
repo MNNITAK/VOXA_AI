@@ -97,8 +97,11 @@ async def consume(
     tool_name: str,
     args: dict[str, Any],
     now: datetime,
-) -> bool:
-    """Use up a confirmed token for exactly this action. Atomic: it works once."""
+) -> str | None:
+    """Use up a confirmed token for exactly this action. Atomic: it works once.
+
+    Returns the confirmation's id, or None when the token does not fit.
+    """
     stmt = (
         update(PendingConfirmation)
         .where(
@@ -111,4 +114,4 @@ async def consume(
         .returning(PendingConfirmation.id)
         .execution_options(synchronize_session=False)
     )
-    return (await session.execute(stmt)).scalar_one_or_none() is not None
+    return (await session.execute(stmt)).scalar_one_or_none()
