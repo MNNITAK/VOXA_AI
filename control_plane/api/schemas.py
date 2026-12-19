@@ -20,6 +20,10 @@ class AgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = ""
     config: AgentConfig
+    #: False: saved, but taking no calls until it is switched on.
+    is_active: bool = True
+    #: Any string of the client's. The same one again answers with the agent it made.
+    request_key: str | None = Field(default=None, min_length=8, max_length=100)
 
 
 class AgentUpdate(BaseModel):

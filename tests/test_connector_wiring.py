@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from control_plane.connectors import compile as compiler
-from control_plane.connectors.adapters.voxa_personal import VoxaPersonal
+from control_plane.connectors import registry
 from control_plane.db.models import Call
 from tests.db import system_session
 from control_plane.security.pin import hash_pin
@@ -29,14 +29,17 @@ from worker.bridge import QUICK_TIMEOUT_S, TOOL_TIMEOUT_S, ControlPlaneClient, C
 # --------------------------------------------------------------------------- #
 
 
-#: Everybody has the assistant's own tools, without connecting anything.
-OWN = {tool.name for tool in VoxaPersonal().tools()}
+#: Every workspace has them, so they say nothing about the accounts tested here.
+OURS = {t.name for c in registry.CONNECTORS.values() if c.internal and c.built for t in c().tools()}
 
 
 async def _compiled(person, config=None, **call) -> list[dict]:
     call_id, _ = await new_call(person, **call)
     async with system_session() as session:
-        return await compiler.tool_configs(session, await session.get(Call, call_id), config or AgentConfig(name="A"))
+        configs = await compiler.tool_configs(
+            session, await session.get(Call, call_id), config or AgentConfig(name="A")
+        )
+    return [c for c in configs if c["name"] not in OURS]
 
 
 async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
@@ -47,8 +50,8 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     await add_account(other, "spotify", auth_kind="oauth")
 
     everything = await _compiled(person)
-    owner = [c for c in everything if c["name"] not in OWN]
-    assert len(everything) - len(owner) == len(OWN)
+    owner = [c for c in everything if c["name"] not in OURS]
+    assert len(everything) - len(owner) == len(OURS)
     assert [c["name"] for c in owner] == [
         "telegram.send_message", "weather.forecast", "confirm_action", "request_pin",
     ]
@@ -57,7 +60,9 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     assert send["json_schema"]["properties"]["text"]["maxLength"] == 500
     assert "4711" not in json.dumps(owner)  # no credential reaches the plan
 
-    stranger = await _compiled(person, principal="third_party")
+    assert await _compiled(person, principal="third_party") == []  # nothing until the owner says so
+    chosen = AgentConfig(name="A", third_party_tools=["weather.forecast", "telegram.send_message"])
+    stranger = await _compiled(person, chosen, principal="third_party")
     assert [c["name"] for c in stranger] == ["weather.forecast"]
     assert await _compiled(await new_person(), principal="unknown") == []
 

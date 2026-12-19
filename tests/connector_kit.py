@@ -20,7 +20,7 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from control_plane.api import deps  # noqa: E402
 from control_plane.api.deps import TenantScope  # noqa: E402
@@ -29,6 +29,7 @@ from control_plane.connectors import http as provider_http  # noqa: E402
 from control_plane.db.models import (  # noqa: E402
     Call,
     ConnectorAccount,
+    RateLimit,
     ToolAudit,
     User,
     UserProfile,
@@ -63,6 +64,14 @@ async def ready() -> None:
     if not _db_ready:
         await init_db()
         _db_ready = True
+
+
+@pytest.fixture(autouse=True)
+async def no_links_today():
+    """Every test sends to the same number, which may have three links a day."""
+    await ready()
+    async with system_session() as session:
+        await session.execute(delete(RateLimit).where(RateLimit.key.startswith("link-to:")))
 
 
 async def new_person(*, pin_hash: str | None = None, profile: bool = True, **fields) -> Person:

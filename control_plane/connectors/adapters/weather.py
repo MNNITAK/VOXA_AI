@@ -26,6 +26,7 @@ class Forecast(ConnectorTool):
     description = "Weather now and the forecast for a city or town, for today or up to six days ahead."
     tier = RiskTier.READ
     personal = False
+    third_party_opt_in = True
     parameters = {
         "type": "object",
         "properties": {
