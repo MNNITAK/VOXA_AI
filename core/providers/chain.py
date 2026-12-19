@@ -307,6 +307,16 @@ class ProviderChainRuntime(Generic[P]):
             return self.chain.links[idx].provider
         return links[0].provider
 
+    def advance(self) -> None:
+        """Serve from the next link on; after the last one, start over.
+
+        For a link that accepts connections and then drops them: to
+        :meth:`execute` each of those looks like a success.
+        """
+        serving = self._pinned if self._pinned is not None else 0
+        later = [i for i, link in enumerate(self.chain.links) if link.enabled and i > serving]
+        self._pinned = later[0] if later else None
+
     def reset_stickiness(self) -> None:
         """Un-pin so the next call retries the primary. Called between calls."""
         self._pinned = None

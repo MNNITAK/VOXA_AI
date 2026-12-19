@@ -186,6 +186,18 @@ async def _resolve_a_name(port):
     socket.getaddrinfo("localhost", port)
 
 
+async def _resolve_a_name_the_old_way(port):
+    import socket
+
+    socket.gethostbyname("localhost")
+
+
+async def _resolve_a_name_the_other_old_way(port):
+    import socket
+
+    socket.gethostbyname_ex("localhost")
+
+
 async def _send_a_datagram(port):
     import socket
 
@@ -200,6 +212,8 @@ LEAKS = [
     _connect_while_another_task_may,
     _connect_after_the_block_that_allowed_it,
     _resolve_a_name,
+    _resolve_a_name_the_old_way,
+    _resolve_a_name_the_other_old_way,
     _send_a_datagram,
 ]
 
@@ -216,7 +230,7 @@ def test_other_ways_out_are_blocked_too(leak):
 def test_real_io_covers_the_task_and_its_threads_and_the_guard_goes_away():
     import socket
 
-    before = socket.getaddrinfo
+    before = (socket.getaddrinfo, socket.gethostbyname, socket.gethostbyname_ex)
     with socket.create_server(("127.0.0.1", 0)) as server:
         port = server.getsockname()[1]
 
@@ -227,7 +241,8 @@ def test_real_io_covers_the_task_and_its_threads_and_the_guard_goes_away():
 
         run_virtual(main)
         _dial_out(port)
-    assert socket.getaddrinfo is before and "connect" not in vars(socket.socket)
+    assert (socket.getaddrinfo, socket.gethostbyname, socket.gethostbyname_ex) == before
+    assert "connect" not in vars(socket.socket)
 
 
 def test_deadlocks_and_endless_calls_fail_instead_of_hanging(monkeypatch):
@@ -524,20 +539,17 @@ def test_production_code_never_names_the_simulator():
 
 
 # --------------------------------------------------------------------------- #
-#  Engine gaps the harness found. Owned by W0-4. Strict: when the engine is fixed
-#  these fail until the marker is removed.
+#  Regressions: engine bugs this harness found.
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(strict=True, reason="aclose() from the monitor loop awaits itself and never finishes")
-def test_known_engine_gap_silence_hangup_closes_the_session():
+def test_silence_hangup_closes_the_session():
     result = run_virtual(lambda: call([Silence(600)]).run())
     assert result.of_type(EventType.SILENCE_TIMEOUT)
     assert result.of_type(EventType.SESSION_ENDED)
 
 
-@pytest.mark.xfail(strict=True, reason="barge-in is ignored once synthesis has finished, though audio is still playing")
-def test_known_engine_gap_barge_in_while_the_buffer_drains():
+def test_barge_in_while_the_buffer_drains():
     long_answer = "Our premium plan includes unlimited calls, a dedicated manager and weekly analytics for everyone."
     result = run_virtual(
         lambda: call(
@@ -549,8 +561,7 @@ def test_known_engine_gap_barge_in_while_the_buffer_drains():
     assert result.of_type(EventType.USER_INTERRUPTED_AGENT)
 
 
-@pytest.mark.xfail(strict=True, reason="a backchannel is not a barge-in, but it still commits a turn and cuts the agent off")
-def test_known_engine_gap_backchannel_does_not_cut_the_agent():
+def test_backchannel_does_not_cut_the_agent():
     result = run_virtual(
         lambda: call(
             ["When are you open?", Interrupt("haan", after_s=1.0), Silence(4), HangUp()],
@@ -560,8 +571,20 @@ def test_known_engine_gap_backchannel_does_not_cut_the_agent():
     assert result.agent_said("on every weekday")
 
 
-@pytest.mark.xfail(strict=True, reason="a turn committed inside the VAD hangover reports the previous turn's speech end")
-def test_known_engine_gap_endpoint_metric_is_this_turns():
+def test_endpoint_metric_is_this_turns():
     lines = ["Hello there.", "What are your opening hours on weekdays?", "Can I come on Thursday at four?"]
     result = run_virtual(call([*lines, HangUp()]).run)
     assert all(turn["endpoint_ms"] < 2_000 for turn in result.metrics["turn_detail"])
+
+
+def test_an_agent_ended_call_whose_session_never_closes_fails():
+    from core.engine.session import VoiceSession
+
+    def never_closes(session: VoiceSession, _line) -> None:
+        emit = session.events.emit
+        session.events.emit = lambda kind, *a, **kw: (
+            None if kind is EventType.SESSION_ENDED else emit(kind, *a, **kw)
+        )
+
+    with pytest.raises(AssertionError, match="never finished closing"):
+        run_virtual(lambda: call([Silence(600)], on_session=never_closes).run())

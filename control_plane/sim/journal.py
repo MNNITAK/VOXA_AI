@@ -137,6 +137,8 @@ class MemoryJournal:
     async def record_sip_outcome(
         self, *, answered: bool, sip_call_id: str | None, call_status: str, sip_status_code: int | None
     ) -> None:
+        if "record_sip_outcome" in self.steps:
+            raise JournalViolation("the dialer recorded the SIP outcome twice")
         self.steps.append("record_sip_outcome")
         if self.state in (AttemptState.ANSWERED, AttemptState.ENDED):
             return  # the worker reported first

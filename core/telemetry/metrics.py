@@ -109,6 +109,8 @@ class CallMetrics:
         self.ended_at: float | None = None
         self.turns: list[TurnMetrics] = []
         self.cost = CostBreakdown()
+        #: Audio streamed to STT, which is what providers bill.
+        self.stt_audio_s = 0.0
         self.telephony_rate = (
             telephony_rate_per_minute
             if telephony_rate_per_minute is not None
@@ -149,6 +151,7 @@ class CallMetrics:
         self.cost.tts += pricing.cost(Usage(characters=characters))
 
     def add_stt_cost(self, audio_seconds: float, pricing: Pricing) -> None:
+        self.stt_audio_s += audio_seconds
         self.cost.stt += pricing.cost(Usage(audio_seconds=audio_seconds))
 
     def finalise(self) -> None:
@@ -194,6 +197,7 @@ class CallMetrics:
                 "prompt": sum(t.usage.prompt_tokens for t in self.turns),
                 "completion": sum(t.usage.completion_tokens for t in self.turns),
             },
+            "stt_audio_s": round(self.stt_audio_s, 2),
             "cost": self.cost.to_dict(),
             "turn_detail": [t.to_dict() for t in self.turns],
         }

@@ -22,7 +22,7 @@ from control_plane.tenancy.scope import with_scope
 from core.briefs.contract import BriefConstraints
 from core.briefs.plan import CallPlan
 from core.config.enums import CallStatus
-from core.config.schemas import AgentConfig
+from core.config.schemas import AgentConfig, merge_variables
 from core.sim.agent import AgentBrain
 from core.sim.call import SimCall, SimResult
 from core.sim.caller import Caller
@@ -51,7 +51,7 @@ def sim_worker(brain: AgentBrain, caller: Caller, **sim_kwargs: Any) -> Worker:
             update={
                 "first_message": plan.first_message or config.first_message,
                 "max_call_duration_s": min(config.max_call_duration_s, plan.max_duration_s),
-                "variables": {**config.variables, **plan.variables},
+                "variables": merge_variables(config.variables, plan.variables),
             }
         )
         return await SimCall(
@@ -60,7 +60,10 @@ def sim_worker(brain: AgentBrain, caller: Caller, **sim_kwargs: Any) -> Worker:
             caller,
             call_id=plan.call_id,
             phone_number=plan.phone,
-            metadata=plan.metadata,
+            direction=plan.direction,
+            metadata={"timezone": plan.timezone, **plan.metadata},
+            extra_context=plan.extra_context,
+            first_message_interruptible=plan.first_message is None or plan.first_message_interruptible,
             answered=room.answered,
             **sim_kwargs,
         ).run()
@@ -131,8 +134,21 @@ async def run_headless_call(
             return HeadlessResult(decision)
 
         journal = journal or MemoryJournal.for_permit(decision.permit, clock=clock)
-        fake.staff(plan.call_id, sim_worker(brain, caller, **sim_kwargs))
+        worker = sim_worker(brain, caller, **sim_kwargs)
+        failures: list[Exception] = []
+
+        async def watched(room: FakeRoom) -> SimResult:
+            try:
+                return await worker(room)
+            except Exception as exc:
+                failures.append(exc)
+                raise
+
+        fake.staff(plan.call_id, watched)
         dispatch = await place_call(decision.permit, plan, journal, clock=clock)
+        if failures:
+            # Also when nobody picked up: the room, and the task with it, is gone then.
+            raise failures[0]
 
         room = fake.room_for(plan.call_id)
         conversation: SimResult | None = None

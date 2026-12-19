@@ -20,6 +20,7 @@ from core.sim.agent import AgentBrain
 from core.sim.caller import Caller
 from core.sim.line import FRAME_S, Latency, SimLine, registered
 from core.sim.providers import SIM_CREDENTIALS, with_sim_providers
+from core.sim.vtime import wait_until
 
 EndedBy = Literal["caller", "agent"]
 
@@ -35,23 +36,6 @@ def sim_agent_config(**overrides: Any) -> AgentConfig:
             **overrides,
         }
     )
-
-
-async def _unstick_monitor(session: VoiceSession) -> None:
-    """Free a session whose monitor loop is waiting for itself.
-
-    When the engine hangs up from its monitor loop (caller silence, maximum
-    duration), ``aclose()`` cancels and gathers that same task and never
-    returns. Nothing here changes what the call did; it only lets the loop
-    close. Remove once ``aclose()`` skips the current task
-    (``test_known_engine_gap_*`` in ``tests/test_sim.py``).
-    """
-    await asyncio.sleep(0.05)
-    task = session._monitor_task
-    waiter = getattr(task, "_fut_waiter", None)
-    if task is not None and not task.done() and task in getattr(waiter, "_children", ()):
-        asyncio.Future.cancel(waiter)
-        await asyncio.wait({task})
 
 
 @dataclass
@@ -122,12 +106,15 @@ class SimCall:
         phone_number: str = "+919800000001",
         direction: str = "outbound",
         metadata: dict[str, Any] | None = None,
+        extra_context: str | None = None,
+        first_message_interruptible: bool = True,
         latency: Latency | None = None,
         tools: dict[str, ToolHandler] | None = None,
         connector_dispatcher: ConnectorDispatcher | None = None,
         on_session: Callable[[VoiceSession, SimLine], None] | None = None,
         analyse: bool = True,
         answered: asyncio.Event | None = None,
+        ring_s: float = 0.0,
     ) -> None:
         self.call_id = call_id or str(uuid.uuid4())
         self.config = config
@@ -135,6 +122,8 @@ class SimCall:
         self.phone_number = phone_number
         self.direction = direction
         self.metadata = metadata or {}
+        self.extra_context = extra_context
+        self.first_message_interruptible = first_message_interruptible
         self.tools = tools or {}
         self.connector_dispatcher = connector_dispatcher
         #: Called before the session starts; install guards, DTMF handlers
@@ -143,8 +132,9 @@ class SimCall:
         self.analyse = analyse
         #: Set when the callee picks up. The session starts at once, as the
         #: worker's does, but no caller and no inbound audio exist until then.
-        #: None means the line is already up.
+        #: None means the line is already up, or rings for ``ring_s`` first.
         self.answered = answered
+        self.ring_s = ring_s
         self.line = SimLine(self.call_id, brain, latency or Latency())
 
     async def run(self) -> SimResult:
@@ -160,6 +150,9 @@ class SimCall:
                 phone_number=self.phone_number,
                 metadata=self.metadata,
                 direction=self.direction,
+                extra_context=self.extra_context,
+                first_message_interruptible=self.first_message_interruptible,
+                await_answer=self.direction == "outbound",
             )
             for name, handler in self.tools.items():
                 session.tools.register(name, handler)
@@ -171,7 +164,12 @@ class SimCall:
             answered = self.answered
             if answered is None:
                 answered = asyncio.Event()
-                answered.set()
+                if self.ring_s:
+                    asyncio.get_running_loop().call_later(self.ring_s, answered.set)
+                else:
+                    answered.set()
+                    session.mark_answered()  # before any audio, as on a line that is already up
+            line.on("sip_dtmf_received", lambda _event: session.note_keypress())
             while_ringing: list[Event] = []
 
             def unheard(event: Event) -> None:
@@ -183,6 +181,7 @@ class SimCall:
 
             async def talk() -> None:
                 await answered.wait()
+                session.mark_answered()
                 await self.caller.run(session, line)
 
             media = asyncio.create_task(self._media(session, line, answered), name="sim-media")
@@ -223,7 +222,10 @@ class SimCall:
         await session.start()
         while session.state.value != "ended":
             await asyncio.sleep(0.05)
-        await _unstick_monitor(session)
+        closed = await wait_until(
+            lambda: any(e.type is EventType.SESSION_ENDED for e in session.events.history()), timeout_s=5.0
+        )
+        assert closed, "the agent ended the call, but the session never finished closing"
 
     @staticmethod
     async def _media(session: VoiceSession, line: SimLine, answered: asyncio.Event) -> None:

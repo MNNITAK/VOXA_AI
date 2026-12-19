@@ -71,6 +71,12 @@ class EventType(StrEnum):
     LATENCY_SAMPLE = "metrics.latency"
     USAGE_SAMPLE = "metrics.usage"
     SILENCE_TIMEOUT = "call.silence_timeout"
+    #: The callee picked up (outbound), or the first caller audio arrived.
+    CALL_ANSWERED = "call.answered"
+    #: A non-interruptible first message was played to its end (ARCHITECTURE §6.4).
+    DISCLOSURE_COMPLETED = "disclosure.completed"
+    #: PIN capture hit the engine's own time limit; the caller is heard again.
+    PIN_CAPTURE_EXPIRED = "pin_capture.expired"
     CALL_TRANSFERRED = "call.transferred"
     CALL_ENDED_BY_AGENT = "call.ended_by_agent"
 
