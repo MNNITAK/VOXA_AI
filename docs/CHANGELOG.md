@@ -4,6 +4,25 @@ Newest first.
 
 ## Unreleased
 
+### Added (F6 dashboard shell)
+- dashboard: new shell driven by `lib/nav.ts`, with Voxa Personal, Voxa
+  Business, Account and Admin sections, and a drawer menu on small screens.
+  Pages not built yet say so.
+- dashboard: English and Hindi interface (next-intl). Menu, home, usage,
+  sign-in and page headings are translated; the inside of older pages is not.
+- dashboard: home page with first steps ticked from real data, and
+  `/account/usage`, which shows limits once `GET /usage` exists.
+- dashboard: "+91 numbers only in this beta" on the landing page and wherever a
+  number is typed. Times name the browser's time zone.
+
+### Changed (F6 dashboard shell)
+- dashboard: a failed request shows an error with a retry, not an empty list.
+- dashboard: dialogs hold keyboard focus, and form labels name their fields.
+- dashboard: sign-up leads to the home page. The plan and payment steps and the
+  made-up trial balance are removed; samples on the landing page are labelled.
+- dashboard: Manrope is in the repository, so builds do not need Google.
+- ci: dashboard lint failures now fail the build.
+
 ### Changed (W0-2 secure access)
 - **Breaking, deploy together:** the control plane and the worker must be the
   same version. LiveKit job metadata is now only `{call_id, call_token}`; the

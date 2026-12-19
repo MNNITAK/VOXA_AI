@@ -734,7 +734,13 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   - **Business:** Leads, Calls, Scheduled calls (with a "self-demo" toggle), Agents, Knowledge, Numbers, Live monitor, Analytics, Integrations.
   - **Account:** Usage & limits, Compliance, Export my data, Delete account.
   - **Admin:** Users & approvals, DIDs & registration, Global pools & kill switch, Providers & keys, Platform DNC, Health.
-- i18n with next-intl (en, hi).
+  - The pages that predate this list keep a place in it: Contacts, Campaigns and Voices under Business; Logs and System settings under Admin.
+- `lib/nav.ts` is the single source for the menu. An item with `status: "planned"` opens an honest "coming soon" page from the catch-all `app/[...slug]`. To ship a page, add `app/<href>/page.tsx` (it wins over the catch-all) and set the status to `existing`.
+- The menu shows Admin when `GET /me` says `user.is_platform_admin`, or on a local API with sign-in off. The API enforces access either way.
+- The shapes the dashboard expects from `GET /me` and `GET /usage` are `Me` and `Usage` in `dashboard/lib/types.ts`.
+- i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both files in `dashboard/messages/` must have the same keys; the type check enforces it.
+- Times are shown and entered in the browser's time zone. No endpoint takes that zone yet, so `workspaces.timezone` is not filled from it.
+- The sign-up steps that sold plans (`/start/buy`, `/start/index`) are gone: the beta has no billing. They redirect to `/`.
 
 ---
 
