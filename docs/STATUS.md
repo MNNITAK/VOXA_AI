@@ -20,7 +20,7 @@ merged (to `integration`), blocked.
 | F1 public access | `feat/f1-public-access` | merged | 1002 tests, GitHub and Stack green; deploy needs the owner to approve |
 | F4 connectors | `feat/f4-connector-framework` | merged | 1659 tests, GitHub green; live-call tests switch on when W0-4 merges; Calendar, Gmail and Contacts are wave 2 |
 | F6 dashboard shell | `feat/f6-dashboard-shell` | merged | 841 tests and GitHub green; contact address for /legal needed from the owner |
-| F2 scheduler | `feat/f2-scheduler` | in progress | |
-| F3 compliance gate | `feat/f3-compliance-gate` | in progress | |
-| F5 briefs and events | `feat/f5-briefs-events` | in progress | |
+| F2 scheduler | `feat/f2-scheduler` | changes required | no double ring; recurrence loop, reserve and fairness being fixed |
+| F3 compliance gate | `feat/f3-compliance-gate` | in review | 1863 tests; default daily pools must drop below the phone balance |
+| F5 briefs and events | `feat/f5-briefs-events` | merged | 1886 tests, GitHub green; before public sign-up: fair job queue, dead-event replay, cap on nested actions (`fix/f5-followups`) |
 | Vobiz inbound | — | blocked | needs Vobiz call log (HUMAN_TODO) |

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -15,18 +14,17 @@ import httpx  # noqa: E402
 import pytest  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from control_plane import briefs  # noqa: E402
 from control_plane.briefs import lifecycle  # noqa: E402
 from control_plane.compliance import disclosure, signals, suppression  # noqa: E402
 from control_plane.compliance.gate import ReasonCode  # noqa: E402
 from control_plane.db.models import (  # noqa: E402
     Call, CallBrief, ComplianceAudit, ConsentRecord, DncEntry, DndRegistry, PlatformDnc,
 )
+from control_plane.db.models import Event as StoredEvent  # noqa: E402
 from control_plane.db.session import session_scope  # noqa: E402
 from control_plane.services.plans import with_call_rules  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.queries import require_scoped  # noqa: E402
-from control_plane.tenancy.scope import require_tenant_scope  # noqa: E402
 from core.briefs.contract import AttemptState  # noqa: E402
 from core.config.schemas import AgentConfig, ToolConfig  # noqa: E402
 from core.config.settings import get_settings  # noqa: E402
@@ -138,21 +136,7 @@ async def say(world, call_id: str, *, confirmed: bool, question: str = EN, reply
         return await suppression.opt_out(call_id, confirmed=confirmed, question=question, reply=reply, now=NOW)
 
 
-async def test_a_confirmed_opt_out_stops_everybody(worlds, monkeypatch):
-    closed, events = [], []
-
-    async def on_closed(session, brief, *, now):
-        closed.append((brief.id, brief.status, require_tenant_scope().workspace_id))
-
-    async def emit(session, type, **_):
-        events.append((str(type), require_tenant_scope().workspace_id))
-
-    # TEMPORARY(F5): stands in for briefs.completion and the outbox.
-    completion = SimpleNamespace(closed=on_closed)
-    monkeypatch.setitem(sys.modules, "control_plane.briefs.completion", completion)
-    monkeypatch.setattr(briefs, "completion", completion, raising=False)
-    monkeypatch.setattr(signals, "emit", emit)
-
+async def test_a_confirmed_opt_out_stops_everybody(worlds):
     here, there = worlds
     phone = number()
     assert (await here.ask(phone, state=AttemptState.ANSWERED)).allowed
@@ -176,10 +160,18 @@ async def test_a_confirmed_opt_out_stops_everybody(worlds, monkeypatch):
     assert (ended.status, ended.ended_reason) == ("canceled", "opted_out")
     audits = {a.brief_id: a.actor for a in await rows(ComplianceAudit, phone) if a.kind == "opt_out"}
     assert audits == {theirs: "system:opt_out", queued: "system:opt_out"}
-    assert sorted(closed) == sorted([
-        (theirs, "cancelled", there.workspace_id), (queued, "cancelled", here.workspace_id),
+    async with system_session() as session:
+        found = await session.execute(
+            select(StoredEvent.type, StoredEvent.subject_id, StoredEvent.workspace_id).where(
+                StoredEvent.workspace_id.in_([here.workspace_id, there.workspace_id]),
+                StoredEvent.type.in_(["brief.cancelled", "opt_out.recorded"]),
+            )
+        )
+        events = sorted(map(tuple, found))
+    assert events == sorted([
+        ("brief.cancelled", theirs, there.workspace_id), ("brief.cancelled", queued, here.workspace_id),
+        ("opt_out.recorded", call_id, here.workspace_id),
     ])
-    assert events == [("opt_out.recorded", here.workspace_id)]
 
     for world in worlds:
         decision = await world.ask(phone)

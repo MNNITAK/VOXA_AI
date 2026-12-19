@@ -4,7 +4,7 @@ Two ceilings apply to everything that costs money: what one workspace may spend
 in a day, and what the platform may spend in a day from the same pool. Both are
 read from ``usage_ledger``.
 
-**Reserve first.** Whoever wants to spend takes :func:`lock_spending`, asks
+**Reserve first.** Whoever wants to spend takes :func:`~control_plane.db.locks.lock_lines`, asks
 :func:`remaining` and writes its estimate to the ledger in the same transaction.
 The next one waits for that commit and then sees the estimate, so requests made
 at the same moment cannot share the last cent. The actual cost replaces the
@@ -70,22 +70,6 @@ class Remaining:
     usd: float
     global_calls: float
     pool_usd: float
-
-
-# --------------------------------------------------------------------------- #
-#  Locks
-# --------------------------------------------------------------------------- #
-
-
-async def advisory_lock(session: AsyncSession, key: str) -> None:
-    """Held until the transaction ends. Taking it again is harmless."""
-    await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
-
-
-async def lock_spending(session: AsyncSession, workspace_id: str) -> None:
-    """The first two locks of §6.1. Everybody takes them in this order, or deadlocks."""
-    await advisory_lock(session, "global")
-    await advisory_lock(session, f"ws:{workspace_id}")
 
 
 # --------------------------------------------------------------------------- #
@@ -190,7 +174,7 @@ async def remaining(
     at: datetime,
     leave_out: str | None = None,
 ) -> Remaining:
-    """What ``workspace_id`` may still use today. Only final under :func:`lock_spending`."""
+    """What ``workspace_id`` may still use today. Only final under :func:`~control_plane.db.locks.lock_lines`."""
     caps = await workspace_caps(session, workspace_id, pool)
     own = {"workspace_id": workspace_id, "pool": pool, "at": at, "leave_out": leave_out}
 
@@ -266,12 +250,10 @@ __all__ = [
     "BudgetExceeded",
     "Caps",
     "Remaining",
-    "advisory_lock",
     "affordable_seconds",
     "call_cost",
     "flag",
     "limit",
-    "lock_spending",
     "pool_limits",
     "release",
     "remaining",

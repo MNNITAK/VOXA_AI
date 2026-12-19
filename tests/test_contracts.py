@@ -236,8 +236,6 @@ async def test_legacy_launch_is_audited(client):
     "method,path",
     [
         ("GET", f"{API}/account/export"),
-        ("POST", f"{API}/briefs"),
-        ("GET", f"{API}/briefs/abc/attempts"),
         ("GET", f"{API}/personal/profile"),
         ("GET", f"{API}/admin/users"),
     ],

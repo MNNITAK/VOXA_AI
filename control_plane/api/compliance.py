@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.api.deps import AdminScope, Scope, WorkerCall, require_call
 from control_plane.compliance import costguard, disclosure, suppression
 from control_plane.compliance.gate import DialRequest, can_transfer, preview_dial
+from control_plane.db.locks import lock_lines
 from control_plane.db.models import ComplianceAudit, ConsentRecord, DncEntry, PlatformDnc, Workspace
 from control_plane.db.session import get_session, session_scope
 from control_plane.metering import pools
@@ -352,7 +353,7 @@ async def get_pools(session: AsyncSession = Depends(get_session)) -> PoolsOut:
 @admin_router.put("/pools", response_model=PoolsOut)
 async def set_pools(payload: PoolsIn, session: AsyncSession = Depends(get_session)) -> PoolsOut:
     """Change the daily budgets, from now on and until changed again."""
-    await pools.advisory_lock(session, "global")
+    await lock_lines(session)
     limits = {str(pool): limit for pool, limit in (await pools.pool_limits(session)).items()}
     limits |= payload.model_dump(exclude_none=True)
     await costguard.set_flag(session, pools.POOLS_FLAG, limits, at=system_clock.now())
@@ -481,7 +482,7 @@ async def add_platform_dnc(
 ) -> PlatformDnc:
     """Stop all calls to a number, and cancel the planned ones."""
     phone, now = _number(payload.phone), system_clock.now()
-    await pools.advisory_lock(session, f"phone:{phone}")
+    await lock_lines(session)
     await suppression.block_platform(session, phone, source="admin", now=now)
     await session.commit()
     await suppression.cancel_everywhere(phone, now=now)

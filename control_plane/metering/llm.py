@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import decrypt
+from control_plane.db.locks import lock_lines
 from control_plane.db.models import PLATFORM_WORKSPACE_ID, Credential, UsageLedger
 from control_plane.db.session import session_scope
 from control_plane.metering import pools
@@ -220,7 +221,7 @@ class MeteredLLM:
         workspace_id, now = self.charged_workspace_id, self.clock.now()
         pool = UsagePool(self.pool)
         async with session_scope() as session:
-            await pools.lock_spending(session, workspace_id)
+            await lock_lines(session)
             left = await pools.remaining(
                 session, workspace_id=workspace_id, pool=pool, at=now, leave_out=request_id
             )

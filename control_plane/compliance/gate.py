@@ -34,6 +34,7 @@ from control_plane.compliance import costguard
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.permit import DialPermit, issue_permit
 from control_plane.compliance.signals import notify
+from control_plane.db.locks import lock_for_dial, lock_lines
 from control_plane.db.models import (
     Agent,
     BriefAttempt,
@@ -266,8 +267,7 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
     if require_tenant_scope().workspace_id != req.workspace_id:
         raise ValueError("can_dial() must run in the scope of the workspace that calls")
     await session.flush()
-    await pools.lock_spending(session, req.workspace_id)
-    await pools.advisory_lock(session, f"phone:{req.phone}")
+    await lock_for_dial(session, workspace_id=req.workspace_id, phone=req.phone)
 
     found = await _checked(session, req)
     permit = None
@@ -886,7 +886,7 @@ async def can_transfer(
         raise ValueError("can_transfer() must run in the scope of the call's workspace")
     call_id, agent_id, workspace_id = call.id, call.agent_id, call.workspace_id
     await session.flush()
-    await pools.lock_spending(session, workspace_id)
+    await lock_lines(session)
 
     found = _Findings()
     number: str | None = None
@@ -982,7 +982,6 @@ async def _check_transfer(
     if await costguard.dialing_paused(session):
         found.block("dialing", ReasonCode.DIALING_PAUSED)
         return None
-    await pools.advisory_lock(session, f"phone:{number}")
     req = DialRequest(
         call_id=call_id, attempt_id=None, phone=number, caller_id_number_id=None, requested_purpose="service",
         self_demo=False, workspace_id=workspace_id, user_id=None, agent_id=agent_id, brief_id=None,

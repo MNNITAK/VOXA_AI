@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.compliance.signals import notify
+from control_plane.db.locks import lock_lines
 from control_plane.db.models import BriefAttempt, Call, SystemFlag, UsageLedger, Workspace
 from control_plane.events.types import EventType
 from control_plane.metering import pools
@@ -176,7 +177,7 @@ async def admit_web_call(session: AsyncSession, *, call_id: str, seconds: int, n
     """Book a browser call, or raise :class:`BudgetExceeded`. Returns how long it may last."""
     workspace_id = require_tenant_scope().workspace_id
     await session.flush()
-    await pools.lock_spending(session, workspace_id)
+    await lock_lines(session)
     workspace = (
         await session.execute(select(Workspace).where(Workspace.id == workspace_id))
     ).scalar_one_or_none()

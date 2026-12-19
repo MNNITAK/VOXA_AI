@@ -17,14 +17,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs import lifecycle
+from control_plane.briefs import completion, lifecycle
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.gate import GATE_VERSION, ReasonCode
-from control_plane.compliance.signals import brief_closed, notify
+from control_plane.compliance.signals import notify
 from control_plane.db.models import Call, CallBrief, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
+from control_plane.db.locks import lock_lines
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
-from control_plane.metering import pools
 from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.queries import get_scoped, require_scoped
 from control_plane.tenancy.scope import system_scope, with_scope
@@ -51,12 +51,12 @@ async def opt_out(call_id: str, *, confirmed: bool, question: str, reply: str, n
     """
     sure = confirmed and optout.is_question(question) and optout.agrees(reply)
     async with session_scope() as session:
+        # A dial being decided at this moment is either before this or sees it.
+        await lock_lines(session)
         call = await require_scoped(session, Call, call_id, for_update=True)
         phone, workspace_id = call.phone_number or "", call.workspace_id
         if call.direction == CallDirection.WEB or not _E164.fullmatch(phone):
             raise NoNumber("this call has no phone number")
-        # A dial being decided at this moment is either before this or sees it.
-        await pools.advisory_lock(session, f"phone:{phone}")
         if await _withdrawn_on(session, call_id):
             return True
         if not sure:
@@ -181,11 +181,11 @@ async def consent_again(call_id: str, *, question: str, reply: str, now: datetim
     if not question.strip() or affirm.classify(reply) is not affirm.Answer.YES:
         return False
     async with session_scope() as session:
+        await lock_lines(session)
         call = await require_scoped(session, Call, call_id, for_update=True)
         phone = call.phone_number or ""
         if call.direction != CallDirection.INBOUND or not _E164.fullmatch(phone):
             raise NoNumber("only somebody who calls us can take an opt-out back")
-        await pools.advisory_lock(session, f"phone:{phone}")
         session.add(
             ConsentRecord(
                 workspace_id=call.workspace_id, phone=phone, contact_id=call.contact_id, kind="marketing",
@@ -238,7 +238,7 @@ async def _cancel(brief_id: str, phone: str, now: datetime) -> bool:
         brief.status, brief.cancelled_at, brief.completed_at = BriefStatus.CANCELLED, now, now
         brief.failure_reason = OPTED_OUT.upper()
         await session.flush()
-        await brief_closed(session, brief, now=now)
+        await completion.closed(session, brief, now=now)
         for call in calls:
             # One the dialer has taken sees the cancelled brief and stops by itself.
             if call is not None and call.attempt_id is None:
