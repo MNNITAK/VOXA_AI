@@ -14,10 +14,10 @@ merged (to `integration`), blocked.
 | W0-2 secure access | `fix/w0-secure-access` | merged | 408 tests, re-review approved; must not deploy without W0-T; F1 pins ENVIRONMENT=production in server compose |
 | W0-T tenancy | `fix/w0-tenancy-followups` (includes `feat/w0-tenancy`) | merged | 827 tests; both reviews approved; small follow-ups (pin_attempts scope, IS DISTINCT FROM, error hints) before P1 |
 | W0-3 call lifecycle | `fix/w0-call-lifecycle` | merged | 1152 tests, review approved; one real call must confirm answer detection before release |
-| W0-4 engine follow-ups | `fix/w0-engine-followups` | in progress | early "haan" fixed; merging call handling and connectors |
+| W0-4 engine follow-ups | `fix/w0-engine-followups` | in review | final sign-off of the early "haan" rule |
 | W0-5 sim harness (F9) | `feat/f9-sim-harness` | merged | approved; W0-4 removes the engine-gap xfails and wires answer handling |
 | W0-6 CI and deploy follow-ups | `chore/w0-ci-postgres` | merged | lint bans, import contracts, benchmark job always on; isolation job switches on with W0-T |
-| F1 public access | `feat/f1-public-access` | merged | 1002 tests, GitHub and Stack green; deploy needs the owner to approve |
+| F1 public access | `feat/f1-public-access`, `fix/stack-ci-diagnostics` | merged | real-container upgrade and rollback green; domain, static address, Clerk production and DNS done; waits for Google client and owner approval to deploy |
 | F4 connectors | `feat/f4-connector-framework` | merged | 1659 tests, GitHub green; live-call tests switch on when W0-4 merges; Calendar, Gmail and Contacts are wave 2 |
 | F6 dashboard shell | `feat/f6-dashboard-shell` | merged | 841 tests and GitHub green; contact address for /legal needed from the owner |
 | F2 scheduler | `feat/f2-scheduler` | changes required | no double ring; recurrence loop, reserve and fairness being fixed |
