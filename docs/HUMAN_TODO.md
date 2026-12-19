@@ -95,6 +95,24 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 - [ ] **One real busy, declined and no-answer call** through Vobiz after the next deploy,
       to check which SIP codes it sends. The call page shows the result.
 
+- [ ] **Before the compliance gate is deployed** (until then every call is refused):
+      - Set `SHARED_DID` in `~/voxa_ai/.env` to the Vobiz number, e.g. `+9180...`. Calls to
+        your own verified phone come from it.
+      - **To call anybody else**, a number must belong to the workspace, be registered and have
+        an outbound trunk, and it must not be the `SHARED_DID` one. As admin:
+        `PATCH /api/v1/admin/numbers/<id>` with
+        `{"registered": true, "registration_ref": "<operator or DLT reference>", "outbound_trunk_id": "ST_..."}`,
+        then `PATCH /api/v1/admin/workspaces/<id>` with `{"trust_level": "approved"}`.
+        Only mark a number as registered when the operator has confirmed it.
+- [ ] **Lower the daily budgets to your balance.** Rs 475 is about $5.50, but the default
+      pools allow $25 a day. For example
+      `PUT /api/v1/admin/pools` with `{"self": 1, "sandbox": 1, "approved": 1, "platform": 0.5}`,
+      or `POOL_*_USD` in `.env`. Check `CALL_COST_PER_MINUTE_USD` (0.03) against a Vobiz bill.
+- [ ] **Campaigns, recalls and surveys stay off** until all of this is done: DLT registration;
+      the DND register from TRAI (NCPR) as a CSV, imported with
+      `curl -X POST ".../api/v1/admin/dnd/import?file_date=YYYY-MM-DD" --data-binary @ncpr.csv`
+      and again for every new file; then `COMPLIANCE_ALLOW_PROMOTIONAL=true`.
+
 ## Needed for connectors (later waves)
 
 Replace `<domain>` with the dashboard's domain and `<api>` with the API's public

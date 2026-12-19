@@ -4,6 +4,27 @@ Newest first.
 
 ## Unreleased
 
+### Added (F3 compliance gate)
+- gate: the real checks of ARCHITECTURE §6.2 replace the allow-everything stub. Anything
+  missing or broken means no call. New codes `PROMOTIONAL_NOT_ALLOWED`, `GATE_ERROR`.
+- **Breaking for existing setups:** calls to other people need an approved workspace and
+  a number with a registration date and an outbound trunk; calls to yourself need
+  `SHARED_DID` and a verified phone; campaigns are off (docs/HUMAN_TODO.md).
+- budgets: booked before spending, per workspace and for the platform, for calls,
+  browser calls and LLM use; kill switch and hourly spike breaker.
+- opt-out: every phone call has `opt_out`. A clear yes to one fixed question stops all
+  calls to that number; anything less stops the workspace that called.
+- transfers: the model names `owner`, `front_desk` or `helpline`; the control plane
+  decides, and only the carrier sees the number.
+- consent: `ai_disclosure` and `recording` are "notified" only once the disclosure played.
+- api: `/compliance/dnc`, `/compliance/audit`, `/compliance/consents`,
+  `/compliance/check`, `/usage`; admin: `/admin/pools`, `/admin/dialing/pause|resume`,
+  `/admin/platform-dnc`, `/admin/dnd/import`, `PATCH /admin/workspaces/{id}`,
+  `PATCH /admin/numbers/{id}`; worker: `/optout`, `/calls/{id}/transfer`,
+  `/calls/{id}/disclosure-completed`.
+- settings: `FREQ_CAP_24H`, `FREQ_CAP_7D`, `SELF_PHONE_DAILY_CALLS`, `WEB_DAILY_CALLS`,
+  `CALL_COST_PER_MINUTE_USD`.
+
 ### Added (F4 connectors)
 - connectors: framework (accounts, policies, confirmation, audit) and the first
   seven: Razorpay payment links, Telegram, weather, flight status, webhook,

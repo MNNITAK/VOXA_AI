@@ -510,9 +510,14 @@ class DialRequest: call_id; attempt_id; phone; caller_id_number_id; requested_pu
 @dataclass(frozen=True)
 class Decision: verdict; reasons; effective_purpose; exempt; retry_at; audit_id; permit: DialPermit|None
     destination_e164: str|None      # allow on a transfer only
+    max_duration_s; caller_id_number_id; caller_id_e164; outbound_trunk_id   # allow on a dial: the plan must use them
 async def can_dial(session, req) -> Decision          # takes global/ws/phone advisory locks
 async def can_transfer(session, call, destination, *, now) -> Decision   # §6.6
+async def preview_dial(session, req) -> Decision      # POST /compliance/check: no permit, audit row or booking
 ```
+The attempt row must exist before `can_dial` and be committed with its decision: a second decision counts it as a line
+in use. Locks are always taken global → `ws:` → `phone:`. On `allow` the call is booked in the ledger at its full
+length (§6.7). **Fail closed:** whatever goes wrong in a check is `GATE_ERROR`, and the audit row is still written.
 
 `DialPermit(attempt_id, call_id, phone, nonce, exp, sig)`:
 - `sig` is an HMAC with `HKDF(MASTER_KEY, "dial-permit")`.
@@ -520,7 +525,7 @@ async def can_transfer(session, call, destination, *, now) -> Decision   # §6.6
 - **Single use** is enforced by the journal's atomic consume (§5.2 step 1).
 
 ### 6.2 Checks
-In order; each is written to `compliance_audit.checks`. Rows marked (P) read platform-wide data via `platform_read()`.
+In order, except that 6 comes before 5; each is written to `compliance_audit.checks`. Checks 1 to 6 stop at the first refusal; the others all run, and a block outranks a defer. Rows marked (P) read platform-wide data via `platform_read()`.
 
 | # | Check | Fail | Code |
 |---|---|---|---|
@@ -535,16 +540,18 @@ In order; each is written to `compliance_audit.checks`. Rows marked (P) read pla
 | 9 | Concurrency: global with a reserve for `personal_self`; workspace limit 2 (self + 1 other) | defer +30 s | `CONCURRENCY` |
 | 10 | DNC: `platform_dnc` (P) + workspace `dnc_entries` + `contacts.do_not_call`. Self is exempt only for its own workspace's entries; platform DNC still applies | block | `ON_DNC` |
 | 11 | DND: `dnd_registry` (P). Applies to `promotional`. For `service`, applies when there is no consent record or prior inbound call from that number | block | `DND_REGISTERED` |
-| 12 | Hours in the recipient's tz (09:00–21:00, wrap-around supported). Self is exempt. Verification is **not** exempt | defer | `OUTSIDE_HOURS` |
+| 12 | Hours in the recipient's tz (09:00–21:00, wrap-around supported). For `+91` that is India, always; a zone typed into a contact and the brief's window only narrow it. Self is exempt. Verification is **not** exempt | defer | `OUTSIDE_HOURS` |
 | 13 | Per-phone frequency (P, across all workspaces), 24 h / 7 d / in-flight. **Self is exempt; it has its own cap: 30 calls per verified phone per day.** Verification: 2 per target per day platform-wide | defer | `FREQ_CAP_*`, `SELF_CAP`, `VERIFY_CAP` |
 | 14 | Distinct third-party targets per workspace per day ≤ 30 | defer | `USER_CAP_TARGETS` |
 | 15 | Agent ready | block | `AGENT_NOT_READY` |
 | 16 | Disclosure required unless self | block | `DISCLOSURE_REQUIRED` |
+| — | `promotional` (recall, campaign, survey) needs `COMPLIANCE_ALLOW_PROMOTIONAL=true` and an imported DND register | block | `PROMOTIONAL_NOT_ALLOWED` |
+| — | A check failed, or a limit, flag or row is missing or wrong | personal: block; others: defer +5 min | `GATE_ERROR` |
 
 ### 6.3 Opt-out (finding 21)
 1. **Lexicon hit** (`turn_hooks`) → flag only. The engine injects a system note: ask the confirmation question.
 2. The agent asks: "Kya aap chahte hain ki is number par Voxa se dobara call na aaye?" / "Should we stop all calls to this number?"
-3. `opt_out(confirmed=true)` is accepted only if a caller final turn **after** that question is affirmative (`nlp.affirm`, the same rule as `confirm_action`). Then:
+3. `opt_out` takes no arguments: whether they confirmed is read from the transcript (`core/nlp/optout.py`) by the worker, and again by the control plane. Only a caller turn right **after** that question that is affirmative counts. The stored transcript is judged once more when the call ends, in case the tool was never called. Then:
    - write `platform_dnc(opt_out_confirmed)`;
    - cancel this number's non-terminal briefs in every workspace (system scope, audited);
    - write `consent_records(marketing, withdrawn)`;
@@ -589,6 +596,8 @@ Total $25. The global call cap is 400 per day. Spike breaker: more than $6 in an
 | Self (`personal_self`) | 20 | 40 | 0.40 | |
 | Sandbox: other LLM use (web calls, sims, builder, ingest) | — | — | 0.25 | web calls ≤ 10/day; builder drafts ≤ 5/day |
 | Approved: third-party | 50 | 120 | 3.00 | |
+
+**Reserve first** (`metering/pools.py`). Whoever spends takes the global and the workspace lock, checks what is left and books its estimate in the same transaction; the actual cost replaces it. A call is booked at its full length × `CALL_COST_PER_MINUTE_USD`, and gets less time when less is left, but never under a minute. An admin changes limits at run time: flag `pools`, and `caps:{workspace_id}` per workspace.
 
 **Metered LLM client** (`metering/llm.py`):
 - Every control-plane LLM call goes through `MeteredLLM(scope, purpose_class).generate(...)`: analysis, scoring, builder draft, fact sheet, deferred planner, timeparse fallback, ingest summarisation, sims, LLM personas.
