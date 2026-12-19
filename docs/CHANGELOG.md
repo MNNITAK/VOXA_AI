@@ -13,6 +13,8 @@ Newest first.
 - The worker hangs up after 45 s without an answer, sends a heartbeat, and keeps
   the final report on a volume (`WORKER_SPOOL_DIR`) until it is stored.
 - Usage ledger per call, and a job queue in Postgres.
+- deploy: stopping the worker lets running calls finish, in development too.
+- monitor: a stream that fails is always closed, so the dashboard reconnects.
 - api (worker): `POST /internal/v1/calls/{id}/started`, `/not-answered`, `/heartbeat`.
 
 ### Changed (W0-3 call lifecycle)
