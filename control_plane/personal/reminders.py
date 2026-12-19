@@ -7,13 +7,29 @@ dial. Retries until answered, snoozing and escalation are P5's.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Literal
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import CallBrief
+from control_plane.briefs import service as briefs
+from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
+from control_plane.personal import tasks, words
+from control_plane.tenancy.queries import NotFound, require_scoped
+from core.briefs.contract import (
+    PERSONAL_KINDS,
+    TERMINAL_BRIEF_STATUSES,
+    BriefContext,
+    BriefCreate,
+    BriefSchedule,
+    BriefStatus,
+    BriefTarget,
+)
+from core.briefs.schedule import next_occurrence
+from core.config.settings import get_settings
+from core.utils.clock import Clock, system_clock
 
 
 class ReminderCreate(BaseModel):
@@ -22,7 +38,7 @@ class ReminderCreate(BaseModel):
     kind: Literal["reminder", "wakeup"] = "reminder"
     #: What to say. A wake-up may have none.
     text: str = Field(default="", max_length=1_000)
-    run_at: datetime
+    run_at: AwareDatetime
     #: RFC 5545, e.g. ``FREQ=DAILY``.
     recurrence: str | None = Field(default=None, max_length=500)
     #: One of the user's verified phones. Their primary one when left out.
@@ -42,9 +58,182 @@ class ReminderOut(BaseModel):
     phone_label: str
 
 
+#: Reminders that are still to come, per person.
+MAX_UPCOMING = 200
+#: How late a confirmed reminder may be made: "in two minutes", answered after three.
+_ANSWER_TIME = timedelta(minutes=5)
+#: Where the user's own words are kept, and what the assistant is told they are.
+_FACT = "what to remind them of"
+_WAKE_WORDS = frozenset(
+    "wake wakeup wake-up waking alarm jagana jagane uthana uthane जगाना जगाने उठाना उठाने अलार्म".split()
+)
+
+
 async def create(
-    session: AsyncSession, reminder: ReminderCreate, *, user_id: str, call_id: str | None = None
+    session: AsyncSession,
+    reminder: ReminderCreate,
+    *,
+    user_id: str,
+    timezone: str | None = None,
+    action_id: str | None = None,
+    clock: Clock = system_clock,
 ) -> CallBrief:
     """Schedule it. Raises ``ValueError`` with a sentence to say: no verified phone,
-    a time in the past. The caller has heard the absolute time and said yes."""
-    raise NotImplementedError
+    a time in the past.
+
+    ``action_id``: the confirmation of a call, whose caller heard the absolute
+    time and said yes. The same one makes one reminder.
+    """
+    now = clock.now()
+    run_at = reminder.run_at
+    if run_at <= now:
+        if action_id is None or run_at < now - _ANSWER_TIME:
+            raise ValueError("That time has already passed.")
+        run_at = now
+    if reminder.kind == "reminder" and not reminder.text:
+        raise ValueError("Say what to remind you of.")
+    task = await tasks.get(session, reminder.task_id, user_id=user_id) if reminder.task_id else None
+    phone = await _phone(session, reminder.phone_id, user_id)
+    profile = (
+        await session.execute(select(UserProfile).where(UserProfile.user_id == user_id).with_for_update())
+    ).scalar_one_or_none()
+    if profile is None or not profile.personal_agent_id:
+        raise ValueError("Your assistant is not set up yet.")
+    waiting = select(func.count(CallBrief.id)).where(*_mine(user_id), *_UPCOMING)
+    if (await session.execute(waiting)).scalar_one() >= MAX_UPCOMING:
+        raise ValueError(f"You have {MAX_UPCOMING} reminders waiting, which is the most. Cancel some first.")
+
+    if reminder.kind == "wakeup":
+        objective = "Wake them up. Keep talking until they clearly say that they are awake."
+    else:
+        objective = "Remind them of what they asked to be reminded of, and check that they heard it."
+    spec = BriefCreate(
+        kind=reminder.kind,
+        target=BriefTarget(phone=phone.e164, name=profile.display_name, language=profile.language),
+        objective=objective,
+        context=BriefContext(facts={_FACT: reminder.text} if reminder.text else {}),
+        schedule=BriefSchedule(
+            run_at=run_at,
+            timezone=timezone or await zone_of(session, profile),
+            recurrence=reminder.recurrence,
+        ),
+        idempotency_key=f"reminder:{action_id}" if action_id else None,
+    )
+    try:
+        brief, _ = await briefs.create(
+            session, spec, user_id=user_id, created_by="tool:personal" if action_id else "user",
+            schedule=True, clock=clock,
+        )
+    except briefs.Conflict as exc:
+        raise ValueError(str(exc)) from exc
+    if task is not None:
+        task.remind_brief_id = brief.id
+    return brief
+
+
+async def zone_of(session: AsyncSession, profile: UserProfile) -> str:
+    zone = profile.timezone or (await session.execute(select(Workspace.timezone))).scalar_one_or_none()
+    return zone or get_settings().default_timezone
+
+
+async def _phone(session: AsyncSession, phone_id: str | None, user_id: str) -> UserPhone:
+    if phone_id:
+        phone = await require_scoped(session, UserPhone, phone_id)
+        if phone.user_id != user_id:
+            raise NotFound(f"userphone {phone_id} not found")
+        if phone.verified_at is None or phone.pending_claim_until is not None:
+            raise ValueError("That phone is not verified yet.")
+        return phone
+    verified = await session.execute(
+        select(UserPhone)
+        .where(
+            UserPhone.user_id == user_id, UserPhone.verified_at.is_not(None),
+            UserPhone.pending_claim_until.is_(None),
+        )
+        .order_by(UserPhone.is_primary.desc(), UserPhone.verified_at)
+        .limit(1)
+    )
+    phone = verified.scalar_one_or_none()
+    if phone is None:
+        raise ValueError("You have no verified phone yet. Verify one in the assistant settings of the dashboard.")
+    return phone
+
+
+def _mine(user_id: str) -> tuple[Any, ...]:
+    return CallBrief.user_id == user_id, CallBrief.kind.in_(PERSONAL_KINDS)
+
+
+#: A repeating reminder is listed once, not again for each of its calls.
+_UPCOMING = (
+    CallBrief.status.not_in((*TERMINAL_BRIEF_STATUSES, BriefStatus.DRAFT)),
+    or_(CallBrief.idempotency_key.is_(None), CallBrief.idempotency_key.not_like("occ:%")),
+)
+
+
+async def upcoming(session: AsyncSession, *, user_id: str, clock: Clock = system_clock) -> list[ReminderOut]:
+    """Soonest first."""
+    rows = await session.execute(select(CallBrief).where(*_mine(user_id), *_UPCOMING).limit(MAX_UPCOMING))
+    found = await _shown(session, list(rows.scalars()), user_id, clock.now())
+    return sorted(found, key=lambda r: (r.run_at is None, r.run_at, r.id))
+
+
+async def past(session: AsyncSession, *, user_id: str, limit: int = 100) -> list[ReminderOut]:
+    """Latest first."""
+    rows = await session.execute(
+        select(CallBrief)
+        .where(*_mine(user_id), CallBrief.status.in_(TERMINAL_BRIEF_STATUSES))
+        .order_by(CallBrief.run_at.desc().nulls_last(), CallBrief.id)
+        .limit(limit)
+    )
+    return await _shown(session, list(rows.scalars()), user_id, None)
+
+
+async def show(session: AsyncSession, brief: CallBrief, *, clock: Clock = system_clock) -> ReminderOut:
+    return (await _shown(session, [brief], brief.user_id, clock.now()))[0]
+
+
+async def _shown(
+    session: AsyncSession, briefs_: list[CallBrief], user_id: str | None, now: datetime | None
+) -> list[ReminderOut]:
+    phones = await session.execute(select(UserPhone.e164, UserPhone.label).where(UserPhone.user_id == user_id))
+    labels = {number: label for number, label in phones}
+    shown = []
+    for brief in briefs_:
+        run_at = brief.run_at
+        if brief.is_series and now is not None and run_at is not None:
+            run_at = next_occurrence(brief.recurrence or "", start=run_at, tz=brief.tz or "UTC", after=now)
+        facts = (brief.spec.get("context") or {}).get("facts") or {}
+        shown.append(
+            ReminderOut(
+                id=brief.id, kind=brief.kind,
+                # One that was made as a brief, not here, has only its objective.
+                text=facts.get(_FACT, "" if brief.kind == "wakeup" else brief.spec.get("objective", "")),
+                run_at=run_at, recurrence=brief.recurrence, status=brief.status,
+                phone_label=labels.get(brief.target_phone) or brief.target_phone,
+            )
+        )
+    return shown
+
+
+async def find(session: AsyncSession, which: str, *, user_id: str, clock: Clock = system_clock) -> list[ReminderOut]:
+    """The upcoming ones that somebody means by ``which``: those with most of its words."""
+    wanted = words.keywords(which)
+    waking = any(word in _WAKE_WORDS for word in wanted)
+    scored = [
+        (sum(word in reminder.text.lower() for word in wanted) + (waking and reminder.kind == "wakeup"), reminder)
+        for reminder in await upcoming(session, user_id=user_id, clock=clock)
+    ]
+    best = max((score for score, _ in scored), default=0)
+    return [reminder for score, reminder in scored if score == best] if best else []
+
+
+async def cancel(session: AsyncSession, reminder_id: str, *, user_id: str, clock: Clock = system_clock) -> None:
+    """Cancel it, and hang up if it is ringing. Commits. ``NotFound`` for any other
+    brief, ``ValueError`` when it is already over."""
+    brief = await require_scoped(session, CallBrief, reminder_id)
+    if brief.user_id != user_id or brief.kind not in PERSONAL_KINDS:
+        raise NotFound(f"reminder {reminder_id} not found")
+    try:
+        await briefs.cancel(session, brief.id, clock=clock)
+    except briefs.Conflict as exc:
+        raise ValueError("This reminder is already over.") from exc
