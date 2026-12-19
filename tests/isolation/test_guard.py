@@ -253,7 +253,7 @@ REFUSED = {
         .returning(Contact.id).cte("w").c.id
     ),
     "update as, in a cte": lambda m, t: select(
-        update(aliased(Contact)).values(name="hit").returning(Contact.id).cte("w").c.id
+        update(c := aliased(Contact)).values(name="hit").returning(c.id).cte("w").c.id
     ),
     # The outer query's own filter must not vouch for the Core table's.
     "core table in a cte": lambda m, t: select(Agent.id, (c := select(T.c.workspace_id).cte()).c[0])
@@ -674,6 +674,7 @@ def test_child_tables_carry_their_workspace():
 SYSTEM_SCOPE_USERS = {
     "control_plane/api/deps.py": "sign-in, /admin and the worker's credentials",
     "control_plane/api/internal.py": "finding the call a monitor message is about",
+    "control_plane/api/monitor.py": "whether a stream's account is still active",
     "control_plane/metering/llm.py": "reads the type to decide who pays; enters no scope",
     "control_plane/services/plans.py": "whether the workspace's owner is an admin",
     "scripts/check_call.py": "operator tool",

@@ -14,14 +14,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+import anyio
+from fastapi import APIRouter, HTTPException, Query, WebSocket, status
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from control_plane.api.deps import Scope
-from control_plane.security.tickets import TICKET_TTL_S, tickets
+from control_plane.db.models import User, Workspace
+from control_plane.db.session import session_scope
+from control_plane.security.tickets import TICKET_TTL_S, Ticket, tickets
 from control_plane.services.monitor import hub
+from control_plane.tenancy import system_scope
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +38,8 @@ stream_router = APIRouter(prefix="/monitor", tags=["monitor"])
 
 #: Heartbeat interval for the dashboard stream. Without it, idle connections
 #: are silently dropped by proxies and the UI appears frozen.
+#: Each one also re-checks that the account may still watch, so disabling a user
+#: or suspending a workspace closes its streams within this long.
 PING_INTERVAL_S = 20.0
 
 
@@ -67,6 +75,24 @@ async def create_ticket(scope: Scope) -> MonitorTicket:
     return MonitorTicket(ticket=ticket, expires_in=int(TICKET_TTL_S))
 
 
+async def _may_watch(ticket: Ticket) -> bool:
+    """Whether the account behind a ticket is still active."""
+    # The socket has no signed-in user to take a scope from. This reads two flags.
+    with system_scope("monitor.ticket"):
+        async with session_scope() as session:
+            workspace = (
+                await session.execute(
+                    select(Workspace.is_active).where(Workspace.id == ticket.workspace_id)
+                )
+            ).scalar_one_or_none()
+            if ticket.user_id is None:  # a workspace key, or local development
+                return workspace is not False
+            user = (
+                await session.execute(select(User.is_active).where(User.id == ticket.user_id))
+            ).scalar_one_or_none()
+    return bool(workspace and user)
+
+
 @stream_router.websocket("/stream")
 async def stream(websocket: WebSocket, ticket: str | None = Query(default=None)) -> None:
     """Control plane → dashboard. Streams the live events of one workspace.
@@ -74,29 +100,40 @@ async def stream(websocket: WebSocket, ticket: str | None = Query(default=None))
     The ticket decides which. An admin's is their own, like everyone's.
     """
     granted = tickets.consume(ticket)
-    if granted is None:
+    if granted is None or not await _may_watch(granted):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await websocket.accept()
     queue = await hub.subscribe(granted.workspace_id)
 
-    async def heartbeat() -> None:
+    async def forward() -> None:
+        while True:
+            await websocket.send_json(await queue.get())
+
+    async def watch() -> None:
+        """Ends the stream once the account has lost its access."""
         while True:
             await asyncio.sleep(PING_INTERVAL_S)
+            if not await _may_watch(granted):
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             await websocket.send_json({"type": "ping"})
 
-    pinger = asyncio.create_task(heartbeat())
+    async def hung_up() -> None:
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass
+
+    async def until_first(work: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await work()
+        except Exception:  # noqa: BLE001 - usually a send to a browser that has gone
+            logger.debug("monitor stream closed", exc_info=True)
+        group.cancel_scope.cancel()
 
     try:
-        while True:
-            message = await queue.get()
-            await websocket.send_json(message)
-    except WebSocketDisconnect:
-        pass
-    except Exception:  # noqa: BLE001
-        logger.debug("monitor stream closed", exc_info=True)
+        async with anyio.create_task_group() as group:
+            for work in (forward, watch, hung_up):
+                group.start_soon(until_first, work)
     finally:
-        pinger.cancel()
-        await asyncio.gather(pinger, return_exceptions=True)
         await hub.unsubscribe(queue)

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from control_plane.api import monitor
 from control_plane.api.internal import _handle_ingest
 from control_plane.api.monitor import hub
+from control_plane.db.models import User, Workspace
 from control_plane.main import app
 from control_plane.tenancy import current
+from tests.db import system_session
 from tests.isolation.registry import API, create_call
 
 pytestmark = pytest.mark.usefixtures("_database")
@@ -45,8 +51,6 @@ async def test_events_for_an_unknown_call_are_dropped(a):
 
 
 async def test_the_stream_shows_the_ticket_holders_workspace(a, b, admin):
-    import asyncio
-
     call = await create_call(a)
     tickets = {}
     for name, client in (("a", a), ("b", b), ("admin", admin)):
@@ -59,3 +63,40 @@ async def test_the_stream_shows_the_ticket_holders_workspace(a, b, admin):
     seen = {name: await asyncio.to_thread(first, ticket) for name, ticket in tickets.items()}
     # An admin watches their own calls, like everyone else.
     assert seen == {"a": [call], "b": [], "admin": []}
+
+
+@pytest.mark.parametrize("model", [User, Workspace])
+async def test_disabling_an_account_ends_its_stream_and_tickets(a, b, model, monkeypatch):
+    monkeypatch.setattr(monitor, "PING_INTERVAL_S", 0.05)
+
+    async def ticket(client) -> str:
+        return (await client.post(f"{API}/monitor/tickets")).json()["ticket"]
+
+    unused, opened, other = await ticket(a), await ticket(a), await ticket(b)
+
+    def disable() -> None:
+        async def run() -> None:
+            async with system_session() as session:
+                row_id = a.user_id if model is User else a.workspace_id
+                (await session.get(model, row_id)).is_active = False
+
+        asyncio.run(run())
+
+    def watch() -> None:
+        with TestClient(app) as client:
+            path = f"{API}/monitor/stream?ticket="
+            with client.websocket_connect(path + other) as theirs:
+                with client.websocket_connect(path + opened) as ws:
+                    assert ws.receive_json()["type"] == "bootstrap"
+                    assert ws.receive_json()["type"] == "ping"
+                    disable()
+                    with pytest.raises(WebSocketDisconnect) as closed:
+                        for _ in range(100):
+                            ws.receive_json()
+                    assert closed.value.code == 1008
+                with pytest.raises(WebSocketDisconnect), client.websocket_connect(path + unused):
+                    pass
+                assert {theirs.receive_json()["type"] for _ in range(3)} == {"bootstrap", "ping"}
+
+    await asyncio.to_thread(watch)
+    assert hub._subscribers == {}
