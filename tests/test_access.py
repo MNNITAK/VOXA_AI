@@ -30,7 +30,7 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 from control_plane.api import deps  # noqa: E402
 from control_plane.auth.clerk import ClerkAuthProvider  # noqa: E402
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, User, Workspace  # noqa: E402
-from control_plane.db.session import init_db, session_scope  # noqa: E402
+from control_plane.db.session import init_db  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from control_plane.security.calltoken import hash_call_token, mint_call_token  # noqa: E402
 from control_plane.security.client_ip import resolve_client_ip  # noqa: E402
@@ -38,6 +38,7 @@ from control_plane.security.tickets import MAX_PER_WORKSPACE, TICKET_TTL_S, Tick
 from core.config.schemas import AgentConfig  # noqa: E402
 from core.config.settings import Settings  # noqa: E402
 from core.utils.clock import FakeClock  # noqa: E402
+from tests.db import system_session  # noqa: E402
 from worker.bridge import ControlPlaneClient, ControlPlaneError  # noqa: E402
 
 API = "/api/v1"
@@ -190,9 +191,10 @@ async def test_users_cannot_reach_admin_or_internal_routes(client, clerk):
     assert (await client.get(f"{INTERNAL}/credentials", headers=clerk())).status_code == 401
 
 
-async def test_admin_key_is_not_a_service_token(client, clerk):
+async def test_admin_key_opens_admin_routes_only(client, clerk):
     admin = {"X-API-Key": "admin-" + "k" * 32}
-    assert (await client.get(f"{API}/agents", headers=admin)).status_code == 200
+    assert (await client.get(f"{API}/admin/credentials", headers=admin)).status_code == 200
+    assert (await client.get(f"{API}/agents", headers=admin)).status_code == 403
     assert (await client.get(f"{INTERNAL}/credentials", headers=admin)).status_code == 401
 
 
@@ -210,7 +212,7 @@ async def test_parallel_first_requests_create_one_user_and_workspace(client, cle
     )
     assert [r.status_code for r in responses] == [200] * 6
 
-    async with session_scope() as session:
+    async with system_session() as session:
         users = select(func.count()).select_from(User).where(User.external_id == sub)
         workspaces = (
             select(func.count()).select_from(Workspace).where(Workspace.clerk_org_id == f"user:{sub}")
@@ -322,7 +324,7 @@ def test_schema_is_hidden_outside_development():
 async def _call(**fields) -> tuple[str, str]:
     token, token_hash = mint_call_token()
     fields.setdefault("id", str(uuid.uuid4()))
-    async with session_scope() as session:
+    async with system_session() as session:
         call = Call(
             workspace_id=DEFAULT_WORKSPACE_ID, status="in_progress",
             direction="web", call_token_hash=token_hash, **fields,
@@ -352,13 +354,13 @@ async def test_a_call_token_opens_only_its_own_call(client):
         headers={**SERVICE, "X-Call-Token": token_a},
     )
     assert ended.status_code == 202
-    async with session_scope() as session:
+    async with system_session() as session:
         assert (await session.get(Call, call_a)).summary == "done"
         assert (await session.get(Call, call_b)).status == "in_progress"
 
 
 async def test_a_call_never_dispatched_has_no_valid_token(client):
-    async with session_scope() as session:
+    async with system_session() as session:
         call = Call(id=str(uuid.uuid4()), workspace_id=DEFAULT_WORKSPACE_ID, direction="web")
         session.add(call)
     for token in ("", "None", "x"):
@@ -411,7 +413,7 @@ async def _agent(client, headers=None) -> str:
     config = AgentConfig(name="Access", goal="Confirm.").model_dump(mode="json")
     for provider in ("sarvam", "groq"):  # placeholders in the throwaway database
         await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": "vault-secret"}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": "vault-secret"}
         )
     created = await client.post(f"{API}/agents", json={"name": "Access", "config": config})
     assert created.status_code == 201, created.text
@@ -443,7 +445,7 @@ async def test_phone_call_metadata_is_call_id_and_token_only(client, livekit):
     assert "9800000001" not in livekit.dispatches[0].SerializeToString().decode("latin-1")
     assert "9800000001" not in dial.room_name + dial.participant_identity
 
-    async with session_scope() as session:
+    async with system_session() as session:
         call = await session.get(Call, body["id"])
         assert call.call_token_hash == hash_call_token(token)
         assert token not in json.dumps(call.call_metadata)
@@ -520,7 +522,7 @@ async def test_a_retry_gets_its_own_plan_and_token(client, livekit):
     jobs = [json.loads(d.metadata) for d in livekit.dispatches]
     assert [j["call_id"] for j in jobs] == [first["id"], second["id"]]
     assert jobs[0]["call_token"] != jobs[1]["call_token"]
-    async with session_scope() as session:
+    async with system_session() as session:
         metadata = (await session.get(Call, second["id"])).call_metadata
     assert metadata["plan"]["call_id"] == second["id"]
     assert metadata["plan"]["metadata"]["ref"] == "x1"
@@ -609,7 +611,7 @@ async def test_monitor_ingest_needs_the_service_token_and_the_call_token():
                 time.sleep(0.05)
 
     await asyncio.to_thread(drive)
-    async with session_scope() as session:
+    async with system_session() as session:
         call = await session.get(Call, call_id)
         assert (call.status, call.summary) == ("completed", "real")
 
@@ -620,7 +622,7 @@ async def test_forged_call_end_changes_nothing():
     call_id, _ = await _call()
     for message in ({}, {"call_token": None}, {"call_token": "wrong"}):
         await _handle_ingest({"type": "call_ended", "call_id": call_id, "result": {}, **message})
-    async with session_scope() as session:
+    async with system_session() as session:
         assert (await session.get(Call, call_id)).status == "in_progress"
 
 
@@ -741,7 +743,7 @@ async def test_worker_reports_a_plan_it_cannot_honour(client, monkeypatch):
     _, token = await _call(id=call_id, call_metadata={"plan": plan})
     await _run_worker(monkeypatch, call_id, token)
 
-    async with session_scope() as session:
+    async with system_session() as session:
         call = await session.get(Call, call_id)
         assert call.status == "failed"
         assert "mode" in call.error
@@ -759,7 +761,7 @@ async def test_worker_reports_a_plan_it_cannot_fetch(client, monkeypatch):
     call_id, token = await _call()
     await _run_worker(monkeypatch, call_id, token, transport=PlanIsBroken(app=app))
 
-    async with session_scope() as session:
+    async with system_session() as session:
         call = await session.get(Call, call_id)
         assert call.status == "failed"
         assert "/plan: HTTP 500" in call.error
@@ -773,7 +775,7 @@ async def test_worker_leaves_a_finished_call_alone(client, monkeypatch):
     await client.post(f"{INTERNAL}/calls/{call_id}/ended", json=result, headers=headers)
     await _run_worker(monkeypatch, call_id, token)
 
-    async with session_scope() as session:
+    async with system_session() as session:
         assert (await session.get(Call, call_id)).status == "completed"
 
 
