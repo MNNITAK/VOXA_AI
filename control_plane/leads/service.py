@@ -221,8 +221,6 @@ async def record_call(session: AsyncSession, call: Call) -> Lead | None:
         return lead
 
     ended_at = call.ended_at or system_clock.now()
-    if not revisions and lead.last_call_id != call.id:
-        lead.interactions += 1
     # Analyses may finish in another order than the calls did.
     latest = lead.last_call_id == call.id or lead.last_interaction_at is None or ended_at >= lead.last_interaction_at
     if latest:
@@ -233,6 +231,9 @@ async def record_call(session: AsyncSession, call: Call) -> Lead | None:
     if not unanswered and call.analysis_status != AnalysisStatus.DONE:
         return lead  # scored when the analysis is there
 
+    # With its first score, which is stored: other calls may end or be scored in between.
+    if not revisions:
+        lead.interactions += 1
     action = ""
     if unanswered or call.outcome in _NOBODY_THERE:
         if latest and not revisions:

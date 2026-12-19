@@ -426,3 +426,18 @@ async def test_files_that_cannot_be_used(client, monkeypatch):
     assert (await upload(client, b"PK\x03\x04\x00\x00")).status_code == 400
     with pytest.raises(csvio.BadFile, match="too many rows"):
         csvio.read(f"phone\n{phone()}\n{phone()}\n".encode(), max_rows=1)
+
+
+async def test_calls_that_end_before_they_are_analysed_count_once_each(chain, tenant):
+    number, ids = phone(), []
+    for _ in range(2):
+        ids.append(await a_call(tenant, number))
+    for call_id in ids:
+        chain.replies = [json.dumps({"summary": "They talked.", "outcome": "partial", "sentiment": "neutral",
+                                     "extracted": {}, "lead": KEEN})]
+        with tenant.scope():
+            await run_analysis_job(job("call.analyze", {"call_id": call_id, "rev": 1}, tenant))
+    for call_id in ids:
+        await consume(tenant, call_id)
+    (lead,) = await tenant.rows(Lead)
+    assert lead.interactions == 2
