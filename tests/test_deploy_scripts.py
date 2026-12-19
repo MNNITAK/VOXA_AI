@@ -11,6 +11,7 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -258,6 +259,8 @@ class Server:
             check=False,
             timeout=60,
             start_new_session=True,  # FAKE_SIGNAL goes to the whole process group
+            # Ignored if pytest itself runs in the background, and then bash cannot trap it.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
 
     def calls(self) -> list[str]:
