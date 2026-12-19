@@ -98,8 +98,14 @@ services:
       <<: *no-owner-credentials
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
       CONTROL_PLANE_URL: http://control-plane:8000
+    # Stopping lets running calls finish; Docker would kill them after 10 s.
+    # MAX_CALL_SECONDS is 900.
+    stop_grace_period: 16m
     volumes:
       - voiceos-data:/app/data
+      # Call reports the control plane could not store; they survive a redeploy.
+      # Mounted at the default WORKER_SPOOL_DIR, which production also uses.
+      - worker-spool:/app/data/spool
     depends_on:
       control-plane:
         condition: service_healthy
@@ -135,4 +141,5 @@ services:
 
 volumes:
   voiceos-data:
+  worker-spool:
   voiceos-pgdata:

@@ -29,6 +29,29 @@ Newest first.
 - dashboard: `/connectors/callback`; the proxy passes the `voxa_oauth_nonce`
   cookie on the OAuth routes.
 
+### Added (W0-3 call lifecycle)
+- Every outbound call goes through a journalled dial: a phone is dialled at most
+  once, whatever crashes. A reconciler ends calls nobody reports on.
+- Calls end as `busy`, `no_answer`, the new `declined`, or `failed` by their SIP
+  code. Campaigns and bulk retry no longer call people who declined, who were
+  answered, or whose outcome is unknown.
+- The worker hangs up after 45 s without an answer, sends a heartbeat, and keeps
+  the final report on a volume (`WORKER_SPOOL_DIR`) until it is stored.
+- Usage ledger per call, and a job queue in Postgres.
+- deploy: stopping the worker lets running calls finish, in development too.
+- monitor: a stream that fails is always closed, so the dashboard reconnects.
+- api (worker): `POST /internal/v1/calls/{id}/started`, `/not-answered`, `/heartbeat`.
+
+### Changed (W0-3 call lifecycle)
+- `POST /calls` answers `queued`, not `dialing`: the dial runs in the background
+  (`BACKGROUND_LOOPS`). `concurrency` on batches is ignored.
+- `/ended` answers 200 after the record is stored, not 202 before. A repeated
+  report changes nothing. `/plan` answers 404 without a plan, 409 after the end.
+- Summaries are written by the control plane after the call (`ANALYSIS_LLM`), within
+  the workspace's daily budget.
+- Retrying a call twice returns the first retry. Hanging up an ended call is 400.
+- `livekit-api>=2.0.1`. Older versions could repeat a dial.
+
 ### Added (F6 dashboard shell)
 - dashboard: new shell driven by `lib/nav.ts`, with Voxa Personal, Voxa
   Business, Account and Admin sections, and a drawer menu on small screens.

@@ -137,6 +137,7 @@ function CallsView() {
                 { value: "failed", label: "Failed" },
                 { value: "no_answer", label: "No answer" },
                 { value: "busy", label: "Busy" },
+                { value: "declined", label: "Declined" },
                 { value: "scheduled", label: "Scheduled" },
               ]}
             />

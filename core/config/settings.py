@@ -122,6 +122,8 @@ class Settings(BaseSettings):
 
     # -- storage -----------------------------------------------------------
     recordings_dir: Path = REPO_ROOT / "data" / "recordings"
+    #: Where the worker keeps call reports the control plane has not stored yet.
+    worker_spool_dir: Path = REPO_ROOT / "data" / "spool"
 
     # -- engine tuning -----------------------------------------------------
     #: Concurrent live calls a single worker will accept.
@@ -163,6 +165,9 @@ class Settings(BaseSettings):
     shared_did: str | None = None
     #: ``livekit`` (real calls) or ``fake`` (no network; forced under pytest).
     telephony_backend: str = "livekit"
+    #: Dial, analyse and reconcile inside this process. Off only where another
+    #: process does it: without them queued calls are never placed.
+    background_loops: bool = True
 
     # -- compliance defaults ---------------------------------------------------
     default_timezone: str = "Asia/Kolkata"

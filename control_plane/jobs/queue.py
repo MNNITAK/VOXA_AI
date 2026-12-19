@@ -1,0 +1,174 @@
+"""The job table as a queue (ARCHITECTURE §5.6).
+
+A job is enqueued in the caller's transaction, so it exists exactly when the
+change it belongs to does. It is claimed with ``FOR UPDATE SKIP LOCKED`` under a
+lease that the runner renews. A job whose lease ran out is claimed again:
+handlers run **at least once** and must be safe to repeat.
+
+``heartbeat``, ``complete`` and ``fail`` are fenced by owner and attempt, so a
+runner that lost its lease cannot touch the job of the one that took over.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from control_plane.db.models import Job
+from control_plane.db.session import session_scope
+from control_plane.tenancy.queries import tenant_key
+from control_plane.tenancy.scope import Scope, get_scope, system_scope
+from core.config.enums import JobStatus
+
+logger = logging.getLogger(__name__)
+
+LEASE_S = 60.0
+#: First retry delay; doubles per attempt up to :data:`BACKOFF_MAX_S`.
+BACKOFF_BASE_S = 15.0
+BACKOFF_MAX_S = 3600.0
+
+
+@dataclass(frozen=True)
+class ClaimedJob:
+    id: int
+    kind: str
+    payload: dict[str, Any]
+    workspace_id: str | None
+    #: 1 on the first run.
+    attempt: int
+    max_attempts: int
+    owner: str
+
+    @property
+    def is_last_attempt(self) -> bool:
+        return self.attempt >= self.max_attempts
+
+
+async def enqueue(
+    session: AsyncSession,
+    kind: str,
+    payload: dict[str, Any],
+    *,
+    key: str,
+    run_at: datetime,
+    priority: int = 100,
+    max_attempts: int = 5,
+) -> bool:
+    """Add a job for the current scope, in ``session``'s transaction.
+
+    ``key`` makes it safe to repeat: False means a job with that key exists
+    already, whatever its state. Lower ``priority`` runs first.
+    """
+    scope = get_scope()
+    stmt = (
+        insert(Job)
+        .values(
+            workspace_id=scope.workspace_id if isinstance(scope, Scope) else None,
+            kind=kind,
+            payload=payload,
+            idempotency_key=tenant_key(key),
+            run_at=run_at,
+            created_at=run_at,
+            priority=priority,
+            max_attempts=max_attempts,
+        )
+        .on_conflict_do_nothing(index_elements=["idempotency_key"])
+        .returning(Job.id)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def claim(
+    owner: str, *, kinds: list[str], limit: int, now: datetime, lease_s: float = LEASE_S
+) -> list[ClaimedJob]:
+    """Lease up to ``limit`` due jobs of any workspace, abandoned ones included."""
+    claimed: list[ClaimedJob] = []
+    with system_scope("jobs.claim"):
+        async with session_scope() as session:
+            rows = (
+                await session.execute(
+                    select(Job)
+                    .where(
+                        Job.kind.in_(kinds),
+                        or_(
+                            and_(Job.status == JobStatus.QUEUED, Job.run_at <= now),
+                            and_(Job.status == JobStatus.RUNNING, Job.lease_until < now),
+                        ),
+                    )
+                    .order_by(Job.priority, Job.run_at, Job.id)
+                    .limit(limit)
+                    .with_for_update(skip_locked=True)
+                )
+            ).scalars()
+            for job in rows:
+                if job.attempts >= job.max_attempts:
+                    # Its runner died on the last attempt, so nobody called fail().
+                    job.status, job.finished_at = JobStatus.DEAD, now
+                    job.last_error = job.last_error or "the runner died"
+                    logger.error("job %s (%s) is dead: %s", job.id, job.kind, job.last_error)
+                    continue
+                job.status, job.attempts = JobStatus.RUNNING, job.attempts + 1
+                job.lease_owner, job.lease_until = owner, now + timedelta(seconds=lease_s)
+                claimed.append(
+                    ClaimedJob(
+                        id=job.id,
+                        kind=job.kind,
+                        payload=job.payload,
+                        workspace_id=job.workspace_id,
+                        attempt=job.attempts,
+                        max_attempts=job.max_attempts,
+                        owner=owner,
+                    )
+                )
+    return claimed
+
+
+async def _update_owned(job: ClaimedJob, **values: Any) -> bool:
+    with system_scope("jobs.update"):
+        async with session_scope() as session:
+            result = await session.execute(
+                update(Job)
+                .where(
+                    Job.id == job.id,
+                    Job.status == JobStatus.RUNNING,
+                    Job.lease_owner == job.owner,
+                    Job.attempts == job.attempt,
+                )
+                .values(**values)
+            )
+            return result.rowcount == 1
+
+
+async def heartbeat(job: ClaimedJob, *, now: datetime, lease_s: float = LEASE_S) -> bool:
+    """Renew the lease. False: the job is somebody else's now."""
+    return await _update_owned(job, lease_until=now + timedelta(seconds=lease_s))
+
+
+async def complete(job: ClaimedJob, *, now: datetime) -> bool:
+    return await _update_owned(job, status=JobStatus.DONE, finished_at=now, lease_until=None)
+
+
+async def fail(job: ClaimedJob, error: str, *, now: datetime) -> bool:
+    """Schedule a retry with exponential backoff, or bury the job."""
+    error = error[:2000]
+    if job.is_last_attempt:
+        # TODO(F5): emit system.job_dead once the event outbox exists.
+        logger.error("job %s (%s) is dead after %d attempts: %s", job.id, job.kind, job.attempt, error)
+        return await _update_owned(
+            job, status=JobStatus.DEAD, finished_at=now, lease_until=None, last_error=error
+        )
+    delay = min(BACKOFF_BASE_S * 2 ** (job.attempt - 1), BACKOFF_MAX_S)
+    return await _update_owned(
+        job,
+        status=JobStatus.QUEUED,
+        run_at=now + timedelta(seconds=delay),
+        lease_owner=None,
+        lease_until=None,
+        last_error=error,
+    )

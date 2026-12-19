@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import threading
 
 import pytest
 from starlette.testclient import TestClient
@@ -98,5 +100,57 @@ async def test_disabling_an_account_ends_its_stream_and_tickets(a, b, model, mon
                     pass
                 assert {theirs.receive_json()["type"] for _ in range(3)} == {"bootstrap", "ping"}
 
-    await asyncio.to_thread(watch)
+    await _finishes(watch)
+    assert hub._subscribers == {}
+
+
+async def _finishes(work, within_s: float = 60.0) -> None:
+    """Run ``work`` in a thread. A missing message blocks it for good, so do not wait for good."""
+    outcome: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    def settle(error: BaseException | None) -> None:
+        if not outcome.done():
+            outcome.set_exception(error) if error else outcome.set_result(None)
+
+    def run() -> None:
+        error = None
+        try:
+            work()
+        except BaseException as exc:  # noqa: BLE001 - raised by the waiting test
+            error = exc
+        with contextlib.suppress(RuntimeError):  # the test has given up and its loop is closed
+            loop.call_soon_threadsafe(settle, error)
+
+    loop = asyncio.get_running_loop()
+    # Not asyncio.to_thread: leaving a stuck one behind blocks the loop's own shutdown.
+    threading.Thread(target=run, daemon=True).start()
+    await asyncio.wait_for(outcome, within_s)
+
+
+@pytest.mark.parametrize("failures,code", [(1, None), (2, 1011)])
+async def test_a_failing_account_check_never_leaves_the_stream_hanging(a, monkeypatch, failures, code):
+    """One database hiccup is tolerated. After a second the browser is told, and reconnects."""
+    monkeypatch.setattr(monitor, "PING_INTERVAL_S", 0.05)
+    real, checks = monitor._may_watch, []
+
+    async def flaky(ticket):
+        checks.append(ticket)
+        if 1 < len(checks) <= 1 + failures:  # the first one is the handshake's
+            raise ConnectionError("database restarting")
+        return await real(ticket)
+
+    monkeypatch.setattr(monitor, "_may_watch", flaky)
+    ticket = (await a.post(f"{API}/monitor/tickets")).json()["ticket"]
+
+    def watch() -> None:
+        with TestClient(app).websocket_connect(f"{API}/monitor/stream?ticket={ticket}") as ws:
+            assert ws.receive_json()["type"] == "bootstrap"
+            if code is None:
+                assert ws.receive_json()["type"] == "ping"
+                return
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == code
+
+    await _finishes(watch)
     assert hub._subscribers == {}

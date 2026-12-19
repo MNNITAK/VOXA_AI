@@ -13,6 +13,7 @@ single-use ticket from ``POST /monitor/tickets`` instead.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -112,10 +113,24 @@ async def stream(websocket: WebSocket, ticket: str | None = Query(default=None))
             await websocket.send_json(await queue.get())
 
     async def watch() -> None:
-        """Ends the stream once the account has lost its access."""
+        """Ends the stream once the account has lost its access.
+
+        One failed check is tolerated. After two in a row nobody knows whether
+        it still has access, so the stream ends and the browser reconnects.
+        """
+        failed = False
         while True:
             await asyncio.sleep(PING_INTERVAL_S)
-            if not await _may_watch(granted):
+            try:
+                allowed = await _may_watch(granted)
+            except Exception:
+                logger.warning("could not check a monitor stream's account", exc_info=True)
+                if failed:
+                    raise
+                failed = True
+                continue
+            failed = False
+            if not allowed:
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
             await websocket.send_json({"type": "ping"})
@@ -129,6 +144,9 @@ async def stream(websocket: WebSocket, ticket: str | None = Query(default=None))
             await work()
         except Exception:  # noqa: BLE001 - usually a send to a browser that has gone
             logger.debug("monitor stream closed", exc_info=True)
+            # Returning without a close leaves the other side waiting.
+            with contextlib.suppress(Exception):
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
         group.cancel_scope.cancel()
 
     try:

@@ -173,7 +173,12 @@ def test_the_first_deployments_volume_is_left_alone(services) -> None:
     for name, service in services.items():
         sources = {volume["source"] for volume in service.get("volumes", [])}
         assert "voiceos-pgdata" not in sources, name
-    assert [v["source"] for v in services["worker"]["volumes"]] == ["worker-spool"]
+    (volume,) = services["worker"]["volumes"]
+    assert volume["source"] == "worker-spool"
+    # Undelivered call reports must land on it: nothing else outlives a deploy.
+    spool = Path("/app") / Settings.model_fields["worker_spool_dir"].default.relative_to(ROOT)
+    assert "WORKER_SPOOL_DIR" not in services["worker"]["environment"]
+    assert spool.is_relative_to(volume["target"])
 
 
 def test_images_are_pinned_or_tagged_by_release(services) -> None:

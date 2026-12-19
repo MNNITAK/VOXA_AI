@@ -94,3 +94,8 @@ class CallPlan(BaseModel):
     #: ``{workspace_id, user_id, brief_id, attempt_id, kind, preset, purpose,
     #: principal, timezone, guards, transfer_policy}`` as listed in §4.4.
     metadata: dict[str, Any] = {}
+
+    #: In memory only: handed from the dialer to the dial backend, which puts it
+    #: in the LiveKit job metadata. Never serialised, so it reaches neither the
+    #: stored plan nor the plan endpoint.
+    call_token: str | None = Field(None, exclude=True, repr=False)

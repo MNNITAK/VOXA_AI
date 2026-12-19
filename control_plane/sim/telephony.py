@@ -20,9 +20,10 @@ from typing import Any
 
 from control_plane.compliance.permit import AttemptJournal, DialPermit
 from control_plane.services import telephony
-from control_plane.services.telephony import DispatchResult, TelephonyError
+from control_plane.services.telephony import DialAborted, DispatchResult, TelephonyError
+from core.briefs.outcome import RINGING_TIMEOUT_S, call_status_for
 from core.briefs.plan import CallPlan
-from core.config.enums import CallStatus, StrEnum
+from core.config.enums import StrEnum
 from core.config.settings import get_settings
 from core.sim.vtime import LoopClock, current_virtual_loop, real_io
 from core.utils.clock import Clock, system_clock
@@ -31,16 +32,10 @@ logger = logging.getLogger(__name__)
 
 #: How often a ringing phone checks that the call is still wanted (§5.4).
 CANCEL_POLL_S = 1.0
-#: ``ringing_timeout`` of the real SIP request (§5.2 step 5).
-RINGING_TIMEOUT_S = 30.0
 
 
 class FakeTelephonyForbidden(RuntimeError):
     """The fake backend was used where a real one is expected."""
-
-
-class DialAborted(TelephonyError):
-    """The permit was already used, the brief cancelled, or the lease lost. Nothing was dialled."""
 
 
 class Outcome(StrEnum):
@@ -66,17 +61,6 @@ _SIP_CODES = {
     Outcome.PROVIDER_ERROR: 503,
 }
 _CANCELLED_WHILE_RINGING = 487
-
-
-def call_status_for(sip_code: int) -> str:
-    """The outcome mapping of ARCHITECTURE §2.1 L6."""
-    if sip_code == 200:
-        return "answered"
-    if sip_code in (486, 600):
-        return CallStatus.BUSY.value
-    if sip_code in (408, 480, 487):
-        return CallStatus.NO_ANSWER.value
-    return CallStatus.FAILED.value
 
 
 @dataclass(frozen=True)
@@ -186,17 +170,21 @@ class FakeTelephony:
             raise TelephonyError(f"call {plan.call_id}: simulated dispatch failure")
         room = self._dispatch(plan)
         result = DispatchResult(room_name=room.name, call_id=plan.call_id, dispatch_id=room.dispatch_id)
-        with real_io():
-            await journal.record_dispatch(room.dispatch_id, room.name)  # 2
-            wanted = await journal.still_wanted()  # 3
+        try:
+            with real_io():
+                await journal.record_dispatch(room.dispatch_id, room.name)  # 2
+                wanted = await journal.still_wanted()  # 3
+                if wanted:
+                    await journal.mark_sip_requested()  # 4
+        except Exception:
+            await self.hangup(room.name)
+            raise
         if not wanted:
             await self.hangup(room.name)
             with real_io():
                 await journal.mark_abandoned("cancelled")
             return result
 
-        with real_io():
-            await journal.mark_sip_requested()  # 4
         self.sip_requests.append(plan.phone)
         result.sip_call_id = f"SCL_sim_{next(self._ids)}"
         code = await self._ring(room, dial, journal)  # 5
