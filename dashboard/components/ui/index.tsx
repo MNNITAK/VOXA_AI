@@ -8,16 +8,19 @@
  * easy to read in one pass.
  */
 
-import { ChevronDown, Loader2, X } from "lucide-react";
+import { ChevronDown, CircleAlert, Loader2, X } from "lucide-react";
+import Link from "next/link";
+import { useTranslations } from "next-intl";
 import {
   createContext,
   useContext,
-  useEffect,
   useId,
   useState,
   type ChangeEvent,
   type ReactNode,
 } from "react";
+
+import { useDialog } from "@/lib/useDialog";
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
@@ -39,7 +42,7 @@ export function Card({
   return (
     <div
       className={cx(
-        "rounded-xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
+        "min-w-0 rounded-xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
         padded && "p-5",
         className,
       )}
@@ -103,6 +106,39 @@ const VARIANTS: Record<Variant, string> = {
   success: "bg-[var(--ok-soft)] text-[var(--ok)] hover:bg-[rgba(52,211,153,0.22)] border-[rgba(52,211,153,0.3)]",
 };
 
+type Size = "sm" | "md";
+
+const buttonClass = (variant: Variant, size: Size, className?: string) =>
+  cx(
+    "inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium whitespace-nowrap",
+    "transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed",
+    size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
+    VARIANTS[variant],
+    className,
+  );
+
+/** A link that looks like a button. Never nest a `Button` in a `Link`: that is
+ *  two tab stops and two roles for one action. */
+export function ButtonLink({
+  href,
+  children,
+  variant = "secondary",
+  size = "md",
+  className,
+}: {
+  href: string;
+  children: ReactNode;
+  variant?: Variant;
+  size?: Size;
+  className?: string;
+}) {
+  return (
+    <Link href={href} className={buttonClass(variant, size, className)}>
+      {children}
+    </Link>
+  );
+}
+
 export function Button({
   children,
   onClick,
@@ -117,7 +153,7 @@ export function Button({
   children: ReactNode;
   onClick?: () => void;
   variant?: Variant;
-  size?: "sm" | "md";
+  size?: Size;
   disabled?: boolean;
   loading?: boolean;
   type?: "button" | "submit";
@@ -130,14 +166,9 @@ export function Button({
       onClick={onClick}
       disabled={disabled || loading}
       title={title}
-      className={cx(
-        "inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium",
-        "transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]",
-        size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
-        VARIANTS[variant],
-        className,
-      )}
+      aria-label={title}
+      aria-busy={loading || undefined}
+      className={buttonClass(variant, size, className)}
     >
       {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
       {children}
@@ -209,6 +240,27 @@ const FIELD =
   "transition-colors placeholder:text-[var(--text-dim)] " +
   "focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]";
 
+/** Ties a `Field`'s label, hint and error to the control inside it. */
+const FieldContext = createContext<{
+  id: string;
+  describedBy?: string;
+  invalid?: boolean;
+  required?: boolean;
+} | null>(null);
+
+/** Accessibility attributes for a control, from its `Field` or a bare label. */
+function useControl(label?: string) {
+  const field = useContext(FieldContext);
+  return field
+    ? {
+        id: field.id,
+        "aria-describedby": field.describedBy,
+        "aria-invalid": field.invalid || undefined,
+        "aria-required": field.required || undefined,
+      }
+    : { "aria-label": label };
+}
+
 export function Field({
   label,
   hint,
@@ -222,19 +274,29 @@ export function Field({
   children: ReactNode;
   required?: boolean;
 }) {
+  const id = useId();
+  const noteId = `${id}-note`;
+  const context = {
+    id,
+    describedBy: error || hint ? noteId : undefined,
+    invalid: Boolean(error),
+    required,
+  };
   return (
     <div className="space-y-1.5">
       {label && (
-        <label className="block text-xs font-medium text-[var(--text-muted)]">
+        <label htmlFor={id} className="block text-xs font-medium text-[var(--text-muted)]">
           {label}
           {required && <span className="ml-0.5 text-[var(--danger)]">*</span>}
         </label>
       )}
-      {children}
+      <FieldContext value={context}>{children}</FieldContext>
       {error ? (
-        <p className="text-xs text-[var(--danger)]">{error}</p>
+        <p id={noteId} className="text-xs text-[var(--danger)]">
+          {error}
+        </p>
       ) : (
-        hint && <p className="text-xs text-[var(--text-dim)] leading-relaxed">{hint}</p>
+        hint && <p id={noteId} className="text-xs text-[var(--text-dim)] leading-relaxed">{hint}</p>
       )}
     </div>
   );
@@ -249,6 +311,7 @@ export function Input({
   className,
   dir,
   onKeyDown,
+  label,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -258,9 +321,13 @@ export function Input({
   className?: string;
   dir?: "ltr" | "rtl";
   onKeyDown?: (e: React.KeyboardEvent) => void;
+  /** Accessible name when the input is not inside a `Field`. */
+  label?: string;
 }) {
+  const control = useControl(label ?? placeholder);
   return (
     <input
+      {...control}
       type={type}
       value={value}
       dir={dir}
@@ -288,8 +355,10 @@ export function Textarea({
   dir?: "ltr" | "rtl";
   className?: string;
 }) {
+  const control = useControl(placeholder);
   return (
     <textarea
+      {...control}
       value={value}
       rows={rows}
       dir={dir}
@@ -307,6 +376,7 @@ export function Select({
   placeholder,
   disabled,
   className,
+  label,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -314,7 +384,10 @@ export function Select({
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  /** Accessible name when the select is not inside a `Field`. */
+  label?: string;
 }) {
+  const control = useControl(label ?? placeholder);
   const groups = options.reduce<Record<string, typeof options>>((acc, option) => {
     const key = option.group ?? "";
     (acc[key] ||= []).push(option);
@@ -325,6 +398,7 @@ export function Select({
   return (
     <div className="relative">
       <select
+        {...control}
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
@@ -371,19 +445,21 @@ export function Slider({
   leftLabel?: string;
   rightLabel?: string;
 }) {
+  const control = useControl(leftLabel);
   const percent = ((value - min) / (max - min)) * 100;
 
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-3">
         <input
+          {...control}
           type="range"
           min={min}
           max={max}
           step={step}
           value={value}
           onChange={(e) => onChange(Number(e.target.value))}
-          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full outline-none
+          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full
             [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5
             [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full
             [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow
@@ -436,7 +512,6 @@ export function Toggle({
         onClick={() => onChange(!checked)}
         className={cx(
           "relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]",
           checked ? "bg-[var(--accent)]" : "bg-[var(--surface-3)]",
         )}
       >
@@ -469,6 +544,8 @@ export function Tabs({
       {tabs.map((tab) => (
         <button
           key={tab.id}
+          type="button"
+          aria-pressed={active === tab.id}
           onClick={() => onChange(tab.id)}
           className={cx(
             "relative whitespace-nowrap px-3 py-2 text-sm font-medium transition-colors",
@@ -509,18 +586,8 @@ export function Modal({
   footer?: ReactNode;
   width?: string;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    // Prevent the page behind the modal from scrolling.
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
-    };
-  }, [open, onClose]);
+  const ref = useDialog<HTMLDivElement>(open, onClose);
+  const titleId = useId();
 
   if (!open) return null;
 
@@ -528,14 +595,22 @@ export function Modal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
       <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         className={cx(
           "fade-up relative w-full rounded-xl border bg-[var(--surface-1)] shadow-2xl",
           width,
         )}
       >
         <div className="flex items-center justify-between border-b px-5 py-3.5">
-          <h3 className="text-sm font-semibold">{title}</h3>
+          <h2 id={titleId} className="text-sm font-semibold">
+            {title}
+          </h2>
           <button
+            type="button"
             onClick={onClose}
             className="rounded-md p-1 text-[var(--text-dim)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
             aria-label="Close"
@@ -573,7 +648,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex w-full max-w-sm flex-col gap-2">
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed bottom-5 right-0 z-[60] sm:right-5 flex w-full max-w-full flex-col gap-2 px-4 sm:max-w-sm sm:px-0"
+      >
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -617,6 +696,21 @@ export function EmptyState({
         )}
       </div>
       {action}
+    </div>
+  );
+}
+
+/** A request failed. Say so and offer a retry, never an empty list. */
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const t = useTranslations("common");
+  return (
+    <div role="alert">
+      <EmptyState
+        icon={<CircleAlert className="h-7 w-7 text-[var(--danger)]" />}
+        title={t("loadFailed")}
+        description={message}
+        action={onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}
+      />
     </div>
   );
 }

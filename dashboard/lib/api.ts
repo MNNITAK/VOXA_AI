@@ -16,6 +16,7 @@ import type {
   EnumOption,
   Language,
   LiveCall,
+  Me,
   Paginated,
   PhoneNumber,
   Pipeline,
@@ -23,6 +24,7 @@ import type {
   ProviderInfo,
   SystemHealth,
   TimeseriesPoint,
+  Usage,
   VadConfig,
   VadOverview,
   VadPoint,
@@ -72,7 +74,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // arrive as an array of field errors, which we flatten for display.
     const detail = (payload as { detail?: unknown })?.detail;
     let message = `Request failed (${response.status})`;
-    if (typeof detail === "string") {
+    if (response.status === 501) {
+      message = "This is not available in the beta yet.";
+    } else if (typeof detail === "string") {
       message = detail;
     } else if (Array.isArray(detail)) {
       message = detail
@@ -106,6 +110,12 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 }
 
 export const api = {
+  /** 501 until W0-T ships it. */
+  me: { get: () => get<Me>("/me") },
+
+  /** 501 until F3 ships it. */
+  usage: { get: () => get<Usage>("/usage") },
+
   meta: {
     enums: () => get<Record<string, EnumOption[]>>("/meta/enums"),
     languages: () => get<Language[]>("/meta/languages"),
