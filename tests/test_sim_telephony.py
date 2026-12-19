@@ -429,14 +429,14 @@ def test_the_simulator_dials_only_through_place_call():
 # --------------------------------------------------------------------------- #
 
 
-async def headless(dial, brain, steps, call_kwargs=None, *, verdict="allow", **plan_overrides):
+async def headless(dial, brain, steps, call_kwargs=None, *, verdict="allow", on_session=None, **plan_overrides):
     await init_db()
     plan = make_plan(**{"phone": f"+{next(_numbers)}", **plan_overrides})
     if call_kwargs is None:
         async with system_session() as session:
             agent = Agent(workspace_id=DEFAULT_WORKSPACE_ID, name="Sim", config={})
             session.add(agent)
-        call_kwargs = {"agent_id": agent.id, "disclose_ai": True}
+        call_kwargs = {"agent_id": agent.id, "disclose_ai": True, "on_session": on_session}
 
     async def main():
         with fake_telephony(default=dial) as fake:
@@ -503,7 +503,7 @@ async def test_a_worker_that_breaks_while_the_phone_rings_fails_the_test(outcome
         raise LookupError("broken worker")
 
     with pytest.raises(LookupError, match="broken worker"):
-        await headless(outcome, ScriptedAgent(), [], {"on_session": broken})
+        await headless(outcome, ScriptedAgent(), [], on_session=broken)
 
 
 async def test_the_sim_worker_honours_the_plan_like_the_real_one():
