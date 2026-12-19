@@ -6,17 +6,18 @@ but the phone, so a path around the gate would ring in the refusals below.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
 
 from control_plane.compliance import gate
 from control_plane.compliance.gate import ReasonCode as R
-from control_plane.db.models import BriefAttempt, Call, CallBrief, ComplianceAudit, PlatformDnc, SystemFlag
+from control_plane.db.models import BriefAttempt, Call, CallBrief, ComplianceAudit, Event, PlatformDnc, SystemFlag
 from control_plane.db.session import session_scope
 from control_plane.scheduler import dialer
 from control_plane.scheduler.dialer import Dialer, fire_now
+from control_plane.scheduler.reconciler import reconcile_once
 from control_plane.scheduler.recurrence import materialise_once
 from control_plane.sim import Dial, Outcome, fake_telephony
 from core.briefs.schedule import next_occurrence
@@ -50,15 +51,18 @@ def clock() -> FakeClock:
     return FakeClock(NOW)
 
 
-async def make_brief(world, phone: str, *, kind: str = "followup", rule: str | None = None, **values) -> str:
+async def make_brief(
+    world, phone: str, *, kind: str = "followup", rule: str | None = None, at: datetime = NOW,
+    schedule: dict | None = None, **values,
+) -> str:
     own = kind == "wakeup"
-    schedule = {"timezone": IST} | ({"recurrence": rule} if rule else {})
+    schedule = {"timezone": IST, **(schedule or {})} | ({"recurrence": rule} if rule else {})
     async with system_session() as session:
         brief = CallBrief(
             workspace_id=world.workspace_id, user_id=world.user_id, agent_id=world.agent_id, kind=kind,
             status="scheduled", target_phone=phone, requested_purpose="personal_self" if own else "service",
-            tz=IST, run_at=NOW, next_attempt_at=next_occurrence(rule, start=NOW, tz=IST) if rule else NOW,
-            recurrence=rule, is_series=bool(rule), updated_at=NOW - timedelta(seconds=1),
+            tz=IST, run_at=at, next_attempt_at=next_occurrence(rule, start=at, tz=IST) if rule else at,
+            recurrence=rule, is_series=bool(rule), updated_at=at - timedelta(seconds=1),
             spec={
                 "kind": kind, "target": {"phone": phone, "name": "Meera"}, "objective": "Ask about the order.",
                 "constraints": {"disclose_ai": not own}, "schedule": schedule,
@@ -220,6 +224,86 @@ async def test_a_limit_that_never_passes_does_not_put_a_call_off_for_ever(
         assert fake.sip_requests == []
     assert (brief.status, brief.failure_reason) == ("failed", code)
     assert timedelta(days=7) < clock.now() - NOW < timedelta(days=10)
+
+
+async def rings_for(clock: FakeClock, how_long: timedelta, outcome: Outcome) -> list[datetime]:
+    """When phones rang, looking every minute."""
+    end, rang = clock.now() + how_long, []
+    with fake_telephony(clock=clock, default=Dial(outcome, ring_s=0)) as fake:
+        while clock.now() < end:
+            before, at = len(fake.sip_requests), clock.now()
+            await materialise_once(clock=clock)
+            await Dialer(clock=clock).drain()
+            rang += [at] * (len(fake.sip_requests) - before)
+            clock.set(max(clock.now(), at + timedelta(minutes=1)))
+    return rang
+
+
+async def told(brief_id: str) -> int:
+    async with system_session() as session:
+        found = await session.execute(
+            select(Event.id).where(Event.type == "brief.failed", Event.subject_id == brief_id)
+        )
+        return len(found.all())
+
+
+@pytest.mark.parametrize("outcome", [Outcome.BUSY, Outcome.PROVIDER_ERROR])
+async def test_a_reminder_is_not_repeated_the_next_morning(world, clock, outcome):
+    """20:55 in India; the next try would come after nine."""
+    evening = NOW + timedelta(hours=9, minutes=25)
+    if outcome is Outcome.PROVIDER_ERROR:  # tried again within seconds
+        evening += timedelta(minutes=4, seconds=59)
+    clock.set(evening)
+    brief_id = await make_brief(world, number(), kind="reminder", at=evening)
+    assert await rings_for(clock, timedelta(hours=14), outcome) == [evening]
+    brief = await latest(brief_id)
+    assert (brief.status, brief.failure_reason, await told(brief_id)) == ("failed", "MISSED", 1)
+
+
+async def test_a_wake_up_outside_its_window_is_not_repeated_the_next_day(world, clock):
+    window = {"window": {"start": "11:00", "end": "11:40"}}
+    brief_id = await make_brief(world, world.own_phone, kind="wakeup", schedule=window)
+    assert await rings_for(clock, timedelta(hours=25), Outcome.BUSY) == [NOW]
+    brief = await latest(brief_id)
+    assert (brief.status, brief.failure_reason, await told(brief_id)) == ("failed", "MISSED", 1)
+
+
+async def test_a_daily_wake_up_that_was_missed_rings_again_the_next_day(world, clock):
+    window = {"window": {"start": "11:00", "end": "11:40"}}
+    start = NOW + timedelta(minutes=5)
+    await make_brief(world, world.own_phone, kind="wakeup", rule="FREQ=DAILY", at=start, schedule=window)
+    rang = await rings_for(clock, timedelta(hours=25), Outcome.BUSY)
+    assert rang == [start, start + timedelta(days=1)]
+
+
+@pytest.mark.parametrize("state,minutes,rings", [
+    ("sip_requested", 20, True), ("sip_requested", 60, False), ("dispatched", 5, True), ("dispatched", 16, False),
+])
+async def test_an_outage_does_not_restart_the_grace_of_a_wake_up(world, clock, state, minutes, rings):
+    """The dialer died, and nobody looked at the call until much later."""
+    brief_id = await make_brief(world, world.own_phone, kind="wakeup")
+    with world.scope():
+        claim = await dialer.claim_brief(brief_id, clock=clock)
+    assert claim.status == "dialing"
+    async with system_session() as session:
+        call = await session.get(Call, claim.call_id)
+        attempt = await session.get(BriefAttempt, call.attempt_id)
+        attempt.state = state
+        attempt.sip_requested_at = NOW if state == "sip_requested" else None
+    clock.advance(minutes * 60)
+
+    class NoRooms:
+        async def room_exists(self, _room):
+            return False
+
+        async def hangup(self, _room):
+            return True
+
+    await reconcile_once(rooms=NoRooms(), clock=clock)
+    rang = await rings_for(clock, timedelta(minutes=12), Outcome.ANSWERED)
+    assert len(rang) == int(rings)
+    if not rings:
+        assert (await latest(brief_id)).failure_reason == "MISSED"
 
 
 async def test_run_now_asks_the_gate_too(world, clock):

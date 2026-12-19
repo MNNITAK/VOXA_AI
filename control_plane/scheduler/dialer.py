@@ -292,7 +292,9 @@ async def _claim(
     attempt.effective_purpose = purpose
     brief.status = next_brief_status(brief.status, BriefEvent.CLAIM_ALLOW)
     brief.attempts_made += 1
-    brief.next_attempt_at = brief.deferred_since = brief.failing_since = None
+    # Should this try not reach the phone, the next one is for the same moment.
+    due_since = (_due_since(brief) if due_only else now) if brief.kind in PERSONAL_KINDS else None
+    brief.next_attempt_at, brief.deferred_since, brief.failing_since = None, due_since, None
     await settle.announce(
         session, EventType.BRIEF_DIALING, brief, now=now, call_id=call.id, attempt=attempt.attempt_no
     )

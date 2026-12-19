@@ -63,6 +63,8 @@ Newest first.
 - Every dial of the scheduler (briefs, retries, recurrence, refused wake-ups, run-now) passes
   the real gate. It puts a call off for limits and calling hours; an opt-out ends the brief.
 - A brief that limits have put off for 8 days fails instead of being asked about for ever.
+- No try of a wake-up or a reminder rings more than 15 minutes after it was due. One that calling
+  hours or its window would move ends as `MISSED`, and its owner is told.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
 
 ### Added (F4c, F4d Google)
