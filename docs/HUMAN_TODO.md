@@ -77,6 +77,13 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       of the Vobiz Call Logs entry for an inbound attempt (status + hangup cause / SIP
       code), or open a Vobiz support ticket quoting our
       origination URI (shown in the Vobiz trunk settings).
+- [ ] **How many calls at once does Vobiz allow?** Ask Vobiz support: "How many concurrent
+      channels does our account have, in and out together, how many new calls per second, and
+      which SIP code do you send when they are used up?" Every wake-up that rings at the same
+      moment needs one. Set `MAX_CONCURRENT_CALLS` in `.env` to that number or lower. Half of it
+      is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
+- [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
+      English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
 - [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** After inbound works:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
          ranges, and to tell you before it changes.

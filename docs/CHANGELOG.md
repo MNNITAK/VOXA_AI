@@ -15,13 +15,20 @@ Newest first.
 - Retries with backoff inside calling hours, recurrence across clock changes, and
   cancel at any moment of a dial (`briefs/cancel.py`).
 - `scheduler.dialer.fire_now()` for call-now routes; `compile_call_plan()`.
-- Migration 0014: `call_briefs.priority` and `deferred_since`.
+- Migration 0014: `call_briefs.priority`, `deferred_since` and `failing_since`.
+- Workspaces take turns for free lines. Browser and inbound calls leave the
+  personal reserve alone too, and are refused when the other lines are busy.
+- Wake-ups the carrier has no channel for are tried again for 15 minutes.
+- The AI disclosure is spoken in every language an agent can speak. Calls of
+  workspaces that are not approved end after 5 minutes.
 
 ### Changed (F2 scheduler)
 - api: `scheduled_at` on `POST /calls` needs a UTC offset. The dashboard sends one.
 - `MAX_CONCURRENT_CALLS` (25) is enforced.
 
 ### Fixed (F2 scheduler)
+- deploy: a rollback stops, or names, services the older release does not have.
+- logs: database and validation errors no longer quote rows or brief contents.
 - worker: a call the engine gave up just before the line closed unanswered left a
   second report behind, which could be delivered first.
 

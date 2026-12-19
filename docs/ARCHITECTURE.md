@@ -431,6 +431,9 @@ ORDER BY (b.requested_purpose='personal_self') DESC, b.priority, b.next_attempt_
 ```
 
 This only proposes. Each brief is then decided in its own transaction, inside `with_scope(ws)`: the dialer takes the advisory locks below (`db/locks.py`, before any row lock), locks the rows, looks again, and counts live calls against `MAX_CONCURRENT_CALLS`, of which `PERSONAL_RESERVE_PCT` is kept for `personal_self`. With no line free the brief stays due.
+
+- **Turns.** `personal_self` first. Then the workspace with the fewest calls that are live or began in the last 10 minutes goes next, so one with 60 calls waiting does not go before another's only one. `priority` orders the calls within a workspace.
+- **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `connect_web_call` and inbound resolution call it, and refuse when only reserved lines are left. New ways in (F3 web admission, F8 inbound) must call it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
    - **defer** → `next_attempt_at = retry_at`.
@@ -474,12 +477,15 @@ Rule: **a missing room never proves "not dialed".** Only the journal state decid
 - `dispatching` / `dispatched` → the dialer's `still_wanted()` check deletes the room;
 - `sip_requested` / answered → `telephony.hangup(room)`.
 The dialer's background task also checks `cancelled_at` while the phone is ringing and deletes the room.
+If a room cannot be deleted, cancelling again tries again, and so does the reconciler every 30 s, until the call has ended.
 
 ### 5.5 Retry, recurrence, firing precision
 - Retries happen on real outcomes only. Backoff pushes into allowed hours.
 - `declined` is never redialled. The worker cannot tell it from busy, so the brief waits for the SIP code.
-- Recurrence uses one RRULE (hourly or slower) in the brief's tz (`core/briefs/schedule.py`). A time the clocks skip rings when they have jumped; one that comes twice rings once. Occurrences are made 10 minutes ahead; after an outage only the latest missed one is made.
-- Firing: **±30 s subject to capacity.** `personal_self` attempts sort first and have reserved concurrency (§6.7). Acceptance test: 50 wake-ups due at 07:00 plus 200 queued business briefs; every wake-up fires within 30 s given `MAX_CONCURRENT_CALLS ≥ 50 %` reserve.
+- Recurrence uses one RRULE (hourly or slower) in the brief's tz (`core/briefs/schedule.py`). A time the clocks skip rings when they have jumped; one that comes twice rings once. Occurrences are made 10 minutes ahead; after an outage only the latest missed one is made. One that was past when the series was last edited or resumed is never made: whoever changes a series must let `updated_at` move. At most 24 a day, `INTERVAL` 1–999; `next_occurrence()` is the validator for every API.
+- Firing: **±30 s subject to capacity.** `personal_self` attempts sort first and have reserved concurrency (§6.7). Acceptance test: 50 wake-ups due at 07:00 plus 200 queued business briefs; every wake-up fires within 30 s given enough lines.
+- **How many lines:** wake-ups that ring together need that many lines at once. The reserve guarantees `MAX_CONCURRENT_CALLS × PERSONAL_RESERVE_PCT / 100`. So 50 wake-ups at 07:00 need `MAX_CONCURRENT_CALLS=100` at 50 %, or 50 lines that happen to be idle. The default of 25 guarantees 13; the rest wait for a line in turn, and fail as `MISSED` after 15 minutes. The carrier must allow as many channels.
+- **No free channel at the carrier** (SIP 503 or 429 within 5 s, so nothing rang): `wakeup` and `reminder` try again after 15 s, 30 s, 60 s, then every 2 minutes for up to 15 minutes, then fail as `LINES_BUSY`. These do not count as attempts. A later 503 may have rung, so it is not repeated.
 
 ### 5.6 Jobs
 `FOR UPDATE SKIP LOCKED`, 60 s leases with a 20 s heartbeat, idempotency keys. `dead` jobs emit `system.job_dead`.
