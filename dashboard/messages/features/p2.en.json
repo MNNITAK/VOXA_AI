@@ -144,7 +144,9 @@
     "spotify_pause": "Pause the music",
     "account_connect": "Connected the service",
     "account_disconnect": "Disconnected the service",
-    "oauth_complete": "Signed in to connect"
+    "oauth_complete": "Signed in to connect",
+    "appointment_find_times": "Offer free appointment times",
+    "appointment_book": "Book an appointment for a caller"
   },
   "permissions": {
     "howTitle": "How your assistant decides",
@@ -155,7 +157,7 @@
     },
     "modeHints": {
       "confirm": "It says what it is about to do and goes on only after a clear yes on the call.",
-      "auto": "It just does it. If the call has brought in text written by others, it still asks before changing or sending anything.",
+      "auto": "It just does it on calls with you. With anyone else it always asks before changing or sending anything, and also with you once the call has brought in text written by others.",
       "never": "It is switched off on every call."
     },
     "pin": "When you ring your assistant, it asks for your PIN on the keypad before it uses any of these, because a caller's number can be faked. Without a PIN they do not work on such calls. Never say your PIN aloud.",
@@ -218,6 +220,7 @@
     "shared_limit": "The platform's limit was used up.",
     "rate_limited": "The service was too busy.",
     "exchange_failed": "The sign-in was not completed.",
-    "provider_unreachable": "The service could not be reached."
+    "provider_unreachable": "The service could not be reached.",
+    "not_owner_confirms": "It always asks people other than you."
   }
 }

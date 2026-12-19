@@ -23,6 +23,50 @@ Newest first.
   flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
 - dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
 
+### Added (B7 actions for business agents)
+- agents: a section where the owner chooses what an agent may do for callers, in English
+  and Hindi. **Changed:** weather, flights and payment links are now off for callers until
+  switched on there; `calendar.free_busy` and `calendar.create_event` are the owner's alone.
+- `appointment.find_times` and `appointment.book`: offer free times from the owner's Google
+  Calendar, read one back, book it once. The owner is told (`appointment.booked`).
+- Payment links for callers go to their own number, up to the owner's limit, in the owner's
+  words. One person gets at most 2 a day from a workspace and 3 from the platform.
+- People other than the owner are always asked before anything is changed or sent.
+- `AgentConfig.caller_actions`: deploy the control plane and the worker together.
+
+### Added (P2 Connectors page)
+- dashboard: `/connectors`, in English and Hindi: connect, test, reconnect and
+  disconnect services, choose per tool whether the assistant asks first, and see what it
+  did. Signing in to a service now returns there.
+- api: tools in `GET /connectors` carry `agent_opt_in`.
+
+### Fixed (connectors)
+- `contact.resolve` says when only an address matched the name, instead of giving that
+  person as the answer.
+- A confirmation lasts 3 minutes from the end of the read-back, not from its start.
+  `/internal/v1/tools/confirm` takes an optional `waited_s`; deploy the control plane
+  before the worker.
+- A failed look at the calendar, or a failed song search, no longer "may have gone
+  through".
+### Added (B1 business knowledge)
+- Agents answer from PDF, Word, text and Markdown files, public web pages and
+  questions with answers. Reading happens in the scheduler's slow job runner, in a
+  process without secrets: 5 MB, 200 pages, 5,000 passages; 20 sources and 10
+  waiting jobs per workspace.
+- `knowledge.search` and `callback.request` on every call. Without an answer in the
+  documents the agent offers a call back, which becomes a task and
+  `callback.requested`. Hindi, Hinglish and English questions find either language.
+- A passage without the noun the question is about ("hostel fee") is unsure, not an answer.
+- One click adds a sample brochure of a fictional coaching institute, in English and Hindi.
+- The approved fact sheet is in the prompt of every call, scheduled briefs included
+  (`plans.facts_for`); on calls that ask for a PIN first it stays out. Drafts keep only lines whose numbers
+  are in the sources.
+- api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
+  `knowledge.failed`, `callback.requested`.
+- Optional `embedder` service (`COMPOSE_PROFILES=embedder`): search by meaning with
+  multilingual-e5-small. Everything works by words without it.
+- `python -m bench.knowledge_latency`. New packages: `pypdf`, `sentencepiece`.
+
 ### Added (B3 leads)
 - Every business call makes or updates a lead. The call analysis also reads how
   ready the caller is to buy; fixed weights turn that into a score of 0 to 100

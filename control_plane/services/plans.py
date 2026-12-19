@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, User, Workspace
+from control_plane.knowledge.search import approved_facts
 from control_plane.security.calltoken import mint_call_token
-from control_plane.tenancy import system_scope
+from control_plane.tenancy import system_scope, with_scope
 from core.briefs.plan import CallGuards, CallPlan
 from core.config.enums import Principal
 from core.config.schemas import AgentConfig, coerce_variables, with_stt_backup
@@ -59,6 +60,20 @@ async def runnable_config(
     return config.model_copy(
         update={"tools": [tool for tool in config.tools if tool.kind != "webhook"]}
     )
+
+
+#: Goes before the owner's approved text.
+_FACTS = (
+    "## Facts about the business, approved by its owner\n"
+    "Say amounts, dates, times and names exactly as written here. If a caller asks for something that is "
+    "neither here nor found by a look-up, do not guess: offer to confirm it and call back."
+)
+
+
+async def facts_for(session: AsyncSession, agent_id: str | None) -> str | None:
+    """The part of a plan's ``extra_context`` with the agent's approved fact sheet (§11.2 B1)."""
+    facts = await approved_facts(session, agent_id) if agent_id else None
+    return f"{_FACTS}\n{facts}" if facts else None
 
 
 #: The operator's own text may still promise one.
@@ -106,6 +121,9 @@ async def compile_config(
     workspace = workspace or await _workspace(session, call)
     config = await runnable_config(session, workspace, config)
     config = with_call_rules(config) if call.phone_number else without_transfers(config)
+    # Voxa's info agent answers strangers: it looks up nothing and leaves no tasks.
+    if (call.call_metadata or {}).get("route") == "info":
+        connectors = False
     return await with_connector_tools(session, call, config) if connectors else config
 
 
@@ -127,6 +145,10 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *,
     workspace = await _workspace(session, call)
     metadata = without_plan(call.call_metadata)
     config = await compile_config(session, call, config, workspace, connectors=not pin_first)
+    facts = None
+    if not pin_first:
+        with with_scope(call.workspace_id):
+            facts = await facts_for(session, call.agent_id)
 
     plan = CallPlan(
         call_id=call.id,
@@ -141,6 +163,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *,
         agent_config=config.model_dump(mode="json"),
         variables=coerce_variables(call.variables or {}),
         max_duration_s=min(config.max_call_duration_s, 900),
+        extra_context=facts,
         guards=CallGuards(pin_required=pin_first),
         metadata=metadata,
     )

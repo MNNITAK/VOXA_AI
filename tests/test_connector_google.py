@@ -102,9 +102,13 @@ class Google:
         ) else (None, None)
         items = [
             e for e in self.events.values()
-            if low is None or "date" in e["start"]
+            if all(
+                (e.get("extendedProperties") or {}).get("private", {}).get(k) == v
+                for k, v in (p.split("=", 1) for p in request.url.params.get_list("privateExtendedProperty"))
+            )
+            and (low is None or "date" in e["start"]
             or (datetime.fromisoformat(e["end"]["dateTime"]) > low
-                and datetime.fromisoformat(e["start"]["dateTime"]) < high)
+                and datetime.fromisoformat(e["start"]["dateTime"]) < high))
         ]
         return httpx.Response(200, json={"timeZone": "Asia/Kolkata", "items": items})
 
@@ -346,47 +350,14 @@ async def test_free_busy_says_when_and_never_what(provider):  # noqa: F811
     ]
     async with http_client() as client:
         _, person = await connected(provider, client, ["gcal"], events=events)
-        stranger = await new_call(person, principal="third_party")
+        call = await new_call(person)
         day = {"start": at("09:00"), "end": at("18:00")}
-        assert (await run(client, stranger, "calendar.free_busy", day))["status"] == "denied"
-        plan = {"agent_config": {"third_party_tools": ["calendar.free_busy", "calendar.create_event"]}}
-        stranger = await new_call(person, principal="third_party", call_metadata={"plan": plan})
-        text = (await run(client, stranger, "calendar.free_busy", day))["content"]
+        text = (await run(client, call, "calendar.free_busy", day))["content"]
         busy = text.split("Busy: ")[1]
         assert busy.count(" to ") == 2 and "10:00 am to 12:00 pm" in busy and "4:00 pm to 5:00 pm" in busy
         assert "surgery" not in text
-        assert (await run(client, stranger, "calendar.list_events", day))["status"] == "denied"
-        free = await run(client, stranger, "calendar.free_busy", {"start": at("12:00"), "end": at("16:00")})
+        free = await run(client, call, "calendar.free_busy", {"start": at("12:00"), "end": at("16:00")})
         assert free["content"].startswith("Free the whole time")
-
-        # Nobody books over something, and two callers do not share one booking.
-        taken = {"title": "Visit", "start": at("10:00"), "end": at("10:30")}
-        _, refused = await run_confirmed(client, stranger, "calendar.create_event", taken)
-        assert refused["status"] == "failed" and "not free" in refused["content"]
-        slot = {"title": "Visit", "start": at("12:00"), "end": at("12:30")}
-        assert (await run_confirmed(client, stranger, "calendar.create_event", slot))[1]["status"] == "ok"
-        assert "not added a second" in (await run_confirmed(client, stranger, "calendar.create_event", slot))[1]["content"]
-        other = await new_call(person, principal="third_party", call_metadata={"plan": plan})
-        assert "not free" in (await run_confirmed(client, other, "calendar.create_event", slot))[1]["content"]
-
-
-async def test_a_failed_look_at_the_calendar_is_not_called_a_booking(provider):  # noqa: F811
-    async with http_client() as client:
-        fake, person = await connected(provider, client, ["gcal"])
-        plan = {"agent_config": {"third_party_tools": ["calendar.create_event"]}}
-        stranger = await new_call(person, principal="third_party", call_metadata={"plan": plan})
-
-        def broken(method):
-            def handler(request):
-                return httpx.Response(503) if request.method == method else fake(request)
-            return handler
-
-        provider.handler = broken("GET")
-        _, result = await run_confirmed(client, stranger, "calendar.create_event", MEETING)
-        assert result["status"] == "failed" and "may have" not in result["content"]
-        provider.handler = broken("POST")
-        _, result = await run_confirmed(client, stranger, "calendar.create_event", MEETING)
-        assert result["status"] == "unknown" and "may have" in result["content"]
 
 
 async def test_a_calendar_with_too_much_in_it_is_never_called_free(provider):  # noqa: F811
