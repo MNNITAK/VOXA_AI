@@ -108,6 +108,17 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
         await completion.record_result(session, call, brief, now=now)
 
 
+async def give_up(call_id: str, rev: int) -> bool:
+    """The job died without a word. The call is over, so its brief must be too."""
+    async with session_scope() as session:
+        call, _, brief = await lifecycle.lock_call(session, call_id)
+        if call is None or call.analysis_rev != rev or call.analysis_status != AnalysisStatus.PENDING:
+            return False
+        call.analysis_status = AnalysisStatus.FAILED
+        await completion.record_result(session, call, brief, now=system_clock.now())
+        return True
+
+
 async def _set_status(call_id: str, rev: int, status: AnalysisStatus) -> None:
     async with session_scope() as session:
         call, _, brief = await lifecycle.lock_call(session, call_id)

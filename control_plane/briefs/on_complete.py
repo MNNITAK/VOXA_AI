@@ -58,7 +58,7 @@ async def run_on_complete_job(job: ClaimedJob, *, clock: Clock = system_clock) -
         elif isinstance(action, NotifyOwner):
             await _notify_owner(session, brief, action, uid, clock)
         elif isinstance(action, ScheduleBrief):
-            await _schedule(session, brief, spec, action, index, clock)
+            await _schedule(session, brief, spec, action, index, uid, clock)
 
 
 async def _update_crm(session: AsyncSession, brief: CallBrief, action: UpdateCrm) -> None:
@@ -129,29 +129,35 @@ async def _notify_owner(
         action.only_if == "failure" and succeeded is not False
     ):
         return
-    if (await session.execute(select(Event.id).where(Event.event_uid == uid))).first():
-        return
     who = brief.target_name or brief.target_phone
     verdict = {True: "succeeded", False: "did not succeed"}.get(succeeded, "is finished")
     why = result.get("reason") or (brief.failure_reason or "").replace("_", " ").lower()
     parts = [result.get("summary"), f"Reason: {why}." if why else None]
     if result.get("next_action"):
         parts.append(f"Next: {result['next_action']}")
+    await _tell(
+        session, brief, uid, title=f"The call to {who} {verdict}",
+        body="\n".join(p for p in parts if p) or "Open the dashboard for the details.",
+        channels=list(action.channels), clock=clock,
+    )
+
+
+async def _tell(
+    session: AsyncSession, brief: CallBrief, uid: str, *, title: str, body: str, channels: list[str],
+    clock: Clock,
+) -> None:
+    """One message to the owner per ``uid``, however often the job runs."""
+    if (await session.execute(select(Event.id).where(Event.event_uid == uid))).first():
+        return
     await emit(
         session, EventType.NOTIFICATION_CREATED, subject_type="brief", subject_id=brief.id,
-        payload={
-            "title": f"The call to {who} {verdict}",
-            "body": "\n".join(p for p in parts if p) or "Open the dashboard for the details.",
-            "channels": list(action.channels),
-        },
-        occurred_at=clock.now(),
-        event_uid=uid,
+        payload={"title": title, "body": body, "channels": channels}, occurred_at=clock.now(), event_uid=uid,
     )
 
 
 async def _schedule(
     session: AsyncSession, brief: CallBrief, spec: BriefCreate, action: ScheduleBrief, index: int,
-    clock: Clock,
+    uid: str, clock: Clock,
 ) -> None:
     """Only a new row in ``scheduled``: the dialer and the gate take it from there."""
     run_at = (brief.completed_at or clock.now()) + timedelta(seconds=action.delay_s)
@@ -165,8 +171,15 @@ async def _schedule(
                 clock=clock, system_key=True,
             )
     except (ValidationError, NotFound, service.Invalid, service.Conflict) as exc:
-        # The owner changed or deleted something since. Trying again would not help.
+        # It was fine when the brief was made, so something was changed or deleted
+        # since. Trying again would not help; the owner can.
         logger.warning("brief %s: its follow-up was not created: %s", brief.id, type(exc).__name__)
+        why = "its details are no longer valid" if isinstance(exc, ValidationError) else str(exc)
+        await _tell(
+            session, brief, uid, title="A follow-up call was not scheduled",
+            body=f"The follow-up of the call to {brief.target_name or brief.target_phone}: {why}.",
+            channels=["telegram", "email", "dashboard"], clock=clock,
+        )
 
 
 __all__ = ["ON_COMPLETE_JOB", "run_on_complete_job"]

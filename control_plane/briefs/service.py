@@ -7,16 +7,18 @@ the compliance gate.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import re
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, available_timezones
 
 from dateutil.rrule import rrulestr
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +44,9 @@ from core.briefs.contract import (
     BriefEvent,
     BriefStatus,
     CreatedBy,
+    CreateTask,
     InvalidTransition,
+    ScheduleBrief,
     SendWebhook,
     default_retry_policy,
     derive_purpose,
@@ -50,6 +54,7 @@ from core.briefs.contract import (
 )
 from core.config.enums import FinalSource
 from core.utils.clock import Clock, system_clock
+from core.utils.jsonsafe import json_safe
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,16 @@ SYSTEM_KEYS = ("recall:", "snooze:", "occ:", "retry:", "next:", "rerun:")
 
 #: How far in the past ``run_at`` may be: clocks differ and forms take a while.
 LATE_OK = timedelta(minutes=2)
+#: How far from now any time of a brief may be.
+MAX_AWAY = timedelta(days=5 * 366)
+MAX_ACTIONS = 10
+MAX_CAPTURE_FIELDS = 50
+#: The facts go into every prompt of the call.
+MAX_FACTS = 50
+MAX_FACTS_CHARS = 16_000
+MAX_SPEC_CHARS = 64_000
+#: A follow-up may plan a follow-up of its own, this many deep.
+MAX_FOLLOW_UPS = 3
 
 
 _TOO_OFTEN = re.compile(r"FREQ=(?:SECONDLY|MINUTELY|HOURLY)|BY(?:SECOND|MINUTE|HOUR)|INTERVAL=0*(?:;|$)", re.I)
@@ -100,12 +115,12 @@ async def create(
     key = spec.idempotency_key
     if key is not None and not system_key and key.startswith(SYSTEM_KEYS):
         raise Invalid(f"an idempotency key may not start with {key.partition(':')[0]}:")
+    now = clock.now()
+    _check_content(spec)
     digest = spec_hash(spec, schedule=schedule)
     if key is not None:
         # Parallel requests with one key: the second waits, then finds the first's row.
-        await session.execute(
-            select(func.pg_advisory_xact_lock(func.hashtextextended(tenant_key(f"brief:{key}"), 0)))
-        )
+        await _lock_key(session, key)
         existing = (
             await session.execute(select(CallBrief).where(CallBrief.idempotency_key == key))
         ).scalar_one_or_none()
@@ -114,7 +129,6 @@ async def create(
                 raise Conflict("this idempotency key was used for a different brief")
             return existing, False
 
-    now = clock.now()
     brief = CallBrief(
         user_id=user_id, created_by=created_by, idempotency_key=key, spec_hash=digest,
         status=BriefStatus.DRAFT, attempts_made=0, version=1, is_series=False,
@@ -128,13 +142,66 @@ async def create(
     return brief, True
 
 
-async def _apply(session: AsyncSession, brief: CallBrief, spec: BriefCreate, now: datetime) -> None:
+async def _lock_key(session: AsyncSession, key: str) -> None:
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(tenant_key(f"brief:{key}"), 0)))
+    )
+
+
+async def lock_keys(session: AsyncSession, keys: Iterable[Any]) -> None:
+    """Take the locks of many briefs at once, always in the same order.
+
+    Two bulk requests that took them row by row could each wait for the other.
+    """
+    for key in sorted({k for k in keys if isinstance(k, str) and len(k) <= 255 and json_safe(k) == k}):
+        await _lock_key(session, key)
+
+
+def _check_content(spec: BriefCreate) -> None:
+    """Limits of the database and of a prompt, which the contract does not state."""
+    try:
+        body = spec.model_dump(mode="json")
+        length = len(json.dumps(body))
+    except (ValueError, RecursionError) as exc:
+        raise Invalid("the brief cannot be stored") from exc
+    if json_safe(body) != body:
+        raise Invalid("the brief contains characters or numbers that cannot be stored")
+    for name, value, longest in (("preset", spec.preset, 32), ("target.language", spec.target.language, 16)):
+        if value and len(value) > longest:
+            raise Invalid(f"{name} is longer than {longest} characters")
+    if len(spec.on_complete) > MAX_ACTIONS:
+        raise Invalid(f"a brief may have at most {MAX_ACTIONS} on_complete actions")
+    if len(spec.capture.fields) > MAX_CAPTURE_FIELDS:
+        raise Invalid(f"a brief may capture at most {MAX_CAPTURE_FIELDS} fields")
+    facts = spec.context.facts
+    if len(facts) > MAX_FACTS or sum(len(k) + len(v) for k, v in facts.items()) > MAX_FACTS_CHARS:
+        raise Invalid(f"context.facts may hold {MAX_FACTS} facts and {MAX_FACTS_CHARS} characters")
+    if length > MAX_SPEC_CHARS:
+        raise Invalid("the brief is too long")
+
+
+@functools.cache
+def _timezones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+def _check_delay(name: str, seconds: int | None) -> None:
+    if seconds is not None and not 0 <= seconds <= MAX_AWAY.total_seconds():
+        raise Invalid(f"{name} must be between 0 and {MAX_AWAY.days} days")
+
+
+async def _apply(
+    session: AsyncSession, brief: CallBrief, spec: BriefCreate, now: datetime, *, depth: int = 0
+) -> None:
     """Check ``spec`` against this workspace and copy it onto the row."""
     schedule = spec.schedule
-    if schedule.timezone not in available_timezones():
+    if schedule.timezone not in _timezones():
         raise Invalid(f"unknown time zone {schedule.timezone!r}")
-    if spec.target.timezone and spec.target.timezone not in available_timezones():
+    if spec.target.timezone and spec.target.timezone not in _timezones():
         raise Invalid(f"unknown time zone {spec.target.timezone!r}")
+    for name, at in (("run_at", schedule.run_at), ("expires_at", schedule.expires_at)):
+        if at is not None and not now - MAX_AWAY <= at <= now + MAX_AWAY:
+            raise Invalid(f"{name} is too far away")
     if schedule.expires_at and schedule.expires_at <= max(now, schedule.run_at or now):
         raise Invalid("expires_at must be after run_at and in the future")
     if any(not 0 < s <= 7 * 86_400 for s in schedule.retries.backoff_s):
@@ -162,6 +229,10 @@ async def _apply(session: AsyncSession, brief: CallBrief, spec: BriefCreate, now
     for action in spec.on_complete:
         if isinstance(action, SendWebhook):
             await require_scoped(session, WebhookSubscription, action.subscription_id)
+        elif isinstance(action, CreateTask):
+            _check_delay("due_in_s", action.due_in_s)
+        elif isinstance(action, ScheduleBrief):
+            await _check_follow_up(session, brief, spec, action, agent_id, now, depth)
     if spec.constraints.escalation_phone_id:
         phone = await require_scoped(session, UserPhone, spec.constraints.escalation_phone_id)
         if phone.user_id != brief.user_id or not _is_verified(phone):
@@ -191,6 +262,33 @@ async def _apply(session: AsyncSession, brief: CallBrief, spec: BriefCreate, now
     brief.spec = spec.model_dump(mode="json")
 
 
+async def _check_follow_up(
+    session: AsyncSession, brief: CallBrief, spec: BriefCreate, action: ScheduleBrief,
+    agent_id: str | None, now: datetime, depth: int,
+) -> None:
+    """Make the follow-up as it will be made after the call, without keeping it.
+
+    Found out only then, a mistake would cost the owner the call.
+    """
+    if depth >= MAX_FOLLOW_UPS:
+        raise Invalid(f"follow-ups may be nested at most {MAX_FOLLOW_UPS} deep")
+    _check_delay("delay_s", action.delay_s)
+    run_at = max(now, spec.schedule.run_at or now) + timedelta(seconds=action.delay_s)
+    try:
+        child = follow_up_spec(spec, action.template, parent_id=None, key=None, run_at=run_at)
+        _check_content(child)
+        shadow = CallBrief(user_id=brief.user_id)
+        await _apply(session, shadow, child, run_at, depth=depth + 1)
+    except ValidationError as exc:
+        first = exc.errors(include_url=False, include_input=False, include_context=False)[0]
+        where = ".".join(map(str, first["loc"]))
+        raise Invalid(f"the template of schedule_brief: {where}: {first['msg']}") from exc
+    except Invalid as exc:
+        raise Invalid(f"the template of schedule_brief: {exc}") from exc
+    if agent_id and not shadow.agent_id:
+        raise Invalid("the template of schedule_brief: choose an agent")
+
+
 def _check_recurrence(rule: str, start: datetime, timezone: str) -> None:
     """A rule the scheduler can expand. How it does is its own business."""
     if len(rule) > 500 or "\n" in rule or "DTSTART" in rule.upper():
@@ -199,7 +297,7 @@ def _check_recurrence(rule: str, start: datetime, timezone: str) -> None:
         raise Invalid("a brief may recur at most daily")
     try:
         rrulestr(rule, dtstart=start.astimezone(ZoneInfo(timezone)))
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         raise Invalid("recurrence is not a valid RRULE (UNTIL must be in UTC, ending in Z)") from exc
 
 
@@ -248,10 +346,13 @@ async def update(
     now = clock.now()
     # ``idempotency_key`` and ``spec_hash`` keep describing the request that created it.
     spec = BriefCreate.model_validate({**brief.spec, **changes})
-    was_series = brief.is_series
+    _check_content(spec)
+    was_series, run_at = brief.is_series, brief.run_at
     if brief.status == BriefStatus.SCHEDULED and was_series != bool(spec.schedule.recurrence):
         raise Conflict("cancel the brief and make a new one to change whether it repeats")
     await _apply(session, brief, spec, now)
+    if "schedule" not in changes:
+        brief.run_at = run_at  # "now" was turned into a time when it was scheduled
     brief.version += 1
     if brief.status == BriefStatus.SCHEDULED and "schedule" in changes:
         _set_due(brief, now)
@@ -418,7 +519,7 @@ async def _live_call(session: AsyncSession, brief_id: str) -> str | None:
 
 
 def follow_up_spec(
-    spec: BriefCreate, template: dict[str, Any], *, parent_id: str, key: str, run_at: datetime | None
+    spec: BriefCreate, template: dict[str, Any], *, parent_id: str | None, key: str | None, run_at: datetime | None
 ) -> BriefCreate:
     """The spec of a child brief: the parent's, with ``template`` merged over it.
 
@@ -429,8 +530,11 @@ def follow_up_spec(
     base["on_complete"] = []
     base["schedule"] |= {"recurrence": None, "expires_at": None, "run_at": None}
     merged = _merge(base, template)
+    for part in ("target", "schedule"):
+        if not isinstance(merged[part], dict):
+            raise Invalid(f"{part} must be an object")
     merged["schedule"]["run_at"] = run_at
-    if merged["target"]["phone"] != base["target"]["phone"] and "contact_id" not in template["target"]:
+    if merged["target"].get("phone") != base["target"]["phone"] and "contact_id" not in template["target"]:
         merged["target"]["contact_id"] = None  # somebody else
     merged |= {"idempotency_key": key, "parent_brief_id": parent_id}
     return BriefCreate.model_validate(merged)

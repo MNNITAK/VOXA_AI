@@ -6,6 +6,7 @@ decide what becomes a call.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +15,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import Scope
@@ -35,6 +37,9 @@ from core.briefs.contract import (
     PersonaOverride,
     SuccessCriteria,
 )
+from core.utils.jsonsafe import json_safe
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/briefs", tags=["briefs"])
 
@@ -190,6 +195,7 @@ async def create_bulk(
 ) -> BulkResult:
     """Up to 500 briefs. Each row is created or rejected by itself."""
     items: list[BulkItem] = []
+    await service.lock_keys(session, (row.get("idempotency_key") for row in payload.briefs))
     for index, row in enumerate(payload.briefs):
         try:
             spec = BriefCreate.model_validate(row)
@@ -200,10 +206,14 @@ async def create_bulk(
             items.append(BulkItem(index=index, status="created" if created else "existing", brief_id=brief.id))
         except ValidationError as exc:
             first = exc.errors(include_url=False, include_input=False, include_context=False)[0]
-            where = ".".join(map(str, first["loc"]))
+            where = json_safe(".".join(map(str, first["loc"])))
             items.append(BulkItem(index=index, status="rejected", error=f"{where}: {first['msg']}"))
         except (*_REFUSALS, NotFound) as exc:
             items.append(BulkItem(index=index, status="rejected", error=str(exc)))
+        except (DataError, IntegrityError, OverflowError) as exc:
+            # Its savepoint is gone. The message may quote the row, so it stays out of the log.
+            logger.warning("bulk brief %d could not be stored: %s", index, type(exc).__name__)
+            items.append(BulkItem(index=index, status="rejected", error="this row could not be stored"))
     count = {name: sum(i.status == name for i in items) for name in ("created", "existing", "rejected")}
     return BulkResult(**count, items=items)
 

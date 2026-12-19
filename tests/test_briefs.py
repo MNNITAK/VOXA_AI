@@ -35,7 +35,9 @@ from control_plane.db.models import (  # noqa: E402
     WebhookDelivery,
 )
 from control_plane.db.session import session_scope  # noqa: E402
-from control_plane.jobs import ClaimedJob  # noqa: E402
+from control_plane.events.outbox import emit  # noqa: E402
+from control_plane.events.types import EventType  # noqa: E402
+from control_plane.jobs import ClaimedJob, queue  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from control_plane.sim import fake_telephony  # noqa: E402
 from core.briefs.contract import BriefCreate  # noqa: E402
@@ -143,6 +145,25 @@ async def test_the_platforms_own_keys_cannot_be_taken(client, body, prefix):
         ({"agent_id": None}, 400),
         ({"self_demo": True}, 400),
         ({"requested_purpose": "personal_self"}, 422),
+        ({"schedule": {"run_at": "9999-12-31T23:59:59Z", "recurrence": "FREQ=DAILY"}}, 400),
+        ({"schedule": {"expires_at": "9999-12-31T23:59:59Z"}}, 400),
+        ({"target": {"phone": PHONE, "name": "a\x00b"}}, 400),
+        ({"objective": "a\x00"}, 400),
+        ({"idempotency_key": "a\x00"}, 400),
+        ({"context": {"facts": {"a\x00": "b"}}}, 400),
+        ({"target": {"phone": PHONE, "language": "x" * 500}}, 400),
+        ({"preset": "x" * 500}, 400),
+        ({"context": {"facts": {str(i): "x" * 1000 for i in range(100)}}}, 400),
+        ({"on_complete": [{"type": "notify_owner"}] * 11}, 400),
+        ({"on_complete": [{"type": "create_task", "title": "x", "due_in_s": 10**15}]}, 400),
+        ({"on_complete": [{"type": "create_task", "title": "x", "due_in_s": -5}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {}, "delay_s": 10**15}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"schedule": None}}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"target": None}}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"nonsense": 1}}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"agent_id": None}}]}, 400),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"agent_id": "nope"}}]}, 404),
+        ({"on_complete": [{"type": "schedule_brief", "template": {"schedule": {"timezone": "Mars/Base"}}}]}, 400),
     ],
 )
 async def test_briefs_that_cannot_be_carried_out_are_refused(client, me, body, over, code):
@@ -151,7 +172,7 @@ async def test_briefs_that_cannot_be_carried_out_are_refused(client, me, body, o
 
 
 async def test_a_series_never_gets_a_dial_time(client, body):
-    rule = "FREQ=WEEKLY;BYDAY=MO;UNTIL=20400101T000000Z"
+    rule = "FREQ=WEEKLY;BYDAY=MO;UNTIL=20300101T000000Z"
     made = (await client.post(f"{API}?schedule=true", json=body(schedule={"recurrence": rule}))).json()
     assert (made["status"], made["is_series"], made["next_attempt_at"]) == ("scheduled", True, None)
     assert (await client.post(f"{API}/{made['id']}/run-now")).status_code == 409
@@ -186,6 +207,39 @@ async def test_bulk_takes_the_good_rows_and_explains_the_bad(client, me, body):
     assert (await client.post(f"{API}/bulk", json=too_many)).status_code == 422
 
 
+async def test_one_unstorable_row_fails_alone(client, me, body, monkeypatch):
+    rows = [body(), body(objective="a\x00"), body(preset="x" * 500), body()]
+    answer = (await client.post(f"{API}/bulk", json={"briefs": rows})).json()
+    assert [i["status"] for i in answer["items"]] == ["created", "rejected", "rejected", "created"]
+
+    # And one that only the database objects to.
+    monkeypatch.setattr(service, "_check_content", lambda *_args: None)
+    answer = (await client.post(f"{API}/bulk", json={"briefs": rows})).json()
+    assert [i["status"] for i in answer["items"]] == ["created", "rejected", "rejected", "created"]
+    assert len(await me.rows(CallBrief)) == 4
+
+
+async def test_bulk_requests_with_the_same_keys_do_not_deadlock(client, me, body):
+    rows = [body(idempotency_key=f"k{n}") for n in range(40)]
+    answers = await asyncio.gather(
+        *(client.post(f"{API}/bulk", json={"briefs": order}) for order in (rows, rows[::-1]))
+    )
+    assert sorted(a.json()["created"] for a in answers) == [0, 40]
+    assert len(await me.rows(CallBrief)) == 40
+
+
+async def test_follow_ups_may_not_be_nested_without_end(client, body):
+    template: dict = {}
+    for _ in range(10):
+        template = {"on_complete": [{"type": "schedule_brief", "template": template}]}
+    nested = body(on_complete=[{"type": "schedule_brief", "template": template}])
+    assert (await client.post(API, json=nested)).status_code == 400
+    fine = {"on_complete": [{"type": "schedule_brief", "template": {"objective": "Third call."}}]}
+    assert (
+        await client.post(API, json=body(on_complete=[{"type": "schedule_brief", "template": fine}]))
+    ).status_code == 201
+
+
 async def test_presets_make_valid_briefs(client, body):
     listed = (await client.get(f"{API}/presets")).json()
     assert [p["id"] for p in listed] == [p.id for p in PRESETS]
@@ -209,9 +263,15 @@ async def test_an_edit_needs_the_version_it_was_made_from(client, body):
     assert (await client.patch(path, json={"version": 2, "status": "done"})).status_code == 422
 
 
+async def test_editing_the_goal_leaves_the_time_alone(client, body):
+    made = (await client.post(f"{API}?schedule=true", json=body())).json()
+    edited = (await client.patch(f"{API}/{made['id']}", json={"version": 1, "objective": "Z."})).json()
+    assert made["run_at"] and (edited["run_at"], edited["next_attempt_at"]) == (made["run_at"], made["next_attempt_at"])
+
+
 async def test_moving_a_scheduled_brief_moves_its_dial_time(client, body):
     made = (await client.post(f"{API}?schedule=true", json=body())).json()
-    later = "2040-01-01T09:00:00+05:30"
+    later = "2030-01-01T09:00:00+05:30"
     schedule = {"timezone": "Asia/Kolkata", "run_at": later}
     moved = await client.patch(f"{API}/{made['id']}", json={"version": 1, "schedule": schedule})
     assert datetime.fromisoformat(moved.json()["next_attempt_at"]) == datetime.fromisoformat(later)
@@ -312,7 +372,31 @@ async def test_events_can_be_read_back_in_order(client, body):
     rest = (await client.get("/api/v1/events", params={"before": ids[-1]})).json()
     assert len(rest["items"]) == 2 and rest["next_before"] is None
     newer = (await client.get("/api/v1/events", params={"after": ids[1], "type": "brief.scheduled"})).json()
-    assert [e["id"] for e in newer["items"]] == ids[:1]
+    # Anything another running transaction could have hidden is given again.
+    assert newer["items"][0]["id"] == ids[0] and ids[1] not in [e["id"] for e in newer["items"]]
+
+
+async def test_reading_on_from_an_event_never_misses_one_committed_late(client, me):
+    """Ids are handed out when an event is written, not when it becomes visible."""
+    written, commit = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> int:
+        with me.scope():
+            async with session_scope() as session:
+                event = await emit(session, EventType.TASK_CREATED)
+                written.set()
+                await commit.wait()
+                return event.id
+
+    running = asyncio.create_task(slow())
+    await written.wait()
+    seen = await me.emit(EventType.TASK_CREATED)
+    page = (await client.get("/api/v1/events")).json()
+    assert [e["id"] for e in page["items"]] == [seen.id]
+    commit.set()
+    hidden = await running
+    newer = (await client.get("/api/v1/events", params={"after": seen.id})).json()
+    assert hidden < seen.id and [e["id"] for e in newer["items"]] == [hidden]
 
 
 # -- how it went -------------------------------------------------------------------
@@ -477,8 +561,39 @@ async def test_an_action_whose_target_is_gone_changes_nothing(client, me, body, 
     )
     async with system_session() as session:
         await session.execute(update(Agent).where(Agent.id == agent).values(is_active=False))
-    await run_actions(me)
+    await run_actions(me, times=2)
     assert len(await me.rows(CallBrief)) == 1
+    told = [e.payload["title"] for e in await me.rows(Event) if e.type == "notification.created"]
+    assert told.count("A follow-up call was not scheduled") == 1
+
+
+@pytest.mark.parametrize("lost", ["dead", "running", "queued"])
+async def test_a_brief_is_finished_even_if_its_analysis_died(client, me, body, lost):
+    from control_plane.scheduler.reconciler import reconcile_once
+
+    made = await client.post(f"{API}?schedule=true", json=body(on_complete=[{"type": "notify_owner"}]))
+    call_id = await ringing(me, made.json()["id"], answered=True)
+    await finish(me, call_id, status="completed", transcript=[{"speaker": "user", "text": "Yes"}])
+    async with system_session() as session:
+        jobs = select(Job).where(Job.workspace_id == me.workspace_id, Job.kind == "call.analyze")
+        job = (await session.execute(jobs)).scalar_one()
+        if lost != "queued":
+            job.status, job.lease_until = "running", now() - timedelta(seconds=1)
+        if lost == "dead":
+            job.attempts = job.max_attempts
+    if lost == "dead":
+        assert await queue.claim("x", kinds=["call.analyze"], limit=5, now=now()) == []
+
+    for _ in range(2):
+        await reconcile_once()
+    brief = (await client.get(f"{API}/{made.json()['id']}")).json()
+    (call,) = await me.rows(Call)
+    if lost != "dead":  # somebody will still do it
+        assert brief["result"] is None and call.analysis_status == "pending"
+        return
+    assert call.analysis_status == "failed" and brief["result"]["success"] is None
+    assert (await types(me)).count("brief.completed") == 1
+    assert len([j for j in await me.rows(Job) if j.kind == ON_COMPLETE_JOB]) == 1
 
 
 async def test_old_rows_without_a_contract_are_left_alone(me):
