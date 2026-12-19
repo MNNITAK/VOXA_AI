@@ -758,6 +758,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/connectors/executor.py": "finding the call a tool request is about",
     "control_plane/events/dispatcher.py": "events of every workspace; each is fanned out in its own scope",
     "control_plane/events/receipts.py": "receipts of incoming webhooks belong to the platform",
+    "control_plane/events/retention.py": "deletes old events of every workspace",
     "control_plane/events/webhooks.py": "claiming the due deliveries of every workspace",
     "control_plane/jobs/queue.py": "claiming and updating jobs of every workspace",
     "control_plane/jobs/runner.py": "jobs that belong to no workspace",

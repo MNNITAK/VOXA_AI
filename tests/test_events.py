@@ -237,3 +237,160 @@ async def test_a_provider_event_is_handled_once_and_again_after_a_failure():
         assert [await first_time(session, "telegram", i, now=now) for i in (*long, *long)] == [
             True, True, False, False,
         ]
+
+
+# -- one tenant's bad events ------------------------------------------------------
+
+
+def _fails_for(bad, error=RuntimeError):
+    def fussy(event):
+        if event.workspace_id == bad.workspace_id:
+            raise error("boom: private words")
+        return ()
+
+    return fussy
+
+
+async def test_a_backlog_of_bad_events_holds_up_nobody_else():
+    mallory, victim = await make_tenant(), await make_tenant()
+    await victim.webhook("*")
+    for _ in range(dispatcher.BATCH + 5):
+        await mallory.emit(EventType.TASK_CREATED)
+    await victim.emit(EventType.PIN_LOCKED)
+    await dispatch_once([_fails_for(mallory)])
+    assert len(await victim.rows(WebhookDelivery)) == 1
+
+
+async def test_a_bad_event_waits_longer_each_time_and_then_is_dead():
+    a, clock = await make_tenant(), FakeClock(datetime.now(timezone.utc))
+    event = await a.emit(EventType.TASK_CREATED)
+    consumers = [_fails_for(a)]
+    for wait in dispatcher.BACKOFF_S:
+        assert await dispatch_once(consumers, clock=clock) == 0
+        clock.advance(wait - 1)
+        before = (await a.rows(Event))[0].dispatch_attempts
+        await dispatch_once(consumers, clock=clock)  # not due yet
+        assert (await a.rows(Event))[0].dispatch_attempts == before
+        clock.advance(1)
+    await dispatch_once(consumers, clock=clock)
+    (row,) = await a.rows(Event)
+    assert row.dispatch_attempts == len(dispatcher.BACKOFF_S) + 1
+    assert row.dead_at is not None and row.dispatched_at is None and row.dispatch_error == "RuntimeError"
+    async with system_session() as session:
+        told = (
+            await session.execute(
+                select(Event).where(Event.type == "system.event_dead", Event.subject_id == str(event.id))
+            )
+        ).scalar_one()
+    assert told.payload["workspace_id"] == a.workspace_id and "private words" not in str(told.payload)
+    clock.advance(10 * 86_400)
+    await dispatch_once(clock=clock)  # nothing is wrong any more, but it was given up
+    assert (await a.rows(Event))[0].dispatched_at is None
+
+
+async def test_a_failure_inside_the_database_keeps_the_rest_of_the_batch(monkeypatch):
+    bad, good = await make_tenant(), await make_tenant()
+    await good.webhook("*")
+    await bad.emit(EventType.TASK_CREATED)
+    await good.emit(EventType.TASK_CREATED)
+    real = dispatcher._dispatch
+
+    async def breaks(session, event, consumers, now):
+        if event.workspace_id == bad.workspace_id:
+            event.type = "x" * 100
+            await session.flush()
+        await real(session, event, consumers, now)
+
+    monkeypatch.setattr(dispatcher, "_dispatch", breaks)
+    assert await dispatch_once() == 1
+    assert len(await good.rows(WebhookDelivery)) == 1
+    assert (await bad.rows(Event))[0].dispatch_attempts == 1
+
+
+async def test_a_large_backlog_takes_turns_with_other_workspaces():
+    loud, modest = await make_tenant(), await make_tenant()
+    for _ in range(12):
+        await loud.emit(EventType.TASK_CREATED)
+    await modest.emit(EventType.TASK_CREATED)
+    await dispatch_once(limit=4)
+    assert (await modest.rows(Event))[0].dispatched_at is not None
+
+
+# -- redaction: the words around it decide -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mera पिन 482913 hai", "ओटीपी है 4821", "पिन नंबर 4 8 2 9 1 3", "पासवर्ड 482913", "PIN is 4-8-2-9-1-3",
+        "pin 4829 13", "pin: 4.8.2.9", "verification code 4821", "पिन ४८२९१३",
+    ],
+)
+def test_spoken_codes_are_taken_out(text):
+    clean = scrub({"summary": text})["summary"]
+    assert REDACTED in clean and not re.search(r"\d", clean)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"token_amount": 50000}, {"token_number": "12"}, {"captured": {"pin": "560001", "token_amount": 5}},
+        {"address": "MG Road", "pin": 560001}, {"city": "Pune", "pin": "411 001"},
+        {"s": "The otp token amount is 50000"}, {"s": "पिन कोड 560001"}, {"s": "PIN code: 560001"},
+    ],
+)
+def test_money_and_postal_codes_are_kept(payload):
+    assert scrub(payload) == payload
+
+
+@pytest.mark.parametrize(
+    "payload", [{"pin": "560001"}, {"captured": {"pin": "4821"}}, {"city": "Pune", "pin": "48291375"}, {"token": "5"}]
+)
+def test_in_doubt_a_code_is_taken_out(payload):
+    assert REDACTED in str(scrub(payload))
+
+
+# -- retention -----------------------------------------------------------------------
+
+
+async def test_old_events_deliveries_and_receipts_are_deleted(monkeypatch):
+    from control_plane.events import retention
+    from core.config.settings import Settings
+
+    a, now = await make_tenant(), datetime.now(timezone.utc)
+    hook = await a.webhook("*")
+    old, fresh = now - timedelta(days=31), now - timedelta(days=29)
+    made = {}
+    for name, at, status in (
+        ("old", old, "delivered"), ("old pending", old, "pending"), ("old waiting", old, None),
+        ("old unsent", old, "none"), ("fresh", fresh, "dead"),
+    ):
+        event = await a.emit(EventType.CALL_ENDED, payload={"n": name}, occurred_at=at)
+        made[name] = event.id
+        async with system_session() as session:
+            row = await session.get(Event, event.id)
+            row.dispatched_at = None if status is None else at
+        if status not in (None, "none"):
+            await a.add(WebhookDelivery(subscription_id=hook.id, event_id=event.id, status=status))
+    ids = [uuid.uuid4().hex for _ in range(2)]
+    async with system_session() as session:
+        await first_time(session, "razorpay", ids[0], now=now - timedelta(days=181))
+        await first_time(session, "razorpay", ids[1], now=now - timedelta(days=100))
+
+    async def receipts():
+        async with system_session() as session:
+            rows = await session.execute(
+                select(WebhookReceipt.event_id).where(WebhookReceipt.event_id.in_(ids))
+            )
+            return set(rows.scalars())
+
+    settings = Settings(event_retention_days=0, webhook_receipt_retention_days=0)
+    monkeypatch.setattr(retention, "get_settings", lambda: settings)
+    await retention.purge_once(clock=FakeClock(now))
+    assert len(await a.rows(Event)) == 5 and len(await receipts()) == 2  # 0 keeps them for good
+
+    settings.event_retention_days, settings.webhook_receipt_retention_days = 30, 180
+    monkeypatch.setattr(retention, "BATCH", 1)
+    await retention.purge_once(clock=FakeClock(now))
+    assert {e.payload["n"] for e in await a.rows(Event)} == {"old pending", "old waiting", "fresh"}
+    assert len(await a.rows(WebhookDelivery)) == 2 and await receipts() == {ids[1]}

@@ -288,3 +288,79 @@ async def test_redelivery_keeps_the_event_and_counts_on(client, endpoint):
     off = await client.patch(f"{API}/{made['id']}", json={"is_active": False})
     assert off.json()["is_active"] is False
     assert (await client.post(path)).status_code == 409
+
+
+async def test_the_test_button_cannot_be_used_as_a_hammer(client, endpoint, monkeypatch):
+    monkeypatch.setattr("control_plane.security.ratelimit.HOUR_S", 7200)  # a counter of its own
+    made = (await make(client)).json()
+    codes = [(await client.post(f"{API}/{made['id']}/test")).status_code for _ in range(webhooks.TESTS_PER_HOUR + 3)]
+    assert codes.count(429) >= 3 and len(endpoint.requests) == codes.count(200) <= webhooks.TESTS_PER_HOUR
+
+
+# -- slow receivers ----------------------------------------------------------------
+
+
+async def test_running_requests_count_towards_the_limit(clock):
+    tenant = await make_tenant()
+    await tenant.webhook("*")
+    for _ in range(6):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    busy = {tenant.workspace_id: webhooks.PER_WORKSPACE - 1}
+    assert len(await webhooks.claim(clock.now(), limit=16, busy=busy)) == 1
+
+
+async def test_workspaces_take_turns_whoever_waited_longest(clock, monkeypatch):
+    """Twenty slow workspaces with a backlog, and one event that came last."""
+    order = []
+
+    async def slow(item, *, clock):
+        order.append(item.workspace_id)
+        await asyncio.sleep(0.01)
+        async with system_session() as session:
+            (await session.get(WebhookDelivery, item.id)).status = "delivered"
+
+    monkeypatch.setattr(webhooks, "deliver", slow)
+    monkeypatch.setattr(webhooks, "POLL_S", 0.01)
+    crowd = [await make_tenant() for _ in range(20)]
+    for tenant in crowd:
+        await tenant.webhook("*")
+        for _ in range(6):
+            await tenant.emit(EventType.TASK_CREATED)
+    late = await make_tenant()
+    await late.webhook("*")
+    await late.emit(EventType.TASK_CREATED)
+    while await dispatch_once(clock=clock):
+        pass
+    stop = asyncio.Event()
+    running = asyncio.create_task(WebhookSender(clock=clock, slots=4).run(stop))
+    while late.workspace_id not in order and len(order) < 121:
+        await asyncio.sleep(0.01)
+    stop.set()
+    await running
+    assert order.index(late.workspace_id) <= len(crowd)  # one turn each, not their backlog
+
+
+async def test_an_endpoint_that_is_always_slow_is_slowed_down_and_then_switched_off(endpoint, clock, monkeypatch):
+    monkeypatch.setattr(webhooks, "SLOW_S", 0.0)
+    tenant, _ = await one_delivery(clock)
+    for _ in range(webhooks.SLOW_LIMIT + 2):
+        await tenant.emit(EventType.TASK_CREATED)
+    await dispatch_once(clock=clock)
+    sender = WebhookSender(clock=clock)
+    assert await sender._start_due() == webhooks.PER_WORKSPACE
+    await asyncio.gather(*sender._running)
+    assert await sender._start_due() == 1  # one at a time from now on
+    await asyncio.gather(*sender._running)
+    await sender.drain()
+    (row,) = await tenant.rows(WebhookSubscription)
+    assert not row.is_active and "too slow" in row.disabled_reason
+    assert len(endpoint.requests) == webhooks.SLOW_LIMIT
+    (told,) = [e for e in await tenant.rows(Event) if e.type == "webhook.disabled"]
+    assert told.payload["reason"] == "slow"
+
+
+async def test_one_quick_answer_clears_the_slow_count(endpoint, clock):
+    tenant, _ = await one_delivery(clock, consecutive_slow=webhooks.SLOW_LIMIT - 1)
+    await WebhookSender(clock=clock).drain()
+    assert (await tenant.rows(WebhookSubscription))[0].consecutive_slow == 0

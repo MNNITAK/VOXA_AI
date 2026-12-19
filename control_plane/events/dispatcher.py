@@ -2,7 +2,8 @@
 
 Each event is handled once, in one transaction that writes its webhook
 deliveries and internal jobs and marks it dispatched. A crash before the commit
-leaves it as it was, so the next pass does it again from the start.
+leaves it as it was, so the next pass does it again from the start. An event that
+cannot be dispatched is tried again later and later, and then given up.
 
 An event goes only to subscriptions of its own workspace: they are read in that
 workspace's scope. ``system.*`` events belong to none and reach no webhook.
@@ -16,16 +17,17 @@ import logging
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import session_scope
-from control_plane.events.types import matches
+from control_plane.events.outbox import emit
+from control_plane.events.types import EventType, matches
 from control_plane.jobs import enqueue
 from control_plane.tenancy.scope import system_scope, with_scope
 from core.utils.clock import Clock, system_clock
@@ -34,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 POLL_S = 1.0
 BATCH = 100
+#: Wait after the 1st, 2nd, ... failure to dispatch. One more and it is dead.
+BACKOFF_S = (5, 30, 300, 1_800, 7_200)
 
 
 @dataclass(frozen=True)
@@ -58,24 +62,74 @@ async def dispatch_once(
     done = 0
     with system_scope("events.dispatch"):
         async with session_scope() as session:
-            events = (
-                await session.execute(
-                    select(Event)
-                    .where(Event.dispatched_at.is_(None))
-                    .order_by(Event.id)
-                    .limit(limit)
-                    .with_for_update(skip_locked=True)
+            for event in await _waiting(session, now, limit):
+                # Read now: a failure in the database makes the row unreadable.
+                event_id, workspace_id, type, attempt = (
+                    event.id, event.workspace_id, event.type, event.dispatch_attempts + 1,
                 )
-            ).scalars().all()
-            for event in events:
                 try:
                     async with session.begin_nested():
                         with _scope_of(event):
                             await _dispatch(session, event, consumers, now)
                     done += 1
-                except Exception:  # noqa: BLE001 - one bad event must not stop the others
-                    logger.exception("could not dispatch event %s", event.id)
+                except Exception as exc:  # noqa: BLE001 - one bad event must not stop the others
+                    logger.exception("could not dispatch event %s (attempt %d)", event_id, attempt)
+                    await _put_off(session, event_id, workspace_id, type, attempt, exc, now)
     return done
+
+
+async def _waiting(session: AsyncSession, now: datetime, limit: int) -> Sequence[Event]:
+    """The next events, taking turns between workspaces: no backlog holds up another's."""
+    due = (
+        Event.dispatched_at.is_(None),
+        Event.dead_at.is_(None),
+        or_(Event.next_dispatch_at.is_(None), Event.next_dispatch_at <= now),
+    )
+    turn = func.row_number().over(partition_by=Event.workspace_id, order_by=Event.id).label("turn")
+    ranked = select(Event.id, turn).where(*due).subquery()
+    return (
+        await session.execute(
+            select(Event)
+            .join(ranked, ranked.c.id == Event.id)
+            .where(*due)
+            .order_by(ranked.c.turn, Event.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True, of=Event)
+        )
+    ).scalars().all()
+
+
+async def _put_off(
+    session: AsyncSession, event_id: int, workspace_id: str | None, type: str, attempt: int,
+    error: Exception, now: datetime,
+) -> None:
+    """Try again later, or give the event up and tell the platform's admins."""
+    # The class only: the message may quote the payload.
+    values: dict[str, Any] = {"dispatch_attempts": attempt, "dispatch_error": type_name(error)}
+    dead = attempt > len(BACKOFF_S)
+    if dead:
+        values["dead_at"] = now
+    else:
+        values["next_dispatch_at"] = now + timedelta(seconds=BACKOFF_S[attempt - 1])
+    await session.execute(
+        update(Event)
+        .where(Event.id == event_id)
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if dead and type != EventType.SYSTEM_EVENT_DEAD:  # which would report itself for ever
+        await emit(
+            session,
+            EventType.SYSTEM_EVENT_DEAD,
+            subject_type="event",
+            subject_id=str(event_id),
+            payload={"event_id": event_id, "type": type, "workspace_id": workspace_id, "error": type_name(error)},
+            occurred_at=now,
+        )
+
+
+def type_name(error: Exception) -> str:
+    return error.__class__.__name__[:80]
 
 
 def _scope_of(event: Event) -> AbstractContextManager[Any]:

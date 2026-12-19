@@ -14,7 +14,7 @@ import logging
 from control_plane.briefs.analysis import run_analysis_job
 from control_plane.briefs.lifecycle import ANALYSIS_JOB
 from control_plane.briefs.on_complete import ON_COMPLETE_JOB, run_on_complete_job
-from control_plane.events import dispatcher
+from control_plane.events import dispatcher, retention
 from control_plane.events.webhooks import WebhookSender
 from control_plane.jobs import JobRunner
 from control_plane.notify import NOTIFY_JOB, jobs_for, run_notify_job
@@ -63,5 +63,6 @@ async def run_background(stop: asyncio.Event) -> None:
         notify_runner().run(stop),
         dispatcher.run(stop, [jobs_for]),
         WebhookSender().run(stop),
+        retention.run(stop),
         _reconcile(stop),
     )

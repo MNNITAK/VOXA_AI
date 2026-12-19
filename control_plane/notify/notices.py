@@ -60,7 +60,7 @@ def _when(value: Any, tz: str | None) -> str | None:
     try:
         at = datetime.fromisoformat(value)
         local = at.astimezone(ZoneInfo(tz or get_settings().default_timezone))
-    except (TypeError, ValueError, KeyError, OSError):
+    except (TypeError, ValueError, KeyError, OSError, OverflowError):
         return None
     return f"{local.day} {local:%b, %H:%M %Z}"
 
@@ -87,15 +87,17 @@ def _connector_error(p: dict[str, Any], _tz: str | None) -> Notice:
 
 def _payment(p: dict[str, Any], _tz: str | None) -> Notice:
     paise = p.get("amount_paise")
-    amount = f"{p.get('currency') or 'INR'} {paise / 100:,.2f}" if isinstance(paise, int) else "A payment"
+    known = type(paise) is int and 0 < paise < 10**15
+    amount = f"{p.get('currency') or 'INR'} {paise / 100:,.2f}" if known else "A payment"
     test = " This was a test payment: no money moved." if p.get("test_mode") else ""
     return Notice("Payment received", f"{amount} was paid through a payment link.{test}")
 
 
 def _webhook_disabled(p: dict[str, Any], _tz: str | None) -> Notice:
+    what = "took too long to answer" if p.get("reason") == "slow" else "failed"
     return Notice(
         "A webhook was switched off",
-        f"{p.get('host') or 'Your endpoint'} failed {p.get('failures') or 'many'} times in a row. "
+        f"{p.get('host') or 'Your endpoint'} {what} {p.get('failures') or 'many'} times in a row. "
         "Fix it, then switch it on again on the Webhooks page.",
     )
 
@@ -118,7 +120,7 @@ def _report(p: dict[str, Any], _tz: str | None) -> Notice:
 
 def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     """Only alarms and reminders: a campaign would send one message per number."""
-    kind = p.get("kind")
+    kind = str(p.get("kind"))
     if kind not in PERSONAL_KINDS:
         return None
     what = "wake-up call" if kind == "wakeup" else "reminder call"
@@ -130,7 +132,9 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
 
 
 def _custom(p: dict[str, Any], _tz: str | None) -> Notice:
-    wanted = p.get("channels") or (DASHBOARD,)
+    wanted = p.get("channels")
+    if not isinstance(wanted, list | tuple) or not wanted:
+        wanted = (DASHBOARD,)
     return Notice(
         str(p.get("title") or "Voxa"), str(p.get("body") or ""), tuple(c for c in CHANNELS if c in wanted)
     )

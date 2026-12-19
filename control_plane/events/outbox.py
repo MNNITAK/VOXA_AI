@@ -50,28 +50,54 @@ _SECRET_VALUES = re.compile(
     r"|\b(?:sk|pk|rk|xi|gsk|whsec|rzp_live|rzp_test)[-_][\w-]{12,}"
     r"|\b(?:AIza|ya29\.|xox[abprs]-|gh[pousr]_|AKIA)[\w.-]{10,}"
     r"|\b\d{8,10}:[\w-]{30,}"  # Telegram bot token
-    # "my PIN is 482913", but not the postal "pin code 560001".
-    r"|\b(?:pin|otp|passcode|password|cvv)\b(?!\W*codes?\b)\D{0,12}\d{3,8}\b",
+    # "my PIN is 4-8-2-9-1-3", in English and Hindi, but not the postal "pin code
+    # 560001". Not \b: Python does not count Devanagari vowel signs as letters.
+    r"|(?<!\w)(?:pin|otp|passcode|password|cvv|verification code|one[- ]time code"
+    r"|पिन|ओटीपी|पासवर्ड|पासकोड)(?!\w)(?!\W*(?:codes?|कोड)(?!\w))"
+    r"\D{0,12}?\d(?:[\s.,:/-]{0,3}\d){2,7}(?!\d)",
     re.I,
 )
 
 
-def _is_secret_name(key: str) -> bool:
-    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
-    if words == "pin_code":
-        return False  # an Indian postal code, which businesses capture in addresses
-    return bool(_SECRET_WORDS & set(re.split(r"[^a-z0-9]+", words)) or _SECRET_NAMES.search(key))
+#: "token" next to one of these is a number of tokens, or a place in a queue.
+_COUNTED = frozenset({"amount", "count", "number", "no", "total", "usage", "used", "limit", "price", "balance"})
+_PLAIN_NUMBER = re.compile(r"\d[\d.,]{0,11}")
+#: Where, or beside which, "pin" means the postal code it commonly does in India.
+_CAPTURED = frozenset({"captured", "final_values"})
+_ADDRESS = frozenset(
+    {"address", "city", "town", "village", "state", "district", "area", "locality", "street", "landmark"}
+)
+_POSTAL = re.compile(r"[1-9]\d{2}\s?\d{3}")
 
 
-def _is_secret(key: Any, value: Any) -> bool:
-    return value is not None and not isinstance(value, bool) and _is_secret_name(str(key))
+def _words(key: str) -> set[str]:
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()
+    return set(re.split(r"[^a-z0-9]+", snake)) - {""}
 
 
-def scrub(value: Any) -> Any:
+def _is_secret(key: Any, value: Any, *, postal: bool) -> bool:
+    """``postal``: a six-digit ``pin`` here is a postal code. In doubt it is a PIN."""
+    if value is None or isinstance(value, bool):
+        return False
+    words, shown = _words(str(key)), str(value)
+    found = words & _SECRET_WORDS
+    if words == {"pin", "code"}:
+        found = set()  # a postal code, which businesses capture in addresses
+    elif found == {"pin"} and postal and _POSTAL.fullmatch(shown):
+        found = set()
+    elif found == {"token"} and words & _COUNTED and _PLAIN_NUMBER.fullmatch(shown):
+        found = set()
+    return bool(found or _SECRET_NAMES.search(str(key)))
+
+
+def scrub(value: Any, *, _inside: str = "") -> Any:
     """``value`` without anything that is, or looks like, a secret."""
     if isinstance(value, dict):
+        postal = _inside in _CAPTURED or any(_words(str(key)) & _ADDRESS for key in value)
         return {
-            scrub(str(key)): REDACTED if _is_secret(key, item) else scrub(item)
+            scrub(str(key)): REDACTED
+            if _is_secret(key, item, postal=postal)
+            else scrub(item, _inside=str(key))
             for key, item in value.items()
         }
     if isinstance(value, list | tuple):

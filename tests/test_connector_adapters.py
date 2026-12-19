@@ -585,6 +585,20 @@ async def test_a_users_own_razorpay_cannot_speak_for_another_workspace(emitted):
     assert [(e[1], e[2]["test_mode"]) for e in emitted] == [(mallory.workspace_id, True)]
 
 
+@pytest.mark.parametrize("amount", [10**400, 10**15, -1, True, "150000", 1.5, None])
+async def test_an_absurd_amount_is_not_recorded_as_one(amount):
+    person = await new_person()
+    body = json.loads(_paid(voxa_workspace=person.workspace_id))
+    body["payload"]["payment_link"]["entity"] |= {"amount": amount}
+    async with http_client() as client:
+        answer = await _razorpay_hook(client, json.dumps(body).encode(), event_id=person.user_id)
+    assert answer.json() == {"status": "recorded"}
+    async with system_session() as session:
+        rows = await session.execute(select(Event).where(Event.workspace_id == person.workspace_id))
+        (event,) = rows.scalars()
+    assert event.payload["amount_paise"] is None
+
+
 async def test_a_payment_is_not_lost_while_it_cannot_be_recorded(monkeypatch):
     """If the event cannot be written the hook fails, and the retry is not taken for a duplicate."""
 

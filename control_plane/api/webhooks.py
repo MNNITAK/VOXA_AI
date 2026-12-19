@@ -10,14 +10,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import Scope
 from control_plane.crypto import VaultError, decrypt, encrypt, mask
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import get_session
 from control_plane.events import webhooks
 from control_plane.events.types import SUBSCRIBABLE, EventType
+from control_plane.security import ratelimit
 from control_plane.services.live_events import event_view
 from control_plane.tenancy.queries import NotFound, require_scoped, tenant_key
 from core.utils.clock import system_clock
@@ -194,7 +197,8 @@ async def update_webhook(
     for name, value in payload.model_dump(exclude_unset=True, exclude_none=True).items():
         setattr(row, name, value)
     if payload.is_active:
-        row.consecutive_failures, row.disabled_at, row.disabled_reason = 0, None, None
+        row.consecutive_failures = row.consecutive_slow = 0
+        row.disabled_at = row.disabled_reason = None
     await session.flush()
     await session.refresh(row)
     return row
@@ -207,9 +211,17 @@ async def delete_webhook(webhook_id: str, session: AsyncSession = Depends(get_se
 
 
 @router.post("/{webhook_id}/test", response_model=TestResult)
-async def test_webhook(webhook_id: str, session: AsyncSession = Depends(get_session)) -> webhooks.Result:
+async def test_webhook(
+    webhook_id: str, scope: Scope, session: AsyncSession = Depends(get_session)
+) -> webhooks.Result:
     """Send one signed ``webhook.test`` event now. It is not stored or retried."""
     row = await require_scoped(session, WebhookSubscription, webhook_id)
+    now = system_clock.now()
+    if not await ratelimit.hit(
+        session, f"webhook_test:{scope.workspace_id}", limit=webhooks.TESTS_PER_HOUR,
+        window_s=ratelimit.HOUR_S, now=now,
+    ):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many tests. Please try again in an hour.")
     try:
         url, secret = row.url, decrypt(row.secret_ciphertext)
     except VaultError as exc:
@@ -217,7 +229,7 @@ async def test_webhook(webhook_id: str, session: AsyncSession = Depends(get_sess
             status.HTTP_409_CONFLICT, "The signing secret cannot be read. Delete the webhook and add it again."
         ) from exc
     await session.commit()  # hold no connection while a stranger's server thinks
-    now, uid = system_clock.now(), str(uuid.uuid4())
+    uid = str(uuid.uuid4())
     body = webhooks.build_body(
         event_uid=uid, type="webhook.test", occurred_at=now, subject_type="webhook",
         subject_id=webhook_id, data={"message": "This is a test from Voxa."},
@@ -292,7 +304,7 @@ async def _events(
     if before is not None:
         query = query.where(Event.id < before)
     if after is not None:
-        query = query.where(Event.id > after)
+        query = query.where(await _since(session, after))
     rows = (await session.execute(query.order_by(Event.id.desc()).limit(limit))).scalars().all()
     return {
         "items": [event_view(row) for row in rows],
@@ -300,12 +312,30 @@ async def _events(
     }
 
 
+async def _since(session: AsyncSession, after: int) -> ColumnElement[bool]:
+    """What a reader who has seen event ``after`` may have missed.
+
+    An event gets its id when it is written and can be read only once that
+    transaction commits, so a lower id may appear later. Whatever was still
+    hidden then was written by a transaction no older than ``tx_floor``.
+    """
+    newer = Event.id > after
+    seen = (
+        await session.execute(select(Event.tx, Event.tx_floor).where(Event.id == after))
+    ).one_or_none()
+    if seen is None:  # deleted by now
+        return newer
+    return or_(newer, and_(Event.tx >= seen.tx_floor, Event.tx != seen.tx))
+
+
 @events_router.get("", response_model=EventPage)
 async def list_events(
     event_type: str | None = Query(None, alias="type", description="A type, or a family such as call.*"),
     subject_id: str | None = None,
     before: int | None = Query(None, ge=0, le=_BIGINT),
-    after: int | None = Query(None, ge=0, le=_BIGINT),
+    after: int | None = Query(
+        None, ge=0, le=_BIGINT, description="The last event you have. May repeat some; tell them by event_uid"
+    ),
     limit: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:

@@ -48,6 +48,7 @@ class EventType(StrEnum):
     USAGE_CAP_REACHED = "usage.cap_reached"
     # -- system (admin only) --------------------------------------------------
     SYSTEM_JOB_DEAD = "system.job_dead"
+    SYSTEM_EVENT_DEAD = "system.event_dead"
     SYSTEM_DIALING_PAUSED = "system.dialing_paused"
     SYSTEM_SPIKE_BREAKER = "system.spike_breaker"
     SYSTEM_WORKER_LOST = "system.worker_lost"

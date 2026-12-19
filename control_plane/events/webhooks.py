@@ -19,15 +19,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import heapq
+import itertools
 import json
 import logging
+import time
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 
 from control_plane.crypto import VaultError, decrypt
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
@@ -47,6 +51,13 @@ MAX_ATTEMPTS = len(BACKOFF_S) + 1
 #: Failed attempts in a row, over all its deliveries, that switch an endpoint off.
 DISABLE_AFTER = 20
 MAX_PER_WORKSPACE = 10
+#: An answer that took longer is slow, even a good one. The workspace then gets
+#: one request at a time until an answer is quick, and an endpoint that is slow
+#: this often in a row is switched off: it would keep others waiting for a slot.
+SLOW_S = 5.0
+SLOW_LIMIT = 20
+#: Presses of the "send a test" button per workspace.
+TESTS_PER_HOUR = 20
 
 #: Longer than a request may take, so a live sender never overlaps its successor.
 LEASE_S = outbound.TIMEOUT_S * 3
@@ -75,6 +86,7 @@ class Result:
     status_code: int | None = None
     #: Safe to show the owner. Never contains what the endpoint answered.
     error: str | None = None
+    slow: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -106,6 +118,17 @@ async def send(
     delivery: str, now: datetime,
 ) -> Result:
     """One signed POST. Never raises for anything the endpoint does."""
+    started = time.monotonic()
+    result = await _send(
+        url, secret, body, event_uid=event_uid, event_type=event_type, attempt=attempt, delivery=delivery, now=now
+    )
+    return replace(result, slow=time.monotonic() - started >= SLOW_S)
+
+
+async def _send(
+    url: str, secret: str, body: bytes, *, event_uid: str, event_type: str, attempt: int,
+    delivery: str, now: datetime,
+) -> Result:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "Voxa-Webhooks/1",
@@ -137,33 +160,76 @@ async def send(
 # --------------------------------------------------------------------------- #
 
 
-async def claim(now: datetime, *, limit: int, busy: dict[str, int] | None = None) -> list[Claimed]:
+def _turns(
+    waiting: Iterable[tuple[str, int, datetime]], *, limit: int, busy: Mapping[str, int],
+    served: Mapping[str, int], slow: Collection[str],
+) -> dict[str, int]:
+    """How many deliveries each workspace may start now.
+
+    Slots are dealt one by one: first to the workspace with the fewest running
+    requests, then to the one whose last turn is longest ago. How long a backlog
+    is, or how old, buys nothing.
+    """
+    queue = []
+    for workspace_id, count, oldest in waiting:
+        running = busy.get(workspace_id, 0)
+        room = min(count, (1 if workspace_id in slow else PER_WORKSPACE) - running)
+        if room > 0:
+            queue.append((running, served.get(workspace_id, 0), oldest, workspace_id, room))
+    heapq.heapify(queue)
+    turns: Counter[str] = Counter()
+    while queue and turns.total() < limit:
+        running, last, oldest, workspace_id, room = heapq.heappop(queue)
+        turns[workspace_id] += 1
+        if room > 1:
+            heapq.heappush(queue, (running + 1, last, oldest, workspace_id, room - 1))
+    return dict(turns)
+
+
+async def claim(
+    now: datetime, *, limit: int, busy: Mapping[str, int] | None = None,
+    served: Mapping[str, int] | None = None, slow: Collection[str] = (),
+) -> list[Claimed]:
     """Take due deliveries of any workspace, counting the attempt before it is made.
 
-    ``busy`` is how many requests are running per workspace.
+    ``busy`` is how many requests are running per workspace, ``served`` when each
+    had its last turn (a counter), and ``slow`` who gets one request at a time.
     """
-    full = [ws for ws, running in (busy or {}).items() if running >= PER_WORKSPACE]
     due = (WebhookDelivery.status == PENDING, WebhookDelivery.next_attempt_at <= now)
     claimed: list[Claimed] = []
     with system_scope("webhooks.claim"):
         async with session_scope() as session:
+            waiting = await session.execute(
+                select(
+                    WebhookDelivery.workspace_id, func.count(), func.min(WebhookDelivery.next_attempt_at)
+                )
+                .where(*due)
+                .group_by(WebhookDelivery.workspace_id)
+            )
+            turns = _turns(
+                [tuple(row) for row in waiting], limit=limit, busy=busy or {}, served=served or {}, slow=slow
+            )
+            if not turns:
+                return []
             turn = (
                 func.row_number()
-                .over(partition_by=WebhookDelivery.workspace_id, order_by=WebhookDelivery.next_attempt_at)
+                .over(
+                    partition_by=WebhookDelivery.workspace_id,
+                    order_by=(WebhookDelivery.next_attempt_at, WebhookDelivery.id),
+                )
                 .label("turn")
             )
             ranked = (
                 select(WebhookDelivery.id, turn)
-                .where(*due, WebhookDelivery.workspace_id.not_in(full))
+                .where(*due, WebhookDelivery.workspace_id.in_(turns))
                 .subquery()
             )
             rows = (
                 await session.execute(
                     select(WebhookDelivery)
                     .join(ranked, ranked.c.id == WebhookDelivery.id)
-                    .where(ranked.c.turn <= PER_WORKSPACE, *due)
-                    .order_by(WebhookDelivery.next_attempt_at, WebhookDelivery.id)
-                    .limit(limit)
+                    .where(ranked.c.turn <= case(turns, value=WebhookDelivery.workspace_id, else_=0), *due)
+                    .order_by(ranked.c.turn, WebhookDelivery.id)
                     .with_for_update(skip_locked=True, of=WebhookDelivery)
                 )
             ).scalars()
@@ -174,8 +240,11 @@ async def claim(now: datetime, *, limit: int, busy: dict[str, int] | None = None
     return claimed
 
 
-async def deliver(claimed: Claimed, *, clock: Clock = system_clock) -> None:
-    """Make one claimed attempt and write down how it went. Runs in its workspace's scope."""
+async def deliver(claimed: Claimed, *, clock: Clock = system_clock) -> Result | None:
+    """Make one claimed attempt and write down how it went. Runs in its workspace's scope.
+
+    None if no request was made.
+    """
     with with_scope(claimed.workspace_id):
         async with session_scope() as session:
             found = (
@@ -187,17 +256,17 @@ async def deliver(claimed: Claimed, *, clock: Clock = system_clock) -> None:
                 )
             ).one_or_none()
         if found is None:
-            return  # the endpoint was deleted, or somebody else has taken over
+            return None  # the endpoint was deleted, or somebody else has taken over
         _, subscription, event = found
         if not subscription.is_active:
             await _close(claimed, "The endpoint is switched off.")
-            return
+            return None
         try:
             secret = decrypt(subscription.secret_ciphertext)
         except VaultError:
             logger.error("webhook %s: its signing secret cannot be read", subscription.id)
             await _close(claimed, "The signing secret cannot be read. Delete the endpoint and add it again.")
-            return
+            return None
         result = await send(
             subscription.url,
             secret,
@@ -212,6 +281,7 @@ async def deliver(claimed: Claimed, *, clock: Clock = system_clock) -> None:
             now=clock.now(),
         )
         await _record(claimed, subscription.id, result, clock.now())
+        return result
 
 
 def _mine(claimed: Claimed):
@@ -247,24 +317,30 @@ async def _record(claimed: Claimed, subscription_id: str, result: Result, now: d
         subscription = await get_scoped(session, WebhookSubscription, subscription_id, for_update=True)
         if subscription is None:
             return
-        if result.ok:
-            subscription.consecutive_failures = 0
-            return
-        subscription.consecutive_failures += 1
-        if subscription.is_active and subscription.consecutive_failures >= DISABLE_AFTER:
+        subscription.consecutive_failures = 0 if result.ok else subscription.consecutive_failures + 1
+        subscription.consecutive_slow = subscription.consecutive_slow + 1 if result.slow else 0
+        failing = subscription.consecutive_failures >= DISABLE_AFTER
+        if subscription.is_active and (failing or subscription.consecutive_slow >= SLOW_LIMIT):
             subscription.is_active = False
             subscription.disabled_at = now
             subscription.disabled_reason = (
                 f"Switched off after {DISABLE_AFTER} failed deliveries in a row. Last: {result.error}"
+                if failing
+                else f"Switched off because it was too slow: {SLOW_LIMIT} answers in a row took more than "
+                f"{SLOW_S:.0f} seconds. Answer first and do the work afterwards."
             )
-            logger.warning("webhook %s switched off after %d failures", subscription_id, DISABLE_AFTER)
+            logger.warning("webhook %s switched off: %s", subscription_id, "failing" if failing else "slow")
             await outbox.emit(
                 session,
                 EventType.WEBHOOK_DISABLED,
                 subject_type="webhook",
                 subject_id=subscription_id,
                 # The host only: the rest of the URL may hold a key.
-                payload={"host": httpx.URL(subscription.url).host, "failures": DISABLE_AFTER},
+                payload={
+                    "host": httpx.URL(subscription.url).host,
+                    "failures": DISABLE_AFTER if failing else SLOW_LIMIT,
+                    "reason": "failing" if failing else "slow",
+                },
                 occurred_at=now,
             )
 
@@ -291,6 +367,10 @@ class WebhookSender:
         self.clock = clock
         self.slots = slots
         self._running: dict[asyncio.Task[None], str] = {}
+        #: Per workspace: the number of its last turn, and whether its last answer was slow.
+        self._served: dict[str, int] = {}
+        self._turn = itertools.count(1)
+        self._slow: set[str] = set()
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -321,8 +401,12 @@ class WebhookSender:
         free = self.slots - len(self._running)
         if free <= 0:
             return 0
-        claimed = await claim(self.clock.now(), limit=free, busy=Counter(self._running.values()))
+        claimed = await claim(
+            self.clock.now(), limit=free, busy=Counter(self._running.values()), served=self._served,
+            slow=self._slow,
+        )
         for item in claimed:
+            self._served[item.workspace_id] = next(self._turn)
             task = asyncio.create_task(self._deliver(item), name=f"webhook-{item.id}")
             self._running[task] = item.workspace_id
             task.add_done_callback(lambda done: self._running.pop(done, None))
@@ -330,6 +414,8 @@ class WebhookSender:
 
     async def _deliver(self, item: Claimed) -> None:
         try:
-            await deliver(item, clock=self.clock)
+            result = await deliver(item, clock=self.clock)
+            if result is not None:
+                (self._slow.add if result.slow else self._slow.discard)(item.workspace_id)
         except Exception:  # noqa: BLE001 - the lease runs out and it is claimed again
             logger.exception("webhook delivery %s: attempt %d was lost", item.id, item.attempt)

@@ -248,3 +248,16 @@ async def test_a_platform_event_is_on_nobodys_dashboard():
     async with system_session() as session:
         event = await emit(session, EventType.SYSTEM_WORKER_LOST)
     await live_events.push(event.id, to=Nobody())
+
+
+@pytest.mark.parametrize(
+    "type,payload",
+    [
+        (EventType.PAYMENT_RECEIVED, {"amount_paise": 10**400}), (EventType.PAYMENT_RECEIVED, {"amount_paise": True}),
+        (EventType.PIN_LOCKED, {"retry_at": "9999-12-31T23:59:59+00:00"}), (EventType.PIN_LOCKED, {"retry_at": 5}),
+        (EventType.BRIEF_FAILED, {"kind": "wakeup", "run_at": "0001-01-01T00:00:00+14:00"}),
+        (EventType.BRIEF_FAILED, {"kind": ["x"]}), (EventType.NOTIFICATION_CREATED, {"channels": 5}),
+    ],
+)
+def test_no_payload_breaks_a_notice(type, payload):
+    list(jobs_for(Event(workspace_id="w", type=type.value, payload=payload)))
