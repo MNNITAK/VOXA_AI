@@ -162,7 +162,7 @@ async def confirm_tool(request: Request, x_call_token: CallToken = None) -> dict
 _PIN_MESSAGES = {
     "wrong": "That PIN is not right. Please enter it again on the keypad, then press hash.",
     "locked": "There were too many wrong attempts. Please try again later, or ask for a call from the dashboard.",
-    "too_many": "There were too many wrong attempts. Please unlock your PIN in the dashboard.",
+    "too_many": "There were too many wrong attempts. Please try again in a day, or ask for a call from the dashboard.",
     "not_set": "No PIN is set up for this account. You can set one in the dashboard.",
 }
 
