@@ -14,11 +14,11 @@ from control_plane.db.models import Call
 from control_plane.db.session import session_scope
 from control_plane.security.pin import hash_pin
 from core.briefs.plan import CallPlan
-from core.config.enums import Speaker
 from core.config.schemas import AgentConfig
-from core.engine.context import TranscriptEntry
+from core.engine.events import EventBus, EventType
 from core.engine.session import SessionState
 from core.engine.tools import ToolExecutionContext, ToolRegistry
+from core.nlp.affirm import classify
 from tests.connector_kit import add_account, new_call, new_person
 from worker import connector_tools
 from worker.bridge import ControlPlaneClient, ControlPlaneError
@@ -28,10 +28,10 @@ from worker.bridge import ControlPlaneClient, ControlPlaneError
 # --------------------------------------------------------------------------- #
 
 
-async def _compiled(person, **call) -> list[dict]:
+async def _compiled(person, config=None, **call) -> list[dict]:
     call_id, _ = await new_call(person, **call)
     async with session_scope() as session:
-        return await compiler.tool_configs(session, await session.get(Call, call_id))
+        return await compiler.tool_configs(session, await session.get(Call, call_id), config or AgentConfig(name="A"))
 
 
 async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
@@ -55,12 +55,21 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     assert await _compiled(await new_person()) == []
 
 
+async def test_an_agent_offers_sheet_rows_to_others_only_if_it_was_allowed_to():
+    person = await new_person()
+    await add_account(person, "sheets", auth_kind="oauth")
+    allowed = AgentConfig(name="A", third_party_tools=["sheets.append_row"])
+    assert await _compiled(person, principal="third_party") == []
+    offered = await _compiled(person, allowed, principal="third_party")
+    assert [c["name"] for c in offered] == ["sheets.append_row", "confirm_action"]
+
+
 async def test_a_compile_error_costs_the_tools_not_the_call(monkeypatch):
     person = await new_person()
     await add_account(person, "weather")
     call_id, _ = await new_call(person)
 
-    async def broken(session, call):
+    async def broken(session, call, config):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(compiler, "tool_configs", broken)
@@ -108,9 +117,15 @@ class FakeSession:
     def __init__(self):
         self.state = SessionState.THINKING
         self.playback = SimpleNamespace(is_draining=False)
-        self.context = SimpleNamespace(transcript=[])
+        self.awake = 0
+        self.turn_detector = SimpleNamespace(has_pending_text=False, mark_agent_active=self._mark)
+        self.events = EventBus("c1")
         self.tools = ToolRegistry([], ToolExecutionContext(call_id="c1"))
         self.captures, self.notes, self.spoken = [], [], []
+        self.plays = True
+
+    def _mark(self):
+        self.awake += 1
 
     def set_pin_capture(self, enabled):
         self.captures.append(enabled)
@@ -118,10 +133,19 @@ class FakeSession:
     def add_system_note(self, text):
         self.notes.append(text)
 
-    async def say(self, text, *, interruptible=True):
+    async def say(self, text, *, interruptible=True, delivered_event=None):
         assert self.state is SessionState.LISTENING and interruptible is False
         self.spoken.append(text)
-        self.context.transcript.append(TranscriptEntry(Speaker.AGENT, text))
+        self.events.emit(EventType.AGENT_SPEECH_STARTED)
+        if delivered_event and self.plays:
+            asyncio.get_running_loop().call_later(0.05, self.events.emit, delivered_event)
+
+    def caller_starts(self):
+        self.events.emit(EventType.USER_SPEECH_STARTED)
+
+    def caller_heard(self, text):
+        self.events.emit(EventType.USER_TRANSCRIPT_FINAL, text=text)
+        self.events.emit(EventType.TURN_COMPLETED, text=text)
 
 
 class Room:
@@ -175,38 +199,112 @@ async def test_keypad_digits_go_from_the_caller_to_the_control_plane():
     assert session.spoken == ["Thank you."]
 
 
-async def test_a_readback_waits_for_the_reply_and_a_yes_runs_the_tool():
-    bodies = []
+class ControlPlane:
+    """Asks to confirm, judges, then runs."""
 
-    def handler(request):
+    def __init__(self):
+        self.bodies = []
+
+    def __call__(self, request):
         body = json.loads(request.content)
-        bodies.append(body)
+        self.bodies.append(body)
         if request.url.path.endswith("/confirm"):
-            return httpx.Response(200, json={"answer": "yes"})
+            return httpx.Response(200, json={"answer": classify(body["reply"]).value})
         if "confirmation_token" in body:
             return httpx.Response(200, json={"status": "ok", "content": "Sent."})
         return httpx.Response(
             200, json={"status": "confirm", "content": "Not yet.", "readback": "Send it?", "confirmation_token": "t"}
         )
 
-    session, _, _ = _install(handler)
-    dispatch = session.tools._connector_dispatcher
+
+async def _ask(session):
     tool = SimpleNamespace(name="t.send", connector_target="t.send")
-    assert await dispatch(tool, {"text": "x"}, None) == "Not yet."
+    return await session.tools._connector_dispatcher(tool, {"text": "x"}, None)
+
+
+async def _confirm(session):
+    return await session.tools._builtins["confirm_action"]({}, None)
+
+
+async def test_a_readback_waits_for_the_reply_and_a_yes_runs_the_tool():
+    session, _, _ = _install(plane := ControlPlane())
+    assert await _ask(session) == "Not yet."
     await asyncio.sleep(0.1)
     assert session.spoken == []
     session.state = SessionState.LISTENING
+    session.turn_detector.has_pending_text = True  # the caller is in mid-sentence
     await asyncio.sleep(0.1)
+    assert session.spoken == []
+    session.turn_detector.has_pending_text = False
+    await asyncio.sleep(0.2)
     assert session.spoken == ["Send it?"]
-    session.context.transcript.append(TranscriptEntry(Speaker.USER, "haan"))
-    assert await session.tools._builtins["confirm_action"]({}, None) == "Sent."
-    assert bodies[1] == {"call_id": "c1", "confirmation_token": "t", "reply": "haan"}
+    session.caller_starts()
+    await asyncio.sleep(0.2)
+    session.caller_heard("haan")
+    assert await _confirm(session) == "Sent."
+    assert plane.bodies[1] == {"call_id": "c1", "confirmation_token": "t", "reply": "haan"}
+
+
+async def test_a_yes_started_over_the_readback_is_asked_for_again():
+    session, _, _ = _install(plane := ControlPlane())
+    await _ask(session)
+    session.state = SessionState.LISTENING
+    while not session.spoken:
+        await asyncio.sleep(0.005)
+    session.caller_starts()  # before the last word has played
+    await asyncio.sleep(0.2)
+    # Noise right before a slow transcript arrives does not make it a new sentence.
+    session.caller_starts()
+    session.caller_heard("yes")
+    assert "asked again" in await _confirm(session)
+    assert len(plane.bodies) == 1
+    await asyncio.sleep(0.2)
+    assert session.spoken == ["Send it?"] * 2
+
+
+async def test_a_readback_that_never_played_is_spoken_again(monkeypatch):
+    monkeypatch.setattr(connector_tools, "DELIVERY_GRACE_S", 0.05)
+    session, _, _ = _install(plane := ControlPlane())
+    session.plays = False
+    await _ask(session)
+    session.state = SessionState.LISTENING
+    await asyncio.sleep(0.05)
+    session.caller_starts()
+    await asyncio.sleep(0.6)
+    assert session.spoken == ["Send it?"] * 3  # then given up
+    session.caller_heard("yes")
+    assert "Nothing is waiting" in await _confirm(session)
+    assert len(plane.bodies) == 1 and session.notes
+
+
+async def test_typing_a_pin_keeps_the_call_awake(monkeypatch):
+    monkeypatch.setattr("core.engine.tools.bridge.KEEP_ALIVE_S", 0.01)
+    session, _, collector = _install(ControlPlane(), pin_required=True)
+    await asyncio.sleep(0.1)
+    assert session.awake > 3
+    await collector.aclose()
+    seen = session.awake
+    await asyncio.sleep(0.05)
+    assert session.awake == seen
 
 
 async def test_nothing_is_spoken_after_the_call():
     session = FakeSession()
     speaker = connector_tools.Speaker(session)
-    speaker.speak("late")
+    late = asyncio.create_task(speaker.say("late"))
     session.state = SessionState.ENDED
-    await asyncio.sleep(0.1)
-    assert session.spoken == [] and not speaker._tasks
+    await asyncio.wait_for(late, 1)
+    assert session.spoken == []
+
+
+async def test_a_slow_control_plane_is_given_up_on_in_total(monkeypatch):
+    """httpx limits each phase; a trickling answer would otherwise outlast the tool."""
+
+    async def slow(request):
+        await asyncio.sleep(1)
+        return httpx.Response(200, json={})
+
+    client = ControlPlaneClient("http://cp", "svc", transport=httpx.MockTransport(slow))
+    with pytest.raises(ControlPlaneError) as gone:
+        await client.post_private("/tools/execute", "tok", {}, timeout_s=0.05)
+    assert gone.value.sent and gone.value.status is None

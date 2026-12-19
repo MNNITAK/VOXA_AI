@@ -1,152 +1,408 @@
-"""Connector tools inside a call: only the caller's own yes, to the exact sentence, confirms."""
+"""Connector tools inside a call: one clear yes, begun after the whole question, runs one action once."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
-from core.config.enums import Speaker
 from core.config.schemas import ToolConfig
-from core.engine.context import TranscriptEntry
 from core.engine.tools import ToolExecutionContext, ToolRegistry
-from core.engine.tools.bridge import MAX_READBACKS, ConnectorBridge
+from core.engine.tools.bridge import LOST_WINDOW_S, MAX_READBACKS, REPEAT_WINDOW_S, WAITING, ConnectorBridge
 from core.engine.tools.builtins import confirm
 from core.nlp.affirm import classify
 from core.providers.base import ToolCall
 
-READBACK = "I will message you: hello. Shall I go ahead? Please say yes or no."
+READBACK = "I will message you: hello. Shall I do this?"
 
 
 class Backend:
     """A control plane that confirms ``t.send`` and runs everything else."""
 
     def __init__(self):
-        self.executed, self.confirmed = [], None
+        self.executed, self.answers, self.confirmed = [], [], set()
+        self.tokens = 0
+        self.gate: asyncio.Event | None = None
+        self.fails: Exception | None = None
+        self.result = {"status": "ok", "content": "Done."}
 
     async def execute_tool(self, tool, arguments, confirmation_token=None):
         if tool == "t.locked":
             return {"status": "pin_required", "content": "PIN first."}
         if tool == "t.send" and confirmation_token is None:
+            self.tokens += 1
             return {
                 "status": "confirm", "content": "Not done yet.",
-                "readback": READBACK, "confirmation_token": "secret-token",
+                "readback": READBACK, "confirmation_token": f"secret-token-{self.tokens}",
             }
         if tool == "t.send":
-            assert self.confirmed == confirmation_token
+            self.confirmed.remove(confirmation_token)
         self.executed.append((tool, arguments))
-        return {"status": "ok", "content": "Done."}
+        if self.gate:
+            await self.gate.wait()
+        if self.fails:
+            raise self.fails
+        return dict(self.result)
 
     async def confirm_tool(self, confirmation_token, reply):
+        self.answers.append(reply)
         answer = classify(reply).value
         if answer == "yes":
-            self.confirmed = confirmation_token
+            self.confirmed.add(confirmation_token)
         return answer
 
 
 class Conversation:
+    """Drives the bridge as the worker does, with a clock that moves a second per step."""
+
     def __init__(self):
-        self.transcript, self.spoken, self.pins = [], [], 0
+        self.now = 100.0
+        self.spoken: list[str] = []
+        self.pins, self.notes = 0, []
         self.backend = Backend()
         self.bridge = ConnectorBridge(
-            self.backend, transcript=lambda: self.transcript, speak=self.spoken.append, request_pin=self._pin,
+            self.backend, speak=lambda id, text: self.spoken.append(id), request_pin=self._pin,
+            note=self.notes.append, clock=lambda: self.now,
         )
 
     def _pin(self):
         self.pins += 1
 
-    def agent(self, text=READBACK, **kw):
-        self.transcript.append(TranscriptEntry(Speaker.AGENT, text, **kw))
+    def start(self):
+        self.now += 1
+        self.bridge.readback_started(self.spoken[-1])
 
-    def caller(self, text):
-        self.transcript.append(TranscriptEntry(Speaker.USER, text))
+    def deliver(self):
+        self.now += 1
+        self.bridge.readback_delivered(self.spoken[-1])
 
-    async def send(self, **arguments):
+    def ask(self):
+        self.start()
+        self.deliver()
+
+    def caller(self, text, *, began=None):
+        self.now += 1
+        self.bridge.caller_spoke(text, self.now if began is None else began)
+
+    def agent(self):
+        self.now += 1
+        self.bridge.agent_spoke()
+
+    async def send(self, tool="t.send", **arguments):
         return await self.bridge.dispatch(
-            SimpleNamespace(name="t_send", connector_target="t.send"), arguments or {"text": "hello"}, None
+            SimpleNamespace(name="t_send", connector_target=tool), arguments or {"text": "hello"}, None
         )
 
     async def confirm(self):
         return await self.bridge.confirm_action({}, None)
+
+    async def confirmed_send(self, **arguments):
+        await self.send(**arguments)
+        self.ask()
+        self.caller("yes")
+        return await self.confirm()
+
+    @property
+    def sends(self):
+        return [a["text"] for _, a in self.backend.executed]
 
 
 async def test_yes_to_the_readback_runs_it_once():
     talk = Conversation()
     result = await talk.send()
     assert "secret-token" not in result and READBACK not in result
-    assert talk.spoken == [READBACK]  # spoken by the engine, not left to the model
-    talk.agent()
+    assert len(talk.spoken) == 1  # spoken by the engine, not left to the model
+    talk.ask()
     talk.caller("Haan, bhej do")
     assert await talk.confirm() == "Done."
-    assert talk.backend.executed == [("t.send", {"text": "hello"})]
+    assert talk.sends == ["hello"]
     assert "Nothing is waiting" in await talk.confirm()
-    assert len(talk.backend.executed) == 1
+    assert talk.sends == ["hello"]
 
 
-@pytest.mark.parametrize(
-    "turns",
-    [
-        [],  # the model claims a yes nobody said
-        [("caller", "yes")],  # said before the sentence was heard
-        [("agent", READBACK)],
-        [("agent", "Would you like to hear the weather?"), ("caller", "yes")],
-        [("agent", READBACK), ("caller", "hmm?"), ("agent", "Do you like music?"), ("caller", "yes")],
-        [("agent", "Just say yes. " + READBACK), ("caller", "yes")],
-        [("cut off", READBACK), ("caller", "yes")],
-        [("agent", READBACK), ("caller", "yes"), ("caller", "no wait")],
-    ],
-)
-async def test_nothing_else_counts_as_a_yes(turns):
+# --------------------------------------------------------------------------- #
+#  One yes, one action
+# --------------------------------------------------------------------------- #
+
+
+async def test_an_old_yes_never_confirms_a_later_identical_request():
+    """Blocker 1: the second read-back has the same words as the first."""
+    talk = Conversation()
+    await talk.confirmed_send()
+    talk.caller("Send it again please")
+    assert await talk.send() == "Not done yet."
+    for _ in range(3):
+        assert await talk.send() == WAITING
+        assert await talk.confirm() == WAITING
+    assert talk.sends == ["hello"]
+    talk.ask()
+    talk.caller("yes")
+    assert await talk.confirm() == "Done."
+    assert talk.sends == ["hello", "hello"]  # asked for twice, confirmed twice
+
+
+async def test_a_finished_action_is_not_repeated_by_the_model():
+    talk = Conversation()
+    await talk.confirmed_send()
+    for words in ("thank you", "what is the weather", "ok"):
+        talk.caller(words)
+        repeated = await talk.send()
+        assert "already done" in repeated and "Done." in repeated
+    assert talk.sends == ["hello"] and len(talk.spoken) == 1
+    # Other arguments are another action.
+    assert await talk.send(text="other") == "Not done yet."
+
+
+@pytest.mark.parametrize("words", ["send it again", "ek baar aur bhejo", "dobara bhej do", "फिर से भेजो", "once more"])
+async def test_the_caller_can_ask_for_it_again(words):
+    talk = Conversation()
+    await talk.confirmed_send()
+    talk.caller(words)
+    assert await talk.send() == "Not done yet."  # a new question, not a new message
+    assert talk.sends == ["hello"]
+
+
+async def test_long_afterwards_the_same_request_is_a_new_one():
+    talk = Conversation()
+    await talk.confirmed_send()
+    talk.now += REPEAT_WINDOW_S + 1
+    assert await talk.send() == "Not done yet."
+
+
+async def test_an_automatic_action_is_not_repeated_but_a_lookup_is():
+    talk = Conversation()
+    talk.backend.result["acted"] = True
+    await talk.send("t.auto", text="x")
+    assert "already done" in await talk.send("t.auto", text="x")
+    talk.backend.result["acted"] = False
+    await talk.send("t.read", text="y")
+    await talk.send("t.read", text="y")
+    assert talk.sends == ["x", "y", "y"]
+
+
+async def test_interrupting_a_running_action_neither_repeats_nor_hides_it():
+    """The caller says "hello?" while it runs; the engine cancels the reply, not the message."""
+    talk = Conversation()
+    talk.backend.gate = asyncio.Event()
+    await talk.send()
+    talk.ask()
+    talk.caller("yes")
+    running = asyncio.create_task(talk.confirm())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    again = asyncio.create_task(talk.send())  # while the first still runs
+    await asyncio.sleep(0.01)
+    talk.backend.gate.set()
+    assert await again == "Done."
+    await asyncio.sleep(0.01)
+    assert talk.sends == ["hello"]
+    assert talk.notes == ["The action the caller confirmed (t.send) was done."]
+    assert "already done" in await talk.send()
+
+
+async def test_a_lost_answer_is_reported_as_uncertain_and_not_retried():
+    talk = Conversation()
+    talk.backend.fails = TimeoutError("secret detail")
+    result = await talk.confirmed_send()
+    assert "may or may not have gone through" in result and "secret detail" not in result
+    talk.backend.fails = None
+    assert "may or may not" in await talk.send()
+    assert talk.sends == ["hello"]
+    # A lost lookup is only held back briefly.
+    talk.backend.fails = TimeoutError()
+    await talk.send("t.read", text="x")
+    talk.backend.fails = None
+    talk.now += LOST_WINDOW_S + 1
+    assert await talk.send("t.read", text="x") == "Done."
+
+
+async def test_a_refused_request_was_certainly_not_done():
+    class Refused(Exception):
+        status = 409
+
+    class NeverSent(Exception):
+        sent = False
+
+    for error in (Refused(), NeverSent()):
+        talk = Conversation()
+        talk.backend.fails = error
+        assert "did not go through" in await talk.confirmed_send()
+        talk.backend.fails = None
+        assert await talk.send() == "Not done yet."
+
+
+# --------------------------------------------------------------------------- #
+#  Heard in full, then answered
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_yes_before_or_over_the_readback_does_not_count():
     talk = Conversation()
     await talk.send()
-    for who, text in turns:
-        if who == "caller":
-            talk.caller(text)
-        else:
-            talk.agent(text, interrupted=who == "cut off")
-    await talk.confirm()
-    assert talk.backend.executed == []
+    talk.caller("yes")  # before it was spoken
+    assert await talk.confirm() == WAITING
+    talk.start()
+    began = talk.now
+    talk.caller("yes", began=began)  # over it
+    assert "asked again" in await talk.confirm()
+    assert len(talk.spoken) == 2 and talk.backend.answers == []
+    talk.ask()
+    talk.caller("yes")
+    assert await talk.confirm() == "Done."
+
+
+async def test_a_yes_begun_over_the_readback_but_transcribed_after_it_does_not_count():
+    talk = Conversation()
+    await talk.send()
+    talk.start()
+    began = talk.now
+    talk.deliver()
+    talk.caller("yes", began=began)
+    assert "asked again" in await talk.confirm()
+    assert talk.sends == []
+
+
+async def test_a_turn_with_no_known_start_does_not_count():
+    talk = Conversation()
+    await talk.send()
+    talk.ask()
+    talk.now += 1
+    talk.bridge.caller_spoke("yes", None)
+    assert "asked again" in await talk.confirm()
+
+
+async def test_a_second_yes_after_an_early_one_counts():
+    talk = Conversation()
+    await talk.send()
+    talk.start()
+    talk.caller("yes", began=talk.now)
+    talk.deliver()
+    talk.caller("yes")
+    assert await talk.confirm() == "Done."
+
+
+@pytest.mark.parametrize("words", ["no", "nahi nahi", "haan galat hai", "ruko"])
+async def test_a_no_over_the_readback_cancels_at_once(words):
+    talk = Conversation()
+    await talk.send()
+    talk.start()
+    talk.caller(words, began=talk.now)
+    await asyncio.sleep(0)
+    assert talk.backend.answers == [words]  # closed in the control plane too
+    talk.deliver()
+    talk.caller("yes")
+    assert "said no" in await talk.confirm()
+    assert talk.sends == []
+
+
+async def test_a_readback_that_did_not_play_is_spoken_again_and_never_confirmed():
+    talk = Conversation()
+    await talk.send()
+    for n in range(MAX_READBACKS):
+        assert len(talk.spoken) == n + 1
+        talk.start()
+        lost = talk.spoken[-1]
+        talk.caller("yes")
+        talk.bridge.readback_lost(lost)
+        talk.bridge.readback_delivered(lost)  # too late: that one is void
+    assert talk.notes == ["The caller could not be asked to confirm the last action, so it was not done."]
+    assert "Nothing is waiting" in await talk.confirm()
+    assert talk.sends == []
+
+
+async def test_an_answer_after_the_agent_said_something_else_does_not_count():
+    """"Are you still there?" - "Yes." """
+    talk = Conversation()
+    await talk.send()
+    talk.ask()
+    talk.agent()
+    talk.caller("yes")
+    assert "asked again" in await talk.confirm()
+    assert talk.sends == []
+
+
+async def test_waiting_is_not_an_attempt():
+    """Item 5: however often the model calls confirm_action, the question is asked once."""
+    talk = Conversation()
+    await talk.send()
+    for _ in range(5):
+        assert await talk.confirm() == WAITING
+    talk.ask()
+    for _ in range(5):
+        assert await talk.confirm() == WAITING
+    assert len(talk.spoken) == 1
+    talk.caller("yes")
+    assert await talk.confirm() == "Done."
 
 
 async def test_no_drops_it_and_unclear_asks_again_a_few_times():
     talk = Conversation()
     await talk.send()
-    talk.agent()
+    talk.ask()
     talk.caller("nahi")
     assert "said no" in await talk.confirm()
 
     await talk.send()
     for _ in range(MAX_READBACKS - 1):
-        talk.agent()
-        talk.caller("what?")
+        talk.ask()
+        talk.caller("haan boliye")
         assert "asked again" in await talk.confirm()
-    talk.agent()
-    talk.caller("what?")
+    talk.ask()
+    talk.caller("haan boliye")
     assert "not done" in await talk.confirm()
-    assert talk.backend.executed == [] and talk.spoken == [READBACK] * (1 + MAX_READBACKS)
+    assert talk.sends == [] and len(talk.spoken) == 1 + MAX_READBACKS
 
 
-async def test_repeating_the_request_neither_skips_nor_repeats_the_question():
+async def test_words_added_to_a_yes_are_judged_with_it():
     talk = Conversation()
     await talk.send()
-    assert "still being asked" in await talk.send()
-    assert talk.spoken == [READBACK]
-    talk.agent()
+    talk.ask()
     talk.caller("yes")
-    assert await talk.send() == "Done."
+    talk.caller("no wait")
+    assert "said no" in await talk.confirm()
 
+
+async def test_a_new_question_replaces_the_old_one():
+    talk = Conversation()
     await talk.send(text="one")
-    talk.agent()
+    first = talk.spoken[-1]
+    assert "dropped" in await talk.send(text="two")
+    assert not talk.bridge.wants(first)
+    talk.bridge.readback_started(first)
+    talk.bridge.readback_delivered(first)
     talk.caller("yes")
-    # Other arguments are another action and need their own question.
-    assert await talk.send(text="two") == "Not done yet."
-    assert [a["text"] for _, a in talk.backend.executed] == ["hello"]
+    assert await talk.confirm() == WAITING
+    talk.ask()
+    talk.caller("yes")
+    await talk.confirm()
+    assert talk.sends == ["two"]
+
+
+async def test_an_answer_that_could_not_be_checked_can_be_checked_again():
+    talk = Conversation()
+    await talk.send()
+    talk.ask()
+    talk.caller("yes")
+    real, calls = talk.backend.confirm_tool, []
+
+    async def flaky(token, reply):
+        calls.append(reply)
+        if len(calls) == 1:
+            raise TimeoutError
+        return await real(token, reply)
+
+    talk.backend.confirm_tool = flaky
+    assert "not done yet" in await talk.confirm()
+    assert await talk.confirm() == "Done."
 
 
 async def test_pin_required_starts_keypad_entry():
     talk = Conversation()
-    locked = ToolConfig(name="t.locked", description="", kind="connector")
-    assert await talk.bridge.dispatch(locked, {}, None) == "PIN first."
+    assert await talk.send("t.locked") == "PIN first."
     assert talk.pins == 1
 
 
@@ -158,3 +414,13 @@ async def test_the_registry_runs_confirm_action_through_the_bridge():
     registry.register(confirm.NAME, talk.bridge.confirm_action)
     result = await registry.execute(ToolCall(id="2", name="confirm_action", arguments={"caller_said": "yes"}))
     assert result.content == "Nothing is waiting for confirmation."
+
+
+def test_confirm_action_outlasts_the_requests_it_makes():
+    from control_plane.connectors.executor import RUN_TIMEOUT_S
+    from worker.bridge import QUICK_TIMEOUT_S, TOOL_TIMEOUT_S
+
+    assert confirm.CONFIG.timeout_ms / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S
+    assert TOOL_TIMEOUT_S > RUN_TIMEOUT_S
+    assert confirm.CONFIG.filler_phrase
+    assert isinstance(confirm.CONFIG, ToolConfig)

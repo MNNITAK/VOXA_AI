@@ -146,3 +146,16 @@ def classify(text: str) -> Answer:
         elif word not in _FILLER:
             return Answer.UNCLEAR
     return Answer.YES if agreed else Answer.UNCLEAR
+
+
+_AGAIN = _words(
+    "again another repeat resend same twice dobara dubara phir fir phirse wapas",
+    "दोबारा दुबारा फिर वापस पुन्हा আবার ફરી ફરીથી ਦੁਬਾਰਾ ਫਿਰ ପୁଣି மீண்டும் மறுபடியும் మళ్ళీ మళ్లీ ಮತ್ತೆ വീണ്ടും",
+)
+_AGAIN_PHRASES = _phrases("once more", "one more", "ek aur", "ek baar aur", "एक और", "एक बार और")
+
+
+def asks_again(text: str) -> bool:
+    """Does the caller want something done a second time? Only opens the question, never answers it."""
+    tokens = _tokens(text)
+    return bool(set(tokens) & _AGAIN) or _take(tokens, _AGAIN_PHRASES) is not None

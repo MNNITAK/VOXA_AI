@@ -2,7 +2,7 @@
 
 The user decides the tool's name, arguments and risk tier. Each request is
 signed, goes only to a public address and follows no redirect
-(:mod:`control_plane.security.outbound`).
+(:mod:`core.utils.outbound`).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from control_plane.connectors.base import (
     RiskTier,
     ToolResult,
 )
-from control_plane.security import outbound
+from core.utils import outbound
 
 SIGNING_SECRET = "signing_secret"
 MAX_TEXT = 300
@@ -80,10 +80,15 @@ async def _deliver(ctx: ConnectorContext, url: str, payload: dict[str, Any]) -> 
     except outbound.UnsafeURL:
         return ToolResult(ok=False, content="The webhook address cannot be used.", error="unsafe_url")
     except outbound.ResponseTooLarge:
-        return ToolResult(ok=False, content="The webhook's answer was too large.", error="too_large")
+        return ToolResult(
+            ok=False, content="The webhook's answer was too large.", error="too_large", uncertain=True
+        )
     if not 200 <= response.status < 300:
         return ToolResult(
-            ok=False, content="The webhook reported a failure.", error=f"http_{response.status}"
+            ok=False,
+            content="The webhook reported a failure.",
+            error=f"http_{response.status}",
+            uncertain=response.status >= 500,
         )
     text = response.content.decode("utf-8", "replace").strip()
     try:

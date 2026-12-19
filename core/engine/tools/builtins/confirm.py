@@ -2,7 +2,7 @@
 
 Takes no arguments on purpose: the model cannot choose what gets confirmed, nor
 claim what the caller said. :class:`core.engine.tools.bridge.ConnectorBridge`
-checks the transcript and provides the handler for each call, so this builtin
+checks what was heard and provides the handler for each call, so this builtin
 is not in ``BUILTIN_HANDLERS`` and operators cannot add it to an agent.
 """
 
@@ -18,6 +18,8 @@ CONFIG = ToolConfig(
         "Finish the action that is waiting for the caller's confirmation. Call this right after the "
         "caller answers the confirmation question, whether they said yes or no."
     ),
-    timeout_ms=20_000,
-    filler_phrase=None,
+    # Longer than both requests it makes (worker.bridge: 5 s to judge the answer,
+    # 14 s to act on it), so that a slow action still reports its outcome.
+    timeout_ms=22_000,
+    filler_phrase="One moment.",
 )
