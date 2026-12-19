@@ -8,6 +8,7 @@ everything else, so the provider's next try counts as the first again.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 
 from sqlalchemy.dialects.postgresql import insert
@@ -24,8 +25,8 @@ async def first_time(session: AsyncSession, provider: str, event_id: str, *, now
     the provider numbers events per account. A parallel delivery of the same
     event waits here until the first one commits or rolls back.
     """
-    if len(event_id) > 128:
-        raise ValueError("webhook event id is too long")  # cut, two could look the same
+    if len(event_id) > 128:  # cut, two could look the same
+        event_id = f"sha256:{hashlib.sha256(event_id.encode()).hexdigest()}"
     stmt = (
         insert(WebhookReceipt)
         .values(provider=provider, event_id=event_id, received_at=now)

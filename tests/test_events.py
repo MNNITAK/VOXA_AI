@@ -233,5 +233,7 @@ async def test_a_provider_event_is_handled_once_and_again_after_a_failure():
         rows = await session.execute(select(WebhookReceipt).where(WebhookReceipt.event_id == event_id))
         assert len(rows.all()) == 1
         assert await first_time(session, "telegram", event_id, now=now)
-        with pytest.raises(ValueError):
-            await first_time(session, "telegram", "x" * 129, now=now)
+        long = [f"{event_id}{'x' * 120}{end}" for end in "ab"]  # only the end differs
+        assert [await first_time(session, "telegram", i, now=now) for i in (*long, *long)] == [
+            True, True, False, False,
+        ]

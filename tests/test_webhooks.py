@@ -1,5 +1,6 @@
 """Signed webhook deliveries: retried, buried, marked when repeated, never to a private address (§8)."""
 
+# ruff: noqa: F811  (pytest fixtures)
 from __future__ import annotations
 
 import asyncio

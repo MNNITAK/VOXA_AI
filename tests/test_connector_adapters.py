@@ -21,7 +21,7 @@ from sqlalchemy import select
 from control_plane.connectors import registry
 from control_plane.connectors.adapters import razorpay
 from control_plane.connectors.base import ConnectorTool, RiskTier
-from control_plane.db.models import ConnectorAccount, PendingConfirmation, UserProfile
+from control_plane.db.models import ConnectorAccount, Event, PendingConfirmation, UserProfile
 from tests.db import system_session
 from core.utils import outbound
 from core.config.settings import get_settings
@@ -586,17 +586,24 @@ async def test_a_users_own_razorpay_cannot_speak_for_another_workspace(emitted):
 
 
 async def test_a_payment_is_not_lost_while_it_cannot_be_recorded(monkeypatch):
-    """Without an outbox the hook fails, and the retry is not taken for a duplicate."""
+    """If the event cannot be written the hook fails, and the retry is not taken for a duplicate."""
 
     async def emit(*args, **kwargs):
-        raise NotImplementedError
+        raise RuntimeError("boom")
 
-    monkeypatch.setattr("control_plane.events.outbox.emit", emit)
     person = await new_person()
+    body = _paid(voxa_workspace=person.workspace_id)
     async with http_client() as client:
-        body = _paid(voxa_workspace=person.workspace_id)
-        for _ in range(2):
-            assert (await _razorpay_hook(client, body, event_id=person.user_id)).status_code == 503
+        with monkeypatch.context() as patch:
+            patch.setattr("control_plane.events.outbox.emit", emit)
+            with pytest.raises(RuntimeError):
+                await _razorpay_hook(client, body, event_id=person.user_id)
+        answers = [(await _razorpay_hook(client, body, event_id=person.user_id)).json() for _ in range(2)]
+    assert answers == [{"status": "recorded"}, {"status": "duplicate"}]
+    async with system_session() as session:
+        rows = await session.execute(select(Event).where(Event.workspace_id == person.workspace_id))
+        (event,) = rows.scalars()
+    assert (event.type, event.payload["amount_paise"]) == ("payment.received", 149950)
 
 
 # --------------------------------------------------------------------------- #
