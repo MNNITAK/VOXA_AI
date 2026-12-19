@@ -332,7 +332,7 @@ const RECORD_FIELDS = [
       '"Customer wants a root canal consultation and requested an appointment this Saturday. Asked whether EMI is available."',
   },
   { label: "Appointment", value: "Saturday 11:00 AM — pending confirmation" },
-  { label: "Conversation history", value: "2 calls · first contact 9 Aug · transcript and recording saved" },
+  { label: "Conversation history", value: "2 calls · first contact 9 Aug · transcript saved" },
 ];
 
 const LIVE_CALLS = [
@@ -348,7 +348,7 @@ const CONTROLS = [
   { title: "Greeting", help: "How it answers the phone.", value: "Custom" },
   { title: "Memory", help: "What it remembers about callers.", value: "4 fields" },
   { title: "Knowledge", help: "Information about your business.", value: "12 notes" },
-  { title: "Working hours", help: "When it answers calls.", value: "Mon–Sat, 24h" },
+  { title: "Call length", help: "When a call ends by itself.", value: "10 minutes" },
   { title: "Human handoff", help: "When it should transfer to you.", value: "Complaints" },
 ];
 
@@ -402,7 +402,7 @@ const INCLUDED = [
 const TRUST_ITEMS = [
   {
     title: "Your data stays yours",
-    desc: "Call recordings, transcripts and customer records belong to your business and are never sold or shared.",
+    desc: "Transcripts and customer records belong to your business and are not sold. Outside speech and language services process your calls so that the agent can talk.",
     c: "oklch(65% 0.15 300)",
   },
   {
@@ -1206,7 +1206,7 @@ export function Landing() {
                 Follow up tomorrow
               </span>
               <span className="rounded-full border border-[var(--v-line-strong)] px-5 py-2.5 text-[13px] font-semibold">
-                Play recording
+                Read transcript
               </span>
             </div>
           </div>
@@ -1272,7 +1272,7 @@ export function Landing() {
       </Section>
 
       {/* ---- use cases --------------------------------------------------- */}
-      <Section id="usecases" title="Businesses already answering every call.">
+      <Section id="usecases" title="Where it helps.">
         <div className="grid gap-px overflow-hidden rounded-[22px] border border-[rgba(13,12,11,0.1)] bg-[rgba(13,12,11,0.1)] sm:grid-cols-2 lg:grid-cols-3">
           {USE_CASES.map((u) => (
             <div key={u.title} className="bg-[var(--v-bg)] px-7 py-8">
@@ -1324,7 +1324,7 @@ export function Landing() {
                 Free
               </div>
               <div className="mb-6 mt-3 text-[15px] text-[#b3ada3]">
-                No card needed. Daily limits apply.
+                No card needed.
               </div>
               <div className="mb-7 flex flex-col gap-2.5">
                 {INCLUDED.map((i) => (

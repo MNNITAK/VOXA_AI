@@ -27,10 +27,12 @@ export default async function LegalPage() {
       <p className="mt-4 leading-relaxed">{t("intro")}</p>
       <h2 className="mt-8 text-sm font-semibold">{t("meanwhile")}</h2>
       <ul className="mt-3 list-disc space-y-2 pl-5 text-sm leading-relaxed text-[var(--text-muted)]">
-        {(["a", "b", "c", "d"] as const).map((point) => (
+        {(["a", "b", "c", "d", "e"] as const).map((point) => (
           <li key={point}>{t(`points.${point}`)}</li>
         ))}
       </ul>
+      <h2 className="mt-8 text-sm font-semibold">{t("contactTitle")}</h2>
+      <p className="mt-3 text-sm leading-relaxed text-[var(--text-muted)]">{t("contactBody")}</p>
       <Link
         href="/start"
         className="mt-10 inline-block text-sm text-[var(--accent)] underline-offset-4 hover:underline"
