@@ -118,6 +118,8 @@ _WORDS = {
     "same": "same",
     "time": "time waqt samay वक्त वक़्त समय टाइम",
     "a": "a an",
+    "not": "no not nahi nahin nahii nai नहीं sorry actually instead balki बल्कि",
+    "or": "or ya या",
 }
 #: Plurals that mean a habit: "Mondays at 7".
 _HABIT = ("mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays")
@@ -159,7 +161,7 @@ class _Word:
 
 #: Not ``\w``: it would cut Indic vowel signs off their letters.
 _SPLIT = re.compile(
-    r"\d{1,2}[:.]\d{2}(?!\d)|\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+|[ap]\.m\.?|[^\s\d,;!?।()\"“”]+"
+    r"\d{1,2}[:.]\d{2}(?!\d)|\d{1,2}\.\d(?!\d)|\d{1,4}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d+|[ap]\.m\.?|[^\s\d,;!?।()\"“”]+"
 )
 
 
@@ -174,6 +176,8 @@ def _words(text: str) -> list[_Word]:
             hour, minute = map(int, re.split("[:.]", raw))
             if hour < 24 and minute < 60:
                 kind, value = "clock", (hour, minute)
+        elif re.fullmatch(r"\d{1,2}\.\d", raw):
+            kind, value = "decimal", float(raw)
         elif re.fullmatch(r"\d{1,4}[/-]\d{1,2}([/-]\d{2,4})?", raw):
             kind, value = "date", tuple(map(int, re.split("[/-]", raw)))
         elif raw.isdigit():
@@ -220,6 +224,9 @@ class _Said:
     same_time: bool = False
     #: The hour is on a 24-hour clock.
     exact: bool = False
+    #: Days named one by one, as offsets from today or weekdays, and the parts of the day.
+    days: list[str] = field(default_factory=list)
+    parts: list[str] = field(default_factory=list)
     #: A time was said that does not exist or cannot be kept.
     broken: bool = False
 
@@ -236,6 +243,8 @@ def _amount(said: _Said, i: int) -> tuple[int, int] | None:
     word, then, third = said.at(i), said.at(i + 1), said.at(i + 2)
     if word.kind == "number" and then.kind == "unit":
         return word.value * then.value, 2
+    if word.kind == "decimal" and then.kind == "unit":
+        return round(word.value * then.value), 2
     if word.kind == "number" and [said.at(i + n).kind for n in range(1, 5)] == ["and", "a", "half", "unit"]:
         unit = said.at(i + 4).value
         return word.value * unit + unit // 2, 5  # two and a half hours
@@ -261,7 +270,16 @@ def _durations(said: _Said) -> None:
             continue
         minutes, count = first
         gap = 1 if said.at(i + count).kind == "and" else 0
+        unit = said.at(i + count - 1).value
+        part = i + count + gap
+        if said.at(part).kind == "a":
+            part += 1
+        share = {"half": 2, "quarter": 4}.get(said.at(part).kind)
+        if share and unit > 1 and said.at(part + 1).kind not in ("unit", "past", "to"):
+            minutes, count, gap = minutes + unit // share, part + 1 - i, 0  # an hour and a half
         more = _amount(said, i + count + gap)
+        if gap and not more and said.at(i + count + gap).kind in ("a", "number", "plus"):
+            said.broken = True  # "an hour and a bit"
         if more and said.at(i + count - 1).value > 1:
             minutes, count = minutes + more[0], count + gap + more[1]
         before, after = said.at(i - 1), said.at(i + count)
@@ -375,16 +393,21 @@ def _days(said: _Said, today: date) -> None:
         elif word.kind == "day":
             if word.value == 1 and before.kind == "after" and said.at(i - 2).kind == "unit":
                 said.day = today + timedelta(days=2)  # the day after tomorrow
+                said.days.append("2")
                 said.use(i - 2, 3)
                 continue
             said.day = today + timedelta(days=word.value)
+            said.days.append(str(word.value))
             said.today, said.tomorrow = word.value == 0, word.value == 1
             said.use(i)
         elif word.kind == "tonight":
             said.day, said.today, said.part = today, True, "night"
+            said.days.append("0")
+            said.parts.append("night")
             said.use(i)
         elif word.kind == "weekday":
             said.weekday = word.value
+            said.days.append(DAYS[word.value])
             said.use(i)
             if before.kind in ("next", "this"):
                 said.next_week, before.used = said.next_week or before.kind == "next", True
@@ -465,7 +488,11 @@ def _settle(said: _Said, today: date, next_month: bool) -> None:
 def _clock(said: _Said) -> None:
     for i, word in enumerate(said.words):
         before, then = said.at(i - 1), said.at(i + 1)
-        if word.kind == "part" and said.part is None:
+        if word.kind in ("am", "pm", "part"):
+            said.parts.append(word.value or word.kind)
+        if word.kind == "part" and said.part is not None:
+            said.use(i)  # the first one counts; a contradiction is found later
+        elif word.kind == "part":
             if word.value == "night" and before.kind == "half":  # aadhi raat
                 said.clock, before.used = (12, 0), True
             said.part = word.value
@@ -485,6 +512,10 @@ def _clock(said: _Said) -> None:
         if word.used or not (found := _clock_at(said, i)):
             continue
         hour, minute, count = found
+        end = i + count + (said.at(i + count).kind in ("oclock", "am", "pm"))
+        if said.at(end).kind == "not" and (better := _clock_at(said, end + 1)):
+            said.use(i, end + 1 - i)  # "7 baje nahi 8 baje"
+            i, word, (hour, minute, count) = end + 1, said.at(end + 1), better
         said.clock = hour, minute
         said.exact = hour > 12 or hour == 0 or (word.kind == "clock" and word.raw.startswith("0"))
         said.use(i, count)
@@ -533,6 +564,46 @@ def _clock_at(said: _Said, i: int) -> tuple[int, int, int] | None:
     return None
 
 
+_NUMERIC = ("number", "ordinal", "decimal", "clock", "date", "plus", "fixed", "quarter")
+_BEFORE_NOON, _AFTER_NOON = {"am", "morning", "night"}, {"pm", "noon", "evening", "night"}
+
+
+def _leaves_a_length(said: _Said, i: int) -> bool:
+    """Whether "an hour" at ``i`` was understood by no rule. "A day" or "a week" may be a figure of speech."""
+    length = _amount(said, i)
+    return length is not None and (said.at(i).kind != "a" or length[0] < 1440)
+
+
+def _contradicts(said: _Said) -> bool:
+    """Whether a second time, or a part of one, was said that no rule has used."""
+    words = said.words
+    parts = set(said.parts)
+    if not (parts <= _BEFORE_NOON or parts <= _AFTER_NOON):
+        return True
+    named = {d for d in said.days if d.isdigit()}, {d for d in said.days if not d.isdigit()}
+    if any(len(days) > 1 for days in named):
+        return True
+    if said.weekday is not None and said.day is not None and said.day.weekday() != said.weekday:
+        return True
+    # "7 or 8 baje", "8 baje, not 7"
+    choice = any(word.kind in ("not", "or") for word in words)
+    for i, word in enumerate(words):
+        if word.kind in ("clock", "date") and said.at(i + 1).kind == "unit":
+            return True  # "2-3 hours"
+        if word.used:
+            continue
+        if word.kind in ("clock", "oclock", "past_hour") or _leaves_a_length(said, i):
+            return True
+        beside = any(near.used and near.kind in _NUMERIC for near in (said.at(i - 1), said.at(i + 1)))
+        if word.kind in _NUMERIC and (choice or beside or said.at(i + 1).kind in ("unit", "oclock")):
+            return True
+    if said.away is not None and said.away % 1440:
+        # "In an hour" is a whole answer: what else is said about time is against it.
+        rest = (*_NUMERIC, "half", "unit", "part", "am", "pm", "weekday", "tonight", "month_name")
+        return any(w.kind in rest for w in words if not w.used) or bool({*said.days} - {"0"})
+    return False
+
+
 def _resolve(hour: int, part: str | None) -> tuple[int, int]:
     """``(hour of 24, days later)``: one o'clock at night is the next day's."""
     if hour > 12 or hour == 0:
@@ -565,7 +636,7 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     if said.away is None or whole_days:
         _clock(said)
     used = [word for word in said.words if word.used]
-    if said.broken or not used:
+    if said.broken or not used or _contradicts(said):
         return None
 
     if said.away is not None and not whole_days:
