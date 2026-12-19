@@ -1,5 +1,6 @@
 /** Requests of P3 (`/personal/reminders`). */
 
+import type { Tone } from "@/components/ui";
 import { del, get, post, query } from "@/lib/api";
 
 export interface Reminder {
@@ -10,7 +11,19 @@ export interface Reminder {
   recurrence: string | null;
   status: "scheduled" | "dialing" | "in_progress" | "done" | "failed" | "cancelled";
   phone_label: string;
+  /** What you said to it on the phone. */
+  answer: "done" | "snoozed" | null;
 }
+
+/** How its status is shown. */
+export const TONE: Record<Reminder["status"], Tone> = {
+  scheduled: "neutral",
+  dialing: "info",
+  in_progress: "info",
+  done: "ok",
+  failed: "danger",
+  cancelled: "neutral",
+};
 
 export interface NewReminder {
   kind: Reminder["kind"];
