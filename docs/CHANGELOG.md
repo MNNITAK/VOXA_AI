@@ -18,6 +18,8 @@ Newest first.
 - docker: `.dockerignore` files, so `.env` files never reach a build.
 - deploy: scripts for the first upgrade, routine deploys, rollback, nightly
   backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
+  Routine scripts refuse while the server still runs the first deployment, and
+  rollback returns to the last release that passed the smoke test.
 - deploy: containers cannot reach the cloud metadata server
   (`deploy/block_metadata.sh`); the runbook removes the VM's service account.
 - scripts: `schema_check` compares an unstamped database with the migrations.

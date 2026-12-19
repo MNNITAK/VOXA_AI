@@ -1058,7 +1058,7 @@ New or changed variables are in bold.
    - sim call;
    - verification call;
    - one real call to the admin's verified phone.
-9. Rollback, from any step: `deploy/first_upgrade.sh rollback` starts the old images on the old volume. What was written after the cutover is saved as a dump, not merged.
+9. Rollback, from any step: `deploy/first_upgrade.sh rollback` starts the old images on the old volume. What was written after the cutover is saved as a dump (Postgres is started for that if needed), not merged.
 
 ### 16.4 HUMAN_TODO
 1. Domain and DNS; firewall open only for 80/443.

@@ -7,10 +7,18 @@ For the operator of the server (GCP VM, Docker Compose). Run everything in
 Every script that stops or replaces something first asks you to type a word.
 None of them deletes the old database.
 
+**Before any of this, on the server:**
+
+- Use Docker without `sudo`. The scripts refuse to run as root, because backups and
+  upgrade state would then end up in `/root`:
+  `sudo usermod -aG docker $USER`, log out, log in again, check with `docker ps`.
+- Run long steps inside `tmux` (`tmux new -s deploy`), so that a lost SSH connection does
+  not interrupt them. Come back with `tmux attach -t deploy`.
+
 | I want to | Command |
 |---|---|
 | Upgrade the old server, once | `deploy/first_upgrade.sh`, see below |
-| Deploy a new version | `git pull`, then `deploy/deploy.sh` |
+| Deploy a new version | `git switch main && git pull --ff-only`, then `deploy/deploy.sh` |
 | Undo the last deploy | `deploy/rollback.sh` |
 | Check the server | `deploy/smoke.sh` |
 | Back up now | `deploy/backup.sh` |
@@ -36,7 +44,7 @@ Then `chmod 600 .env`.
 | `AUTH_ISSUER` | Clerk's Frontend API URL |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | from Clerk |
 | `AUTO_PROVISION_WORKSPACE` | `true` |
-| `SIGNUP_OPEN` | `false` until the VM is an e2-standard-4 |
+| `SIGNUP_OPEN` | `false` until the VM is an e2-standard-4. **Not enforced yet**: the Clerk setting in step 0 is what keeps strangers out |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `SIP_TRUNK_ID`, `OUTBOUND_CALLER_ID` | as before |
 | `SHARED_DID` | the shared number exactly as the Numbers page stores it, e.g. `+9180...` |
 
@@ -50,7 +58,15 @@ firewall, Clerk), the release contains tenancy (W0-T), and `docker compose versi
 2.24 or newer. Pick a time without calls. Expect some minutes of downtime, all of it
 between steps 4 and 5.
 
-### 0. Take the Google account off the VM (a few minutes without calls)
+### 0. Preparations
+
+**Required: restrict sign-up in Clerk.** In the Clerk dashboard, production instance:
+*Restrictions* → switch on the allowlist (or *Restricted* sign-up mode) and add your own
+address and those you invite. Until then anyone with a Google account can sign up as soon
+as step 5 is done. Check it with an address that is not on the list. Keep it on afterwards
+too, at least until the VM upgrade.
+
+**Take Google's account off the VM** (a few minutes without calls).
 
 The VM runs with Google's default service account, which can read the project's storage.
 Nothing in Voxa uses Google credentials except the optional backup upload, so remove it:
@@ -90,6 +106,13 @@ gcloud compute instances set-service-account voxa-server --zone=asia-south1-a \
   --scopes=https://www.googleapis.com/auth/devstorage.read_write
 ```
 
+Delete copies after 30 days:
+
+```bash
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30}}]}' > lifecycle.json
+gcloud storage buckets update gs://<bucket> --lifecycle-file=lifecycle.json
+```
+
 Give that account no project-level role. It can add dumps but not read, replace or delete
 them, so a stolen server cannot destroy the backups.
 
@@ -100,8 +123,10 @@ first with the `describe` command.
 
 ```bash
 cd ~/voxa_ai
-OLD=$(git rev-parse HEAD)          # before switching to the release
-git fetch && git checkout <release>
+git status --short                 # only docker-compose.override.yml may be listed
+OLD=$(git rev-parse HEAD)          # what runs now; before switching!
+git switch main && git pull --ff-only
+git log -1 --oneline               # the release you mean to deploy
 deploy/first_upgrade.sh snapshot "$OLD"
 ```
 
@@ -113,8 +138,12 @@ Do this **before editing `.env`**: it saves the old one. Then:
 - `rm docker-compose.override.yml`; the production file replaces it and a copy is saved.
 - Edit `.env` as above.
 
-*Undo:* nothing changed. `git checkout $OLD` and put the saved `.env` and override back
-from `~/voxa-first-upgrade/old/`.
+From here until step 4 is done, do not run `docker compose up` or `down` by hand in this
+directory: its files already describe the new setup, the running containers are the old one.
+`deploy/deploy.sh` refuses by itself.
+
+*Undo:* nothing is needed; the old containers were not touched. Keep `~/voxa-first-upgrade`.
+If a snapshot fails, fix the cause and run it again.
 
 Then keep containers away from the cloud metadata server, which hands out the VM's
 Google credentials (none after step 0; this is the second lock):
@@ -172,8 +201,9 @@ deploy/first_upgrade.sh start
 ```
 
 Starts the control plane, worker, dashboard and Caddy in that order, then runs
-`deploy/smoke.sh`. If only the certificate is missing, check DNS and port 80, look at
-`docker compose logs caddy`, and run `start` again.
+`deploy/smoke.sh`. The first certificate can take up to two minutes. If it never comes,
+the services are running all the same: check DNS and port 80, look at
+`docker compose logs caddy`, then run `deploy/smoke.sh` again.
 
 *Undo steps 4 and 5, at any point, also after a failure:*
 
@@ -181,15 +211,26 @@ Starts the control plane, worker, dashboard and Caddy in that order, then runs
 deploy/first_upgrade.sh rollback
 ```
 
-It starts the old images on the old, untouched database, from `~/voxa-first-upgrade/old`:
-keep that directory. Anything written since the cutover is saved there as a dump, but the
-old system does not have it. So decide soon, and keep the test period short.
+It first saves the new database as a dump, starting Postgres for that if necessary, and asks
+you to type "lose" if that is impossible. Then it starts the old images on the old, untouched database, from
+`~/voxa-first-upgrade/old`: do not delete or move that directory. Anything written since the cutover is saved there as a dump, but the
+old system does not have it. So decide soon, and keep the test period short. To try again
+later: `build`, `rehearse`, `cutover`.
 
 ### 6. Finish
 
 1. Sign in with Google, open Agents, hard-reload. Both must show data or an empty list,
    not an error.
-2. Claim the existing data as admin: ARCHITECTURE §16.3, step 7.
+   Your agents are **not** there yet; create nothing.
+2. Claim the existing data. Your user id is in the Clerk dashboard: *Users* → your
+   account → *User ID*, `user_...`. Then, in `~/voxa_ai`:
+
+   ```bash
+   docker compose exec control-plane python -m scripts.claim_default_workspace user_...
+   ```
+
+   Reload the dashboard: your agents, calls and numbers are there, and so is the Admin menu.
+   If the command says "refused", nothing was changed and it says why.
 3. With a second Google account, check that none of your agents or calls are visible.
 4. ARCHITECTURE §16.3 step 8: one call to your own phone.
 5. Nightly backups: `deploy/install_backup_timer.sh`.
@@ -217,17 +258,23 @@ image. To change it later: back up, use a new volume name, restore.
 ## Routine deploy
 
 ```bash
-git pull
+git switch main && git pull --ff-only
 deploy/deploy.sh
 ```
 
-It checks `.env`, shows active calls, builds, waits for running calls to end, backs up,
-migrates, restarts in order and runs the smoke test. The previous images stay on disk;
-remove ones you no longer need with `docker image rm voxa-ai-app:<commit>`.
+It checks `.env`, refuses while a call is active, builds, waits for running calls to end,
+backs up, migrates, restarts in order and runs the smoke test. If it fails before the
+database changes, it starts the running release again by itself; after that, it says that
+calls are down and what to run. When all is well it deletes images and dumps that neither
+this release nor a rollback needs (dumps after 30 days, and always keeping five).
 
-*Undo:* `deploy/rollback.sh`. If the deploy changed the schema it also restores the dump
-taken just before it, after a second question: **what was written since is then lost from
+*Undo:* `deploy/rollback.sh` returns to the last *other* release that passed the smoke test,
+however often you have deployed since. If the schema changed, it also restores the newest
+dump that fits that release, after a second question: **what was written since is then lost from
 the service** (it is kept as `voiceos_before_<time>`).
+
+If it asks for `git switch --detach <commit>` first, do that. The next deploy starts with
+`git switch main` again, so you cannot get stuck there.
 
 To change a database password: edit the URL in `.env` and run `deploy/deploy.sh`.
 `POSTGRES_PASSWORD` is only read when the volume is created; changing it needs
@@ -236,14 +283,45 @@ To change a database password: edit the URL in `.env` and run `deploy/deploy.sh`
 ## Backups
 
 - Nightly at 03:00 IST to `~/voxa-backups`, kept for `BACKUP_KEEP_DAYS` (14) days. The
-  newest three always stay. Dumps made by deploys and by hand are never deleted.
+  newest three always stay. Dumps made by hand and by the first upgrade are never deleted.
+- The timer runs installed copies of the scripts. Run `deploy/install_backup_timer.sh` again
+  when `deploy/backup.sh` or `deploy/lib.sh` changed.
 - With `BACKUP_GCS_BUCKET`, a copy leaves the server. Without it, losing the VM loses
   everything.
 - With `BACKUP_PING_URL`, healthchecks.io tells you when a night is missed.
 - **Once a month run `deploy/restore.sh test`.** It restores the newest dump into a
   temporary database, prints the row counts and deletes it.
 
-**The VM is lost:** create a new one, clone the repository, restore `.env` from your
-password manager, copy a dump over, then
-`docker compose up -d --wait postgres`, `deploy/restore.sh replace FILE` and
-`deploy/deploy.sh`.
+### The VM is lost
+
+You need: a dump (from the bucket or your own computer), the `.env` from your password
+manager, above all its `MASTER_KEY`, and the reserved address `voxa-ip`.
+
+On your own computer:
+
+```bash
+gcloud compute instances create voxa-server --zone=asia-south1-a \
+  --machine-type=e2-standard-2 --boot-disk-size=50GB --address=voxa-ip \
+  --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
+  --no-service-account --no-scopes       # or the voxa-backup account, as in step 0
+gcloud storage ls -l gs://<bucket>/                            # pick the newest dump
+gcloud storage cp gs://<bucket>/<file>.dump .
+gcloud compute scp <file>.dump voxa-server: --zone=asia-south1-a
+```
+
+If the old VM still exists, delete it first, or the address is taken. The firewall rules
+must apply to the new VM too: same network, same tags. On the new server:
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER            # then log out and in again
+git clone <repository URL> ~/voxa_ai && cd ~/voxa_ai
+nano .env && chmod 600 .env              # paste it; delete the VOXA_RELEASE line
+deploy/block_metadata.sh
+docker compose up -d --wait postgres     # empty, with the password from .env
+deploy/restore.sh replace ~/<file>.dump
+deploy/deploy.sh                         # builds, migrates if needed, starts, checks
+deploy/install_backup_timer.sh
+```
+
+Then make a test call. DNS needs no change, because the address is the same.

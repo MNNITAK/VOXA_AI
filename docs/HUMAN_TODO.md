@@ -13,7 +13,8 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       IP (or through IAP: `35.235.240.0/20`). Delete rules that open anything else, such as
       3000, 5432 or 8000.
 - [ ] **Follow [DEPLOY.md](DEPLOY.md)** for the first upgrade, once the items in this
-      section are done. Copy the first dump and `MASTER_KEY` off the server as it says.
+      section are done. Restricting sign-up in Clerk is part of its step 0 and required
+      before the cutover. Copy the first dump and `MASTER_KEY` off the server as it says.
 - [ ] **Take Google's default service account off the VM.** It can read the project's
       storage and nothing in Voxa needs it. The VM must be **stopped**, so no calls, and its
       IP reserved first. From your own computer:
