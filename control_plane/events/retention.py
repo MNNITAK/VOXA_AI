@@ -1,7 +1,8 @@
-"""Deletes old events, deliveries and receipts (ARCHITECTURE §8).
+"""Deletes old events, deliveries, receipts and finished jobs (ARCHITECTURE §8).
 
 They hold phone numbers and summaries of calls, so they are kept only as long as
-``EVENT_RETENTION_DAYS`` and ``WEBHOOK_RECEIPT_RETENTION_DAYS`` say; 0 keeps them.
+``EVENT_RETENTION_DAYS``, ``WEBHOOK_RECEIPT_RETENTION_DAYS`` and
+``JOB_RETENTION_DAYS`` say; 0 keeps them.
 An event that still has to be dispatched or delivered stays until that is over.
 """
 
@@ -14,9 +15,10 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import delete, or_, select, tuple_
 
-from control_plane.db.models import Event, WebhookDelivery, WebhookReceipt
+from control_plane.db.models import Event, Job, WebhookDelivery, WebhookReceipt
 from control_plane.db.session import session_scope
 from control_plane.tenancy.scope import system_scope
+from core.config.enums import JobStatus
 from core.config.settings import get_settings
 from core.utils.clock import Clock, system_clock
 
@@ -28,11 +30,12 @@ BATCH = 1_000
 
 
 async def purge_once(*, clock: Clock = system_clock) -> int:
-    """Delete everything past its time. Returns how many events and receipts went."""
+    """Delete everything past its time. Returns how many rows went."""
     settings, now, gone = get_settings(), clock.now(), 0
     for days, delete_batch in (
         (settings.event_retention_days, _events),
         (settings.webhook_receipt_retention_days, _receipts),
+        (settings.job_retention_days, _jobs),
     ):
         while days > 0:
             count = await delete_batch(now - timedelta(days=days))
@@ -40,7 +43,7 @@ async def purge_once(*, clock: Clock = system_clock) -> int:
             if count < BATCH:
                 break
     if gone:
-        logger.info("deleted %d old events and receipts", gone)
+        logger.info("deleted %d old events, receipts and jobs", gone)
     return gone
 
 
@@ -83,6 +86,18 @@ async def _receipts(before: datetime) -> int:
             if rows:
                 await session.execute(delete(WebhookReceipt).where(key.in_([tuple(row) for row in rows])))
     return len(rows)
+
+
+async def _jobs(before: datetime) -> int:
+    with system_scope("events.purge"):
+        async with session_scope() as session:
+            old = select(Job.id).where(
+                Job.finished_at < before, Job.status.in_((JobStatus.DONE, JobStatus.DEAD))
+            )
+            ids = (await session.execute(old.order_by(Job.finished_at).limit(BATCH))).scalars().all()
+            if ids:
+                await session.execute(delete(Job).where(Job.id.in_(ids)))
+    return len(ids)
 
 
 async def run(stop: asyncio.Event) -> None:

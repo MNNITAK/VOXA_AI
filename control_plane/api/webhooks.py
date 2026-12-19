@@ -5,10 +5,11 @@ from __future__ import annotations
 import ipaddress
 import secrets
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy import ColumnElement
@@ -18,7 +19,7 @@ from control_plane.api.deps import Scope
 from control_plane.crypto import VaultError, decrypt, encrypt, mask
 from control_plane.db.models import Event, WebhookDelivery, WebhookSubscription
 from control_plane.db.session import get_session
-from control_plane.events import webhooks
+from control_plane.events import dispatcher, webhooks
 from control_plane.events.types import SUBSCRIBABLE, EventType
 from control_plane.security import ratelimit
 from control_plane.services.live_events import event_view
@@ -198,7 +199,7 @@ async def update_webhook(
         setattr(row, name, value)
     if payload.is_active:
         row.consecutive_failures = row.consecutive_slow = 0
-        row.disabled_at = row.disabled_reason = None
+        row.disabled_at = row.disabled_reason = row.trouble_since = None
     await session.flush()
     await session.refresh(row)
     return row
@@ -310,6 +311,41 @@ async def _events(
         "items": [event_view(row) for row in rows],
         "next_before": rows[-1].id if len(rows) == limit else None,
     }
+
+
+class DeadEvent(BaseModel):
+    """Without its payload: that is the tenant's."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    workspace_id: str | None
+    type: str
+    occurred_at: datetime
+    dead_at: datetime
+    #: The kind of error, never its message.
+    dispatch_error: str | None
+
+
+class Replayed(BaseModel):
+    #: False: it was not dead, so nothing changed.
+    replayed: bool
+
+
+@admin_router.get("/dead", response_model=list[DeadEvent])
+async def list_dead_events() -> Sequence[Event]:
+    """Events that could not be dispatched and were given up, newest first."""
+    return await dispatcher.dead_events()
+
+
+@admin_router.post("/{event_id}/replay", response_model=Replayed)
+async def replay_event(
+    event_id: int = Path(ge=1, le=_BIGINT), session: AsyncSession = Depends(get_session)
+) -> Replayed:
+    """Dispatch a dead event after all. Doing it twice sends nothing twice."""
+    if (await session.execute(select(Event.id).where(Event.id == event_id))).first() is None:
+        raise NotFound(f"event {event_id} not found")
+    return Replayed(replayed=await dispatcher.replay([event_id]) == 1)
 
 
 async def _since(session: AsyncSession, after: int) -> ColumnElement[bool]:
