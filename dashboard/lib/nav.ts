@@ -16,6 +16,7 @@ import * as b2 from "@/features/b2";
 import * as b3 from "@/features/b3";
 import * as b6 from "@/features/b6";
 import * as p1 from "@/features/p1";
+import * as p2 from "@/features/p2";
 import * as p3 from "@/features/p3";
 import type messages from "@/messages/en.json";
 
@@ -101,7 +102,7 @@ export const NAV: NavSection[] = [
   },
 ];
 
-const SHIPPED = new Set<NavItemId>([p1, p3, b1, b2, b3, b6].flatMap((feature) => feature.pages));
+const SHIPPED = new Set<NavItemId>([p1, p2, p3, b1, b2, b3, b6].flatMap((feature) => feature.pages));
 
 /** Whether there is a page to link to. */
 export function isBuilt(item: NavItem): boolean {

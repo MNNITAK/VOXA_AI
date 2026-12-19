@@ -517,7 +517,7 @@ export function Toggle({
       >
         <span
           className={cx(
-            "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+            "absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform",
             checked ? "translate-x-4.5" : "translate-x-0.5",
           )}
         />
