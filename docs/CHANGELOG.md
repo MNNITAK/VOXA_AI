@@ -38,6 +38,30 @@ Newest first.
   working hours or daily limits.
 - **Security:** pages with a file extension in the path (`/agents/x.png`) need a
   session too.
+### Added (F1 public access and deployment)
+- docker: `docker-compose.prod.yml`, the production stack. Caddy with automatic
+  HTTPS is the only service with a published port, `/internal` answers 404, and
+  forged client-address and internal headers are dropped. `ENVIRONMENT` and
+  `AUTH_PROVIDER` are pinned, so a copied `.env.example` cannot open the API.
+  Replaces the server's `docker-compose.override.yml`.
+- docker: CPU and memory limits that favour the worker. Stopping the worker now
+  waits up to 16 minutes for running calls.
+- docker: **the production database uses a new volume**, filled from a dump. The
+  first deployment's volume is kept for rollback.
+- docker: the development file publishes the dashboard (3000) on loopback only.
+- docker: `.dockerignore` files, so `.env` files never reach a build.
+- deploy: scripts for the first upgrade, routine deploys, rollback, nightly
+  backups and restore, and a preflight check. Runbook: `docs/DEPLOY.md`.
+  Routine scripts refuse while the server still runs the first deployment, and
+  rollback returns to the last release that passed the smoke test, also when it
+  passed only on a later `deploy/smoke.sh`. Interrupted scripts say what state
+  things are in; a deploy that changed nothing yet restarts the old release.
+- deploy: containers cannot reach the cloud metadata server
+  (`deploy/block_metadata.sh`); the runbook removes the VM's service account.
+- scripts: `schema_check` compares an unstamped database with the migrations.
+- ci: `Stack` workflow: the Caddyfile with a real Caddy, and the first upgrade,
+  deploy, restore and rollbacks with real containers.
+- ci: failed tests are named in annotations, readable without signing in.
 
 ### Added (W0-T tenancy)
 - Every account has its own workspace. A guard on the database session confines

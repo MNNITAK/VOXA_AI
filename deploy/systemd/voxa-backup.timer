@@ -1,0 +1,11 @@
+[Unit]
+Description=Voxa nightly database backup
+
+[Timer]
+# 03:00 in India, outside the calling window.
+OnCalendar=*-*-* 03:00:00 Asia/Kolkata
+# Catches up if the server was off.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

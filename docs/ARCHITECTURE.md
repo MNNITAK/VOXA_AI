@@ -121,7 +121,7 @@ The offline benchmark gate (§13) runs on every PR that touches these files. The
 | E6 | **Postgres CI job.** **Done** (W0-1, W0-6): the suite runs on Postgres only; see §14. |
 | S1 | **Dashboard proxy.** Requires a Clerk session and forwards that user's JWT. No `X-API-Key` injection. Forwards the client IP in `X-Client-IP` plus `X-Proxy-Auth: <PROXY_SECRET>` (§9.2), and an allowlist of other headers. All routers except the public allowlist require `Scope`, attached per row in `api/registry.py`. The old global `API_KEY` is accepted nowhere; `ADMIN_API_KEY` (CLI only, `X-API-Key`) replaces it, and an install that still sets it without Clerk refuses to start. Any `ENVIRONMENT` other than development, dev, local or test is production (the image's default) and refuses to start without `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`, `SERVICE_TOKEN` and `PROXY_SECRET`. **Done (W0-2).** |
 | S2 | **Monitor stream auth.** Delete `/api/ws-url`. `POST /monitor/tickets` issues a single-use, 60 s, workspace-bound ticket, held in memory like the monitor hub. **Done (W0-2)**; the stream carries only the ticket's workspace (W0-T). |
-| S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2)**, except the Caddy rule (F1). |
+| S3 | **Internal API.** `/internal/v1/*` requires `SERVICE_TOKEN` (`X-Service-Token`), in development too. Per-call endpoints also require the `X-Call-Token` minted at dispatch (§4.4), and so does a `call_ended` message on the ingest socket. Caddy returns 404 for `/internal/*`. **Done (W0-2, F1).** |
 | S4 | **LiveKit payload hygiene.** Job metadata is `{call_id, call_token}` only. The worker fetches `GET /internal/v1/calls/{id}/plan`. Credentials come from `GET /internal/v1/credentials` (60 s cache). Room name is `call-<call_id[:12]>` for phone and web calls (no phone digits). Inbound rooms are named by LiveKit's dispatch rule, which puts the caller's number in the name; avoiding that needs `hide_phone_number`, which also hides the caller ID we route on. **Done (W0-2).** |
 | S5 | **Clerk `azp` check.** `auth/clerk.py` verifies `azp ∈ AUTH_AUTHORIZED_PARTIES` and rejects otherwise, including a token with no `azp`. **Done (W0-2).** |
 | D1 | **Alembic in production.** The production boot gate requires `alembic_version == head`. The stamp-and-verify procedure for the live database is in §16.3. CI runs `alembic check`. |
@@ -716,7 +716,9 @@ Internet ─443─> caddy ─┬─ /api/v1/*  ─> control-plane:8000      (Sco
                        └─ /*         ─> dashboard:3000
 internal network only: control-plane, scheduler, embedder:8100, worker, postgres
 ```
-Caddy sets HSTS, nosniff and `X-Frame-Options: DENY`, and **overwrites** `X-Forwarded-For` with the real client IP. LiveKit inbound trunk `allowed_addresses` are limited to Vobiz IPs.
+Caddy (`deploy/caddy/Caddyfile`) sets HSTS, nosniff and `X-Frame-Options: DENY`, and **overwrites** `X-Forwarded-For` with the real client IP. It also drops the headers that only our own services may send: `X-Client-IP`, `X-Proxy-Auth`, `X-Service-Token`, `X-Call-Token`. It serves IPv4 only: Docker's userland proxy hides the client address of IPv6 connections.
+
+Three networks: `edge` (caddy, dashboard, control-plane), `backend` (control-plane, worker, embedder) and `db` (postgres, control-plane, migrate; no internet). Caddy has a fixed address on `edge`, outside the range Docker assigns from; that address is `TRUSTED_PROXIES`. LiveKit inbound trunk `allowed_addresses` are limited to Vobiz IPs.
 
 ### 9.2 Auth and client IP
 - Clerk: Google is the only provider; sign-up is open; bot protection is on; `azp` is checked.
@@ -1025,16 +1027,25 @@ Merge order in Wave 0: W0-1 → W0-2 → W0-T → W0-3. W0-4, W0-5 and W0-6 merg
 ## 16. Deployment
 
 ### 16.1 Services
-- **postgres** (pgvector; `voxa_owner` / `voxa_app` roles).
-- **migrate** (one-shot, behind the `migrate` profile: `docker compose run --rm migrate`; runs as `voxa_owner`, and is the only service that receives `MIGRATE_DATABASE_URL`).
-- control-plane, worker and migrate share one image (`voxa-ai-app:local`), so building any of them also refreshes `migrate`.
-- Needs Docker Compose 2.20.2+. The dependency on postgres is `required: false`, so an override may put postgres behind a profile.
-- **control-plane:** 1 uvicorn worker, `cpus: 1.0`, `cpu_shares: 1024`.
-- **scheduler:** `cpus: 0.75`, `cpu_shares: 512`.
-- **embedder:** `cpus: 1.0`, `cpu_shares: 256`.
-- **worker:** own healthcheck on `:8081`, `cpu_shares: 2048` (highest), no DB access, volume `worker-spool`.
-- **dashboard:** `cpu_shares: 512`.
-- **caddy.**
+The production stack is `docker-compose.yml` plus `docker-compose.prod.yml`; [DEPLOY.md](DEPLOY.md) is the operator's runbook. `tests/test_compose_prod.py` checks what follows.
+
+| Service | `cpus` | `cpu_shares` | Memory | Notes |
+|---|---|---|---|---|
+| worker | no cap | 2048 (highest) | 3 GB | healthcheck on `:8081`; no DB access or `MASTER_KEY`; volume `worker-spool` at `/app/data`; stops after running calls end (16 min) |
+| control-plane | 1.0 | 1024 | 1 GB | 1 uvicorn worker |
+| postgres | 1.0 | 1024 | 1 GB | pgvector, pinned Debian release; `voxa_owner` / `voxa_app` roles |
+| dashboard | 0.75 | 512 | 512 MB | |
+| caddy | 0.5 | 512 | 256 MB | the only published ports: 80, 443 |
+| embedder | 1.0 | 256 | 768 MB | **definition only**, behind the `embedder` profile until B1 adds its code |
+| migrate | 0.5 | 256 | 512 MB | one-shot, `migrate` profile; runs as `voxa_owner`; the only service with `MIGRATE_DATABASE_URL` |
+| scheduler | 0.75 | 512 | — | **not there yet**: F2 adds it |
+
+- These add up to 7 GB. F2 must take the scheduler's memory from another service, or wait for the VM upgrade.
+- control-plane, worker, migrate and embedder share one image, tagged with the git commit in production. The previous tag stays on disk for rollback.
+- Needs Docker Compose 2.24+ (`!override`, `!reset`).
+- `ENVIRONMENT=production`, `AUTH_PROVIDER=clerk`, `AUTH_AUTHORIZED_PARTIES`, `PUBLIC_BASE_URL`, `CORS_ORIGINS` and `TRUSTED_PROXIES` are set in the file and cannot be changed from `.env`.
+- **Google credentials:** no service uses any (Gemini and Google speech take API keys). The VM has no service account, or one that may only create objects in the backup bucket. Containers cannot reach the metadata server: `deploy/block_metadata.sh` rejects 169.254.169.254 in `DOCKER-USER`, except port 53, because on GCP that address is also the DNS server.
+- Backups: a nightly systemd timer on the host runs `deploy/backup.sh` (14 days on the server, plus `BACKUP_GCS_BUCKET`).
 - **Precondition for opening sign-up: e2-standard-4.** On e2-standard-2 the beta stays invite-only through the allowlist in Clerk. `SIGNUP_OPEN` (unset: closed outside local development) keeps new users out, and `SIGNUP_ALLOWED_USERS` lets named Clerk user ids in.
 
 ### 16.2 Environment variables
@@ -1042,10 +1053,10 @@ New or changed variables are in bold.
 
 | Group | Variables |
 |---|---|
-| Core | ENVIRONMENT, LOG_*, DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
+| Core | ENVIRONMENT, LOG_*, **POSTGRES_PASSWORD, VOXA_RELEASE** (written by the deploy scripts), DATABASE_URL (`voxa_app`), **MIGRATE_DATABASE_URL** (`voxa_owner`), MASTER_KEY, **ADMIN_API_KEY**, SERVICE_TOKEN, **PROXY_SECRET, TRUSTED_PROXIES** |
 | Auth | AUTH_PROVIDER=clerk, AUTH_ISSUER, AUTH_JWKS_URL (only if not derivable from the issuer), **AUTH_AUTHORIZED_PARTIES**, **AUTO_PROVISION_WORKSPACE=true, SIGNUP_OPEN, SIGNUP_ALLOWED_USERS** |
 | Dashboard | CLERK_SECRET_KEY, PROXY_SECRET; at image build: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, NEXT_PUBLIC_LIVEKIT_URL, NEXT_PUBLIC_API_WS_URL (only if the API is on another host) |
-| Domain | **DOMAIN, ACME_EMAIL, PUBLIC_BASE_URL** |
+| Domain | **DOMAIN, ACME_EMAIL**, PUBLIC_BASE_URL (derived from DOMAIN in production) |
 | Telephony | LIVEKIT_*, SIP_TRUNK_ID (shared), OUTBOUND_CALLER_ID (shared), **SHARED_DID, TELEPHONY_BACKEND** |
 | Compliance defaults | **DEFAULT_TIMEZONE, ALLOWED_DIAL_PREFIXES=+91, CALLING_WINDOW** |
 | Pools | **POOL_SELF_USD=6, POOL_SANDBOX_USD=3, POOL_APPROVED_USD=14, POOL_PLATFORM_USD=2, GLOBAL_DAILY_CALLS=400, GLOBAL_HOURLY_SPIKE_USD=6** |
@@ -1055,21 +1066,18 @@ New or changed variables are in bold.
 | LLM / embeddings | **ANALYSIS_LLM=groq:openai/gpt-oss-20b, EMBEDDER_URL=http://embedder:8100** |
 | Connectors (app-level) | **TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_USERNAME, GOOGLE_OAUTH_CLIENT_ID/SECRET, SPOTIFY_CLIENT_ID/SECRET, PLATFORM_RAPIDAPI_KEY, PLATFORM_RAZORPAY_KEY_ID/SECRET/WEBHOOK_SECRET** (test mode) |
 | Flags | **GMAIL_READ=false, CONNECTOR_SWIGGY=false, COMPLIANCE_ALLOW_PROMOTIONAL=false** |
-| Misc | SMTP_*, **HELPLINE_NUMBER=14416, HEALTHCHECK_PING_URL, BACKUP_GCS_BUCKET, ADMIN_TELEGRAM_CHAT_ID, SIM_NIGHTLY_USD=2** |
+| Misc | SMTP_*, **HELPLINE_NUMBER=14416, HEALTHCHECK_PING_URL, BACKUP_GCS_BUCKET, BACKUP_KEEP_DAYS=14, BACKUP_PING_URL, ADMIN_TELEGRAM_CHAT_ID, SIM_NIGHTLY_USD=2** |
 
 ### 16.3 Migration runbook (finding 18)
-1. `pg_dump -Fc` the database and `pg_dump -s` the schema. Back up `MASTER_KEY`.
-2. Switch to the pgvector image. Build the new application image but do not start it. Check the override: `docker compose --profile migrate config` must succeed, and every `published` port in its output must have `host_ip: 127.0.0.1` and appear once. `config -q` is not enough: Compose appends `ports` lists unless the override says `!override`, so a second, public entry is still valid configuration.
-3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it automatically. On a scratch database run `alembic upgrade d8b1c05e7742`, dump its schema, and diff it against the prod schema (`migra` or `pg_dump -s` + normalised diff).
-   - Only differences that 0006 knows how to reconcile are allowed.
-   - If `alembic_version` is missing in prod, run `docker compose run --rm migrate alembic stamp d8b1c05e7742`, only after the diff passes.
-   - If the prod version ≠ d8b1c05e7742, stop.
-4. **Role split.** As the database superuser, before migrating (migrations 0010+ grant to `voxa_app` only if it exists):
-   - Run `scripts/db/bootstrap_roles.sql` (command in its header). It creates both roles, makes `voxa_owner` own the database, the `public` schema and every table including `alembic_version`, and creates the `vector` extension, which `voxa_owner` may not create.
-   - Set the passwords interactively with `\password voxa_owner` and `\password voxa_app`. The script contains none.
-   - Set `MIGRATE_DATABASE_URL` (`voxa_owner`) and `DATABASE_URL` (`voxa_app`) in `.env`.
-5. **Migrate.** Set `SHARED_DID` in `.env` first: 0007 moves that number to `platform`, and aborts if it matches no stored number. Then `docker compose run --rm migrate` and `docker compose run --rm migrate alembic check`.
-6. Start the services.
+`deploy/first_upgrade.sh` does steps 1–6; [DEPLOY.md](DEPLOY.md) has the commands.
+
+1. **Snapshot.** Dump the database, and save the old commit, `.env`, override file and images. Back up the whole `.env`.
+2. **New Postgres, new volume.** The pgvector image does not reuse the old data directory: it may have another C library, whose text ordering differs, and indexes built under one are corrupt under the other. The data is dumped and restored. The old volume is never written to again and is the rollback.
+3. **Stamp-verify.** Images before W0-1 created the schema without Alembic, so production has tables and no `alembic_version`. Both the migrate service and the boot gate refuse such a database and point here; nothing stamps it unchecked. `scripts/schema_check.py legacy` compares the restored schema with revision `d8b1c05e7742`, built in a scratch database. Only the differences that 0006 reconciles are allowed; anything else stops the upgrade.
+4. **Role split.** Before stamping and migrating (migrations 0010+ grant to `voxa_app` only if it exists), `scripts/db/bootstrap_roles.sql` runs as superuser. It creates both roles, makes `voxa_owner` own the database, the `public` schema and every table, and creates the `vector` extension, which `voxa_owner` may not create. The passwords are then set from `DATABASE_URL` and `MIGRATE_DATABASE_URL` in `.env`, over stdin.
+5. **Stamp and migrate.** `alembic stamp d8b1c05e7742`, `alembic upgrade head`, `alembic check`, then `schema_check head`: the result must equal a freshly built schema. `SHARED_DID` must be set first: 0007 moves that number to `platform`, and aborts if it matches no stored number.
+   - Steps 2–5 run twice: first on a copy, while the old service keeps running, then on the final dump.
+6. Start control plane, worker, dashboard, Caddy, in that order, with no call in progress.
 7. **Admin claim.** The admin signs in once (this auto-provisions an empty `user:<admin>` workspace). Then run `scripts/claim_default_workspace.py <clerk_user_id>`, which in one transaction:
    - asserts the auto-provisioned workspace holds only what sign-in put there (profile, default policies, untouched assistant);
    - deletes it;
@@ -1083,7 +1091,7 @@ New or changed variables are in bold.
    - sim call;
    - verification call;
    - one real call to the admin's verified phone.
-9. Rollback: restore the dump and the previous images.
+9. Rollback, from any step: `deploy/first_upgrade.sh rollback` starts the old images on the old volume. What was written after the cutover is saved as a dump (Postgres is started for that if needed), not merged.
 
 ### 16.4 HUMAN_TODO
 1. Domain and DNS; firewall open only for 80/443.
