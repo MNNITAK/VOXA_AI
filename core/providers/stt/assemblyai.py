@@ -28,7 +28,7 @@ from core.providers.base import (
     Transcript,
     Word,
 )
-from core.providers.http import HTTPClient
+from core.providers.http import HTTPClient, path_segment
 from core.providers.registry import register
 from core.providers.stt.buffered import BufferedSTTStream
 
@@ -204,7 +204,7 @@ class AssemblyAISTT(STTProvider):
             payload["language_code"] = language.split("-")[0]
 
         job = await self._http.post_json("/transcript", payload, headers={"Authorization": key})
-        job_id = job.get("id")
+        job_id = path_segment(job.get("id"), what="transcript id", provider=self.id)
 
         for _ in range(60):  # ~30s ceiling; the chain timeout will fire first
             await asyncio.sleep(0.5)
