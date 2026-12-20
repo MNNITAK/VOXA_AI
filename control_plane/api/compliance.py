@@ -283,6 +283,8 @@ class UsageClass(BaseModel):
     calls: UsageMeter
     minutes: UsageMeter
     usd: UsageMeter
+    #: The meters that leave no room for another call today.
+    reached: list[Literal["calls", "minutes", "usd"]]
 
 
 class UsageOut(BaseModel):
@@ -314,15 +316,23 @@ async def usage(scope: Scope, session: AsyncSession = Depends(get_session)) -> U
             )
             for category in UsageCategory
         }
+        calls = costguard.web_calls_per_day() if name == "sandbox" else caps.calls
+        room = {
+            "calls": calls is None or calls - used[UsageCategory.CALLS] >= 1,
+            "minutes": caps.minutes is None or caps.minutes * 60 - used[UsageCategory.SECONDS] >= costguard.MIN_CALL_S,
+            "usd": caps.usd is None
+            or pools.affordable_seconds(caps.usd - used[UsageCategory.USD]) >= costguard.MIN_CALL_S,
+        }
         classes.append(
             UsageClass(
                 id=name,
                 calls=UsageMeter(
                     used=used[UsageCategory.CALLS],
-                    limit=costguard.web_calls_per_day() if name == "sandbox" else caps.calls,
+                    limit=calls,
                 ),
                 minutes=UsageMeter(used=round(used[UsageCategory.SECONDS] / 60, 2), limit=caps.minutes),
                 usd=UsageMeter(used=round(used[UsageCategory.USD], 4), limit=caps.usd),
+                reached=[meter for meter, left in room.items() if not left],
             )
         )
     day = ledger_day(now)
