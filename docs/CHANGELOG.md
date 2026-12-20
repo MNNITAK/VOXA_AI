@@ -11,6 +11,12 @@ Newest first.
 - The assistant is first on the home page and on Today: the number to call, "Call me now", the next
   reminder and open tasks.
 
+### Fixed (Azure models)
+- A language model added to an agent in the dashboard gets 3.5 s before the next one is tried, not 15 s.
+- The Azure key is never sent on by a redirect, and only deployments listed with the key are asked.
+- An agent's `extra_body` cannot set token limits, `n`, `data_sources` or anything else that changes the cost.
+- Calls that start together on a deployment that refuses a parameter all succeed.
+
 ### Added (Azure models)
 - Azure OpenAI / AI Foundry as a language model, wherever one is chosen: `azure:<deployment>` in an
   agent's chain, `ANALYSIS_LLM`, `BUILDER_LLM`, `KNOWLEDGE_LLM`. Key, endpoint, deployments and prices are on

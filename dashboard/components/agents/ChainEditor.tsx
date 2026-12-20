@@ -18,6 +18,9 @@ import { api } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import type { ChainTestResult, ProviderChain, ProviderInfo } from "@/lib/types";
 
+/** How long to wait before the next link. The caller hears this as silence. As in `core/config/schemas.py`. */
+const DEFAULT_TIMEOUT_MS = { stt: 6_000, tts: 6_000, llm: 3_500 } as const;
+
 const ROLE_LABEL = (index: number) => (index === 0 ? "Primary" : `Fallback ${index}`);
 
 export function ChainEditor({
@@ -58,7 +61,7 @@ export function ChainEditor({
         {
           provider: unused?.value ?? options[0]?.value ?? "",
           model: null,
-          timeout_ms: modality === "llm" ? 15_000 : 6_000,
+          timeout_ms: DEFAULT_TIMEOUT_MS[modality],
           max_retries: 1,
           options: {},
           enabled: true,
@@ -90,7 +93,7 @@ export function ChainEditor({
       links: recommended.map((provider, i) => ({
         provider,
         model: null,
-        timeout_ms: modality === "llm" ? 15_000 : 6_000,
+        timeout_ms: DEFAULT_TIMEOUT_MS[modality],
         max_retries: 1,
         options: {},
         enabled: true,
@@ -256,7 +259,7 @@ export function ChainEditor({
                   />
                   <Input
                     value={String(link.timeout_ms)}
-                    onChange={(value) => update(index, { timeout_ms: Number(value) || 6_000 })}
+                    onChange={(value) => update(index, { timeout_ms: Number(value) || DEFAULT_TIMEOUT_MS[modality] })}
                     type="number"
                   />
                 </div>

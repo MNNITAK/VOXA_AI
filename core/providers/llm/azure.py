@@ -47,6 +47,11 @@ UNKNOWN_PRICE = Pricing(per_1m_input_tokens=15.0, per_1m_output_tokens=120.0)
 _FIXED_TEMPERATURE = re.compile(r"(^|[-_.])(gpt-?5(?![.\d])|o[134](?!\d))", re.I)
 #: … and these know no reasoning effort.
 _NO_REASONING = re.compile(r"gpt-?(4|35|3\.5)|llama|mistral|phi-|cohere", re.I)
+#: What an agent's ``extra_body`` may not set: it decides what an answer costs, or where it comes from.
+_RESERVED = frozenset(
+    "model messages stream stream_options max_tokens max_completion_tokens n data_sources service_tier "
+    "web_search_options".split()
+)
 _EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 #: ``(base, deployment)`` → parameter → what to send instead; None leaves it out. Per process.
@@ -95,6 +100,8 @@ class AzureLLM(OpenAICompatibleLLM):
         docs_url="https://learn.microsoft.com/azure/ai-foundry/openai/latest",
     )
     stored_options = ("endpoint", "deployments")
+    # A redirect would take the ``api-key`` header along to wherever it points.
+    follow_redirects = False
 
     def __init__(self, **kwargs: Any) -> None:
         endpoint = kwargs.get("endpoint") or os.getenv("AZURE_OPENAI_ENDPOINT") or ""
@@ -105,7 +112,13 @@ class AzureLLM(OpenAICompatibleLLM):
             base, self._misconfigured = "https://endpoint.invalid", str(exc)
         super().__init__(**{**kwargs, "base_url": base})
         self._base = base
+        extra = self.options.get("extra_body")
+        self.options["extra_body"] = (
+            {k: v for k, v in extra.items() if k not in _RESERVED} if isinstance(extra, dict) else {}
+        )
         self.deployments = [d["name"] for d in kwargs.get("deployments") or []]
+        #: A key from the environment has no list.
+        self._listed = kwargs.get("deployments") is not None
         self.model = self.model or next(iter(self.deployments), None)
 
     # -- options -------------------------------------------------------------
@@ -148,6 +161,11 @@ class AzureLLM(OpenAICompatibleLLM):
             raise ProviderNotConfigured(self._misconfigured, provider=self.id)
         if not self.model:
             raise ProviderNotConfigured("no deployment is named", provider=self.id)
+        if self._listed and self.model not in self.deployments:
+            raise ProviderNotConfigured(
+                f"the deployment '{self.model[:80]}' is not listed with the Azure key; an admin can add it on the "
+                "keys page", provider=self.id,
+            )
         return {"api-key": self.require_credential(), "Content-Type": "application/json"}
 
     def _payload(
@@ -157,33 +175,40 @@ class AzureLLM(OpenAICompatibleLLM):
         payload = super()._payload(
             messages, temperature=temperature, max_tokens=max_tokens, tools=tools, stream=stream
         )
-        name = self.model or ""
-        # An agent's options are its user's: they may not choose a model that is priced otherwise.
-        payload["model"] = name
         payload["max_completion_tokens"] = payload.pop("max_tokens")
-        if _FIXED_TEMPERATURE.search(name):
-            payload.pop("temperature", None)
-        if not _NO_REASONING.search(name):
-            effort = self.options.get("reasoning_effort")
-            payload["reasoning_effort"] = effort if effort in _EFFORTS else "none"
-        for parameter, instead in _LEARNED.get((self._base, name), {}).items():
-            if instead is None:
-                payload.pop(parameter, None)
-            elif parameter in payload:
-                payload[parameter] = instead
-        return payload
+        tuning = self._tuning(payload.pop("temperature", temperature))
+        payload.pop("reasoning_effort", None)
+        return {**payload, **tuning}
 
-    def _learn(self, exc: ProviderError) -> bool:
-        """From a refusal: what to leave out from now on. False if that was not the reason."""
+    def _tuning(self, temperature: float) -> dict[str, Any]:
+        """The parameters that not every model takes, as this one takes them as far as we know."""
+        name = self.model or ""
+        effort = self.options.get("reasoning_effort")
+        tuning: dict[str, Any] = {}
+        if not _FIXED_TEMPERATURE.search(name):
+            tuning["temperature"] = temperature
+        if not _NO_REASONING.search(name):
+            tuning["reasoning_effort"] = effort if effort in _EFFORTS else "none"
+        learned = _LEARNED.get((self._base, name), {})
+        return {
+            parameter: learned.get(parameter, value) for parameter, value in tuning.items()
+            if learned.get(parameter, value) is not None
+        }
+
+    def _learn(self, exc: ProviderError, sent: dict[str, Any]) -> bool:
+        """From a refusal of ``sent``: whether asking again, with what is known now, may go better."""
         if exc.status != 400:
             return False
         text = str(exc)
+        now = self._tuning(sent.get("temperature", 0.0))
         learned = _LEARNED.setdefault((self._base, self.model or ""), {})
         for parameter in ("reasoning_effort", "temperature"):
-            if parameter not in text or (parameter in learned and learned[parameter] is None):
+            if parameter not in text or parameter not in sent:
                 continue
+            if now.get(parameter) != sent[parameter]:
+                return True  # a request made at the same time has learned it already
             # GPT-5 itself has no "none"; its least is "minimal".
-            least = parameter == "reasoning_effort" and "'minimal'" in text and parameter not in learned
+            least = parameter == "reasoning_effort" and "'minimal'" in text and sent[parameter] != "minimal"
             learned[parameter] = "minimal" if least else None
             logger.info("azure %s refuses %s; sending %s", self.model, parameter, learned[parameter] or "none of it")
             return True
@@ -213,10 +238,11 @@ class AzureLLM(OpenAICompatibleLLM):
 
     async def generate(self, messages: list[Message], **options: Any) -> LLMResponse:
         while True:
+            sent = self._tuning(options.get("temperature", 0.7))
             try:
                 response = await super().generate(messages, **options)
             except ProviderError as exc:
-                if self._learn(exc):
+                if self._learn(exc, sent):
                     continue
                 raise self._explained(exc) from None
             if response.finish_reason == "content_filter" and not (response.text or response.tool_calls):
@@ -226,6 +252,7 @@ class AzureLLM(OpenAICompatibleLLM):
     async def stream(self, messages: list[Message], **options: Any) -> AsyncIterator[LLMDelta]:
         said = False
         while True:
+            sent = self._tuning(options.get("temperature", 0.7))
             try:
                 async for delta in super().stream(messages, **options):
                     if delta.finish_reason == "content_filter" and not said:
@@ -234,7 +261,7 @@ class AzureLLM(OpenAICompatibleLLM):
                     yield delta
                 return
             except ProviderError as exc:
-                if not said and self._learn(exc):
+                if not said and self._learn(exc, sent):
                     continue
                 raise self._explained(exc) from None
 
