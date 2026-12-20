@@ -109,7 +109,7 @@ export function Services({ all, reload }: { all: Connector[]; reload: () => void
       {broken.length > 0 && (
         <div
           role="alert"
-          className="space-y-1 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)] p-4 text-sm text-[var(--warn)]"
+          className="space-y-1 rounded-xl border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-4 text-sm text-[var(--warn)]"
         >
           <p className="font-medium">
             {t("reconnect.title", { names: broken.map((b) => b.connector.name).join(", ") })}

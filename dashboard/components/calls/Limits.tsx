@@ -62,7 +62,7 @@ export function WhyBox({ why, className }: { why: Why; className?: string }) {
   return (
     <div
       role="status"
-      className={cx("rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-2", className)}
+      className={cx("rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-3 py-2", className)}
     >
       <WhyLines why={why} />
     </div>
@@ -112,7 +112,7 @@ export function LimitNotice({ className }: { className?: string }) {
     <div
       role="status"
       className={cx(
-        "flex items-start gap-2 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-2 text-sm",
+        "flex items-start gap-2 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-3 py-2 text-sm",
         className,
       )}
     >

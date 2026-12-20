@@ -125,10 +125,10 @@ export default function ProvidersPage() {
                     <Card
                       key={breaker.key}
                       className={cx(
-                        breaker.is_open && "border-[var(--danger-line)]",
+                        breaker.is_open && "border-[rgba(248,113,113,0.35)]",
                         !breaker.is_open &&
                           breaker.consecutive_failures > 0 &&
-                          "border-[var(--warn-line)]",
+                          "border-[rgba(251,191,36,0.3)]",
                       )}
                     >
                       <div className="flex items-start justify-between gap-2">

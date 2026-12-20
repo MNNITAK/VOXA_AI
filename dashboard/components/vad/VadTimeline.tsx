@@ -55,12 +55,12 @@ const COL = {
   speech: "var(--ok)",
   threshold: "var(--danger)",
   threshold2: "var(--warn)",
-  grid: "var(--grid)",
+  grid: "rgba(255,255,255,0.055)",
   axis: "var(--text-dim)",
 } as const;
 
 const STATE_COL: Record<string, string> = {
-  quiet: "var(--grid)",
+  quiet: "rgba(255,255,255,0.07)",
   starting: "var(--warn)",
   speaking: "var(--ok)",
   stopping: "var(--info)",

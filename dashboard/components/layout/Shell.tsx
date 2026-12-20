@@ -69,14 +69,14 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
         {t("skip")}
       </a>
 
-      <aside className="night fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r bg-[var(--surface-1)] lg:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col border-r bg-[var(--surface-1)] lg:flex">
         <div className="border-b px-5 py-4">
           <Brand />
         </div>
         {menu}
       </aside>
 
-      <header className="night fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b bg-[var(--surface-1)] px-4 lg:hidden">
+      <header className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b bg-[var(--surface-1)] px-4 lg:hidden">
         <Brand />
         {liveCalls > 0 && (
           <Badge tone="ok" className="ml-auto">
@@ -99,7 +99,7 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
 
       {menuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-[#062a2d]/55" onClick={closeMenu} />
+          <div className="absolute inset-0 bg-black/70" onClick={closeMenu} />
           <div
             ref={drawer}
             role="dialog"
@@ -107,7 +107,7 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
             aria-label={t("menu")}
             tabIndex={-1}
             onClick={(event) => (event.target as Element).closest("a") && closeMenu()}
-            className="night absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l bg-[var(--surface-1)] shadow-2xl"
+            className="absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l bg-[var(--surface-1)] shadow-2xl"
           >
             <div className="flex h-14 items-center justify-between border-b px-4">
               <span className="text-sm font-semibold">{t("menu")}</span>
@@ -163,8 +163,8 @@ function Brand() {
   const t = useTranslations("shell");
   return (
     <Link href="/" className="flex min-w-0 items-center gap-2.5">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sun)]">
-        <AudioLines aria-hidden className="h-4 w-4 text-[var(--sun-ink)]" />
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent)]">
+        <AudioLines aria-hidden className="h-4 w-4 text-white" />
       </span>
       <span className="min-w-0">
         <span className="block truncate text-sm font-semibold tracking-tight">Voxa AI</span>
@@ -251,7 +251,7 @@ function SideMenu({
           <>
             <Show when="signed-in">
               <UserButton
-                appearance={{ elements: { userButtonAvatarBox: "h-7 w-7", userButtonOuterIdentifier: { color: "#ffffff" } } }}
+                appearance={{ elements: { userButtonAvatarBox: "h-7 w-7" } }}
                 showName
               />
             </Show>
@@ -400,7 +400,7 @@ export function PageHeader({
     <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
       <title>{`${title} · Voxa AI`}</title>
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
+        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
         {description && (
           <p className="mt-1 max-w-2xl text-sm text-[var(--text-muted)] leading-relaxed">
             {description}

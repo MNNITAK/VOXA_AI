@@ -67,7 +67,7 @@ function LiveNow() {
   const live = useAsync(() => api.monitor.active(), [], { pollMs: 10_000 });
   if (!live.data?.count) return null;
   return (
-    <Card className="border-[var(--ok-line)] bg-[var(--ok-soft)]">
+    <Card className="border-[rgba(52,211,153,0.28)] bg-[var(--ok-soft)]">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <p className="flex items-center gap-3 text-sm font-medium">
           <Dot tone="ok" pulse /> {t("home.live", { count: live.data.count })}

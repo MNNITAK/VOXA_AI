@@ -119,7 +119,7 @@ export default function ContactPage() {
       />
 
       {data.do_not_call && (
-        <Card className="mb-4 border-[var(--danger-line)] bg-[var(--danger-soft)]">
+        <Card className="mb-4 border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)]">
           <p className="text-xs text-[var(--danger)]">
             This contact is suppressed. Outbound calls to {data.phone_number} are refused before
             they are dialled.
@@ -128,7 +128,7 @@ export default function ContactPage() {
       )}
 
       {data.next_action && (
-        <Card className="mb-4 border-[var(--warn-line)]">
+        <Card className="mb-4 border-[rgba(201,133,0,0.35)]">
           <CardHeader title="Next action" subtitle="Suggested by the last call" />
           <p className="text-sm">{data.next_action}</p>
         </Card>

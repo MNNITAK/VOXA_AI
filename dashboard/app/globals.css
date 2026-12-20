@@ -3,68 +3,56 @@
 /*
  * Design tokens.
  *
- * Bright and warm, because most people here are using a phone assistant and not
- * running a call centre. Peacock is the product's colour and carries every
- * action; marigold belongs to the personal assistant and is never text. Status
- * colours are dark enough to be read as words on their own soft tint.
+ * A restrained, dense enterprise palette: near-neutral surfaces so status
+ * colour carries real meaning, and a single indigo accent. Deliberately not a
+ * neon-gradient dashboard - this is pitched at an agency selling to banks and
+ * clinics, and it should read as infrastructure.
  */
 
 @theme {
-  --font-sans: var(--font-manrope), ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+  --font-sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
     "Noto Sans SC", "Noto Sans Arabic", "Noto Sans Devanagari", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", monospace;
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  /* Surfaces: the page, a card, then what sits on a card. */
-  --bg: #f8f6f1;
-  --surface-1: #ffffff;
-  --surface-2: #f5f2eb;
-  --surface-3: #e9e5db;
-  --border: #e6e1d6;
-  --border-strong: #cfc8b9;
+  /* Surfaces, darkest to lightest. */
+  --bg: #08090c;
+  --surface-1: #0d0f14;
+  --surface-2: #12141b;
+  --surface-3: #191c25;
+  --border: #232734;
+  --border-strong: #2f3443;
 
   /* Text. */
-  --text: #14272a;
-  --text-muted: #4b5c5e;
-  --text-dim: #566466;
+  --text: #e8eaf0;
+  --text-muted: #9aa1b3;
+  --text-dim: #7f889c;
 
   /* Accent. */
-  --accent: #0b6468;
-  --accent-hover: #084d51;
-  --accent-soft: #dff0ee;
-  --accent-line: rgba(11, 100, 104, 0.35);
+  --accent: #6366f1;
+  --accent-hover: #7c7ff5;
+  --accent-soft: rgba(99, 102, 241, 0.14);
 
-  /* The assistant: marigold, and the ink that is read on it. */
-  --sun: #ffb52e;
-  --sun-hover: #ffc555;
-  --sun-soft: #fff1d2;
-  --sun-ink: #2b1c00;
-
-  /* Status. */
-  --ok: #0c6e4b;
-  --ok-soft: #dcf3e7;
-  --ok-line: rgba(12, 110, 75, 0.28);
-  --warn: #875000;
-  --warn-soft: #fff0cf;
-  --warn-line: rgba(176, 108, 0, 0.32);
-  --danger: #b3261e;
-  --danger-soft: #fde7e4;
-  --danger-line: rgba(179, 38, 30, 0.28);
-  --info: #0a5c93;
-  --info-soft: #e0f0fb;
-  --info-line: rgba(10, 92, 147, 0.26);
-
-  --grid: rgba(20, 39, 42, 0.09);
+  /* Status. Chosen to stay distinguishable for deuteranopia: the greens sit
+     bluer and the ambers push orange rather than yellow. */
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.13);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.13);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --info: #38bdf8;
+  --info-soft: rgba(56, 189, 248, 0.13);
 
   /* Categorical series for charts.
    *
    * These are NOT eyeballed. The slot order is the colour-blind-safety
    * mechanism, and this set was validated against the --surface-1 chart
    * background: worst adjacent pair is ΔE 8.4 under protanopia and ΔE 19.3 for
-   * normal vision, with every slot inside the light lightness band and above
+   * normal vision, with every slot inside the dark lightness band and above
    * 3:1 contrast. An earlier hand-picked set (indigo/cyan/amber/violet/emerald/
    * rose) failed outright - its rose and emerald sat ΔE 4.6 apart under
    * deuteranopia, i.e. indistinguishable to ~6% of men.
@@ -73,12 +61,12 @@
    * only ones used where every series touches every other (donuts, scatter).
    * Beyond six categories, fold the tail into "Other" rather than inventing a
    * seventh hue. */
-  --series-1: #2a78d6; /* blue   */
+  --series-1: #3987e5; /* blue   */
   --series-2: #d95926; /* orange */
   --series-3: #199e70; /* aqua   */
   --series-4: #c98500; /* yellow */
   --series-5: #d55181; /* magenta*/
-  --series-6: #7a5fd0; /* violet */
+  --series-6: #9085e9; /* violet */
 
   /* Sequential ramp (single hue, light to dark) for magnitude encoding. */
   --seq-100: #cde2fb;
@@ -87,11 +75,8 @@
   --seq-600: #184f95;
 }
 
-/* In a layer, so that a border colour set on an element wins. */
-@layer base {
-  * {
-    border-color: var(--border);
-  }
+* {
+  border-color: var(--border);
 }
 
 html,
@@ -102,33 +87,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The menu, and anything else that stands on peacock. */
-.night {
-  color-scheme: dark;
-  --surface-1: #073d41;
-  --surface-2: #0d4c50;
-  --surface-3: #17595d;
-  --border: rgba(255, 255, 255, 0.13);
-  --border-strong: rgba(255, 255, 255, 0.28);
-  --text: #ffffff;
-  --text-muted: #c9dfdd;
-  --text-dim: #9fc2c0;
-  --accent: #ffb52e;
-  --accent-soft: rgba(255, 255, 255, 0.13);
-  --focus: #ffb52e;
-  --ok: #7fe3b4;
-  --ok-soft: rgba(127, 227, 180, 0.16);
-  --ok-line: rgba(127, 227, 180, 0.35);
-  --warn: #ffd27a;
-  --warn-soft: rgba(255, 210, 122, 0.16);
-  --warn-line: rgba(255, 210, 122, 0.35);
-  --danger: #ffb3ab;
-  --danger-soft: rgba(255, 179, 171, 0.16);
-  --danger-line: rgba(255, 179, 171, 0.35);
-  --info: #a5d8ff;
-  --info-soft: rgba(165, 216, 255, 0.16);
-  --info-line: rgba(165, 216, 255, 0.35);
-  color: var(--text);
+body {
+  /* Very low-contrast grid: adds depth without competing with data. */
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.014) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.014) 1px, transparent 1px);
+  background-size: 56px 56px;
 }
 
 ::-webkit-scrollbar {
@@ -143,7 +107,7 @@ body {
   border-radius: 6px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #b3ab9a;
+  background: #3d4356;
 }
 
 ::selection {
@@ -153,15 +117,19 @@ body {
 
 /* One focus ring for everything reached by keyboard. Text fields draw their own. */
 :where(a, button, [role="switch"], input[type="range"], input[type="checkbox"], summary):focus-visible {
-  outline: 2px solid var(--focus, #0b6468);
+  outline: 2px solid var(--focus, #8b8ef8);
   outline-offset: 2px;
   border-radius: 6px;
 }
-.voxa {
-  --focus: #0d0c0b;
-}
 [role="dialog"]:focus {
   outline: none;
+}
+
+/* Native controls need explicit dark styling in most browsers. */
+input,
+textarea,
+select {
+  color-scheme: dark;
 }
 
 input::placeholder,
@@ -228,7 +196,7 @@ textarea::placeholder {
   position: absolute;
   inset: 0;
   transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.045), transparent);
   animation: shimmer 1.6s infinite;
 }
 
@@ -257,7 +225,54 @@ textarea::placeholder {
   }
 }
 
-/* The assistant's panel and the top of the front page: night turning into day. */
+/* ---------------------------------------------------------------------------
+ * The public front page and sign-in.
+ *
+ * Everything above is the app: dark and dense. The front page is light and warm,
+ * for people who have never seen the product, so its colours live in `.front` and
+ * the app keeps its own. `.night` is what stands on peacock.
+ * ------------------------------------------------------------------------- */
+
+.front {
+  color-scheme: light;
+  --surface-1: #ffffff;
+  --surface-2: #f5f2eb;
+  --surface-3: #e9e5db;
+  --border: #e6e1d6;
+  --border-strong: #cfc8b9;
+  --text: #14272a;
+  --text-muted: #4b5c5e;
+  --text-dim: #566466;
+  --accent: #0b6468;
+  --accent-hover: #084d51;
+  --accent-soft: #dff0ee;
+  --focus: #0b6468;
+  --sun: #ffb52e;
+  --sun-hover: #ffc555;
+  --sun-soft: #fff1d2;
+  --sun-ink: #2b1c00;
+  background: #ffffff;
+  color: var(--text);
+}
+/* Past the ends of the page, the app's dark background would show. */
+body:has(.front) {
+  background: #ffffff;
+}
+
+.night {
+  color-scheme: dark;
+  --surface-2: #0d4c50;
+  --surface-3: #17595d;
+  --border: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --text: #ffffff;
+  --text-muted: #c9dfdd;
+  --text-dim: #9fc2c0;
+  --focus: #ffb52e;
+  color: var(--text);
+}
+
+/* Night turning into day. */
 .dawn {
   background:
     radial-gradient(90% 120% at 88% 118%, rgba(255, 181, 46, 0.5) 0%, rgba(255, 181, 46, 0) 62%),

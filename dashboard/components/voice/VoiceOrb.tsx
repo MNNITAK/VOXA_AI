@@ -69,7 +69,7 @@ export function VoiceOrb({
           className="absolute inset-0 rounded-full blur-2xl transition-opacity duration-200"
           style={{
             background:
-              "radial-gradient(circle, var(--accent) 0%, transparent 68%)",
+              "radial-gradient(circle, var(--accent) 0%, rgba(99,102,241,0) 68%)",
             opacity: live ? 0.35 + bloom * 0.55 : 0.16,
           }}
         />

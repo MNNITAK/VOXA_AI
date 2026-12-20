@@ -3,14 +3,16 @@
  *
  * Everything it says is something the product does today. The conversations are
  * examples and say so; there are no customers, figures or prices to quote yet.
- * A server component with no script of its own, so it is fast on any phone.
+ * Only the examples (`Examples.tsx`) need a script.
  */
 
 import {
-  AlarmClock, AudioLines, BellRing, Check, FileText, MoonStar, NotebookPen, Phone, PhoneCall, PhoneOff, Sun, Users,
+  AlarmClock, AudioLines, BellRing, Check, ChevronDown, FileText, MoonStar, NotebookPen, Package, Phone, PhoneCall,
+  PhoneOff, Smile, Sun, Users, Wallet,
 } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+
+import { Examples, Talk } from "@/components/funnel/Examples";
 
 const SIGNUP = "/start/signup";
 
@@ -26,6 +28,22 @@ const BUSINESS = [
   { Icon: PhoneCall, title: "Talks to your customers", body: "Answers questions from your own price list and FAQs, and takes down what the caller needs." },
   { Icon: Users, title: "Keeps every lead", body: "Who called, what they wanted and what to do next, saved after each call." },
   { Icon: FileText, title: "Shows you everything", body: "A transcript and a summary of every conversation." },
+];
+
+const ERRANDS = [
+  { Icon: Package, title: "The order is ready", says: "Tells the customer, and asks when they will come for it." },
+  { Icon: Wallet, title: "A payment is due", says: "A polite reminder, and a note of when they say they will pay." },
+  { Icon: Smile, title: "How was it?", says: "A short survey. The answers are saved with each call." },
+  { Icon: PhoneCall, title: "Anything else", says: "Describe the call in your own words, and what a good result is." },
+];
+
+const QUESTIONS = [
+  { q: "What does it cost?", a: "It is free to use right now. There are daily limits on calls and minutes, and you can see yours on the Usage page." },
+  { q: "Which phones does it work with?", a: "Any phone with an Indian (+91) number, smartphone or not. There is nothing to install." },
+  { q: "Is it a real person?", a: "No, it is an AI, and it says so if you ask. When an agent calls somebody for your business, it says that at the start." },
+  { q: "What is kept from my calls?", a: "The text of the conversation and a short summary, in your own account. No audio is kept. Speech and text are processed by outside speech and language services." },
+  { q: "What is the PIN for?", a: "When you call your assistant, you type it before it opens your notes, tasks and reminders." },
+  { q: "Can my agent call my customers today?", a: "You can try it on your own phone straight away. Calls to other people need your workspace to be approved and a phone number of its own. Anyone who asks not to be called again is put on a do-not-call list." },
 ];
 
 const LANGUAGES = [
@@ -47,7 +65,7 @@ const H2 = "max-w-2xl text-balance text-3xl font-bold leading-[1.1] tracking-tig
 
 export function Landing() {
   return (
-    <div className="min-h-screen overflow-x-clip bg-white">
+    <div className="front min-h-screen overflow-x-clip">
       <div className="night dawn relative overflow-hidden">
         <Hills />
         <header className={`${WRAP} relative flex items-center gap-5 py-5`}>
@@ -92,7 +110,7 @@ export function Landing() {
           <h2 className={H2}>It’s with you from the first alarm to lights out</h2>
           <ol className="mt-12 grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-5">
             {DAY.map(({ at, Icon, title, body }) => (
-              <li key={at} className="border-t-2 border-[var(--sun)] pt-5">
+              <li key={at} className="border-t-2 pt-5" style={{ borderTopColor: "var(--sun)" }}>
                 <span className="flex items-center gap-2 text-sm font-semibold tabular-nums text-[var(--accent)]">
                   <Icon aria-hidden className="h-[18px] w-[18px]" /> {at}
                 </span>
@@ -105,29 +123,27 @@ export function Landing() {
       </section>
 
       <section className="bg-[var(--sun)] py-20 text-[var(--sun-ink)] sm:py-24">
-        <div className={`${WRAP} grid items-center gap-12 lg:grid-cols-2`}>
-          <div>
-            <h2 className={H2}>Just say it the way you’d say it to a person</h2>
-            <p className="mt-5 max-w-md text-lg leading-relaxed">
-              No app to learn and no commands to remember. Mix Hindi and English if that is how you talk.
-            </p>
-            <p className="mt-5 flex max-w-md items-start gap-2.5 text-[15px] leading-relaxed">
-              <Check aria-hidden className="mt-1 h-4 w-4 shrink-0" />
-              When you call, it asks for your PIN before it opens your notes, tasks and reminders.
-            </p>
-          </div>
-          <Talk
-            lines={[
-              ["you", "Kal subah saat baje yaad dilana, Papa ki dawai leni hai."],
-              ["voxa", "Theek hai. Kal subah 7 baje aapko call aayega: Papa ki dawai."],
-              ["you", "Aur note kar lo, plumber ka kaam Saturday ko."],
-              ["voxa", "Note kar liya. Aur kuch?"],
-            ]}
-          />
+        <div className={WRAP}>
+          <h2 className={H2}>Just say it the way you’d say it to a person</h2>
+          <p className="mt-5 max-w-xl text-lg leading-relaxed">
+            No app to learn and no commands to remember. Pick a moment and see how the call goes.
+          </p>
+          <Examples />
         </div>
       </section>
 
-      <section id="business" className="scroll-mt-4 py-20 sm:py-24">
+      <section className="py-20 sm:py-24">
+        <div className={WRAP}>
+          <h2 className={H2}>Hang up, and it’s all written down</h2>
+          <p className="mt-5 max-w-2xl text-lg leading-relaxed text-[var(--text-muted)]">
+            What you said on the phone is waiting when you open Voxa: your reminders, your list, your notes, and what was
+            said on each call.
+          </p>
+          <InsideTheApp />
+        </div>
+      </section>
+
+      <section id="business" className="scroll-mt-4 border-t py-20 sm:py-24">
         <div className={WRAP}>
           <h2 className={H2}>Run a business? Build a phone agent that knows it</h2>
           <p className="mt-5 max-w-2xl text-lg leading-relaxed text-[var(--text-muted)]">
@@ -172,9 +188,36 @@ export function Landing() {
         </div>
       </section>
 
-      <section className="border-t py-20 sm:py-24">
+      <section className="bg-[var(--surface-2)] py-20 sm:py-24">
+        <div className={`${WRAP} grid gap-14 lg:grid-cols-2`}>
+          <div>
+            <h2 className={H2}>Hand over the calls you keep putting off</h2>
+            <p className="mt-5 max-w-md text-lg leading-relaxed text-[var(--text-muted)]">
+              Give your agent a list of people, and a reason for each call. It tries again if nobody picks up, and tells
+              you how every call went.
+            </p>
+            <Bargain />
+          </div>
+          <ul className="divide-y">
+            {ERRANDS.map(({ Icon, title, says }) => (
+              <li key={title} className="flex gap-5 py-6 first:pt-0">
+                <Icon aria-hidden className="mt-1 h-6 w-6 shrink-0 text-[var(--accent)]" />
+                <div>
+                  <h3 className="text-lg font-bold tracking-tight">{title}</h3>
+                  <p className="mt-1 leading-relaxed text-[var(--text-muted)]">{says}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <section className="py-20 sm:py-24">
         <div className={WRAP}>
           <h2 className={H2}>It speaks your language</h2>
+          <p className="mt-5 max-w-2xl text-lg leading-relaxed text-[var(--text-muted)]">
+            Build a business agent in any of these. Your assistant understands Hindi, English and Hinglish best today.
+          </p>
           <ul className="mt-10 flex flex-wrap gap-x-10 gap-y-7">
             {LANGUAGES.map(([native, name]) => (
               <li key={name}>
@@ -183,6 +226,23 @@ export function Landing() {
               </li>
             ))}
           </ul>
+        </div>
+      </section>
+
+      <section className="border-t py-20 sm:py-24">
+        <div className={`${WRAP} grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]`}>
+          <h2 className={H2}>Good to know</h2>
+          <div className="divide-y border-y">
+            {QUESTIONS.map(({ q, a }) => (
+              <details key={q} className="group">
+                <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-6 py-4 text-lg font-semibold [&::-webkit-details-marker]:hidden">
+                  {q}
+                  <ChevronDown aria-hidden className="h-5 w-5 shrink-0 text-[var(--accent)] transition-transform group-open:rotate-180" />
+                </summary>
+                <p className="max-w-2xl pb-6 leading-relaxed text-[var(--text-muted)]">{a}</p>
+              </details>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -267,30 +327,102 @@ function WakeUpPhone() {
   );
 }
 
-/** An example conversation, and marked as one. */
-function Talk({
-  lines, caller = "You", agent = "Voxa",
-}: {
-  lines: Array<["you" | "voxa", string]>; caller?: string; agent?: string;
-}): ReactNode {
+/** A picture of the app after a day of calls, in the app's own colours. */
+function InsideTheApp() {
   return (
-    <figure className="rounded-3xl bg-white p-5 text-[var(--text)] shadow-[0_18px_40px_rgba(43,28,0,0.16)] sm:p-7">
-      <div className="space-y-3">
-        {lines.map(([who, text]) => (
-          <p
-            key={text}
-            className={
-              who === "you"
-                ? "ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-[var(--surface-3)] px-4 py-3"
-                : "w-fit max-w-[85%] rounded-2xl rounded-bl-md bg-[var(--accent)] px-4 py-3 text-white"
-            }
-          >
-            <span className="block text-[13px] font-semibold opacity-80">{who === "you" ? caller : agent}</span>
-            {text}
-          </p>
-        ))}
+    <figure className="mt-12">
+      <div
+        role="img"
+        aria-label="The Today page of Voxa, with reminders, tasks, a note and the transcript of a call"
+        className="overflow-hidden rounded-2xl bg-[#08090c] text-[15px] text-[#e8eaf0] shadow-[0_30px_60px_rgba(20,39,42,0.28)]"
+      >
+        <div className="flex items-center gap-2.5 bg-[#12141b] px-5 py-4 font-bold">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#6366f1]">
+            <AudioLines className="h-4 w-4 text-white" />
+          </span>
+          Today
+        </div>
+        <div className="grid gap-px bg-[#232734] md:grid-cols-2 [&>div]:bg-[#0d0f14] [&>div]:p-6">
+          <div>
+            <Panel Icon={BellRing}>Reminders</Panel>
+            <Line end="Done">6:30 am · Wake-up call</Line>
+            <Line end="Put off">1:15 pm · Call the bank</Line>
+            <Line end="Scheduled">7:00 pm · Papa ki dawai</Line>
+          </div>
+          <div>
+            <Panel Icon={Check}>Tasks</Panel>
+            <Line done>Pay the electricity bill</Line>
+            <Line done>Send the price list</Line>
+            <Line>Book the train to Kota</Line>
+          </div>
+          <div>
+            <Panel Icon={NotebookPen}>Notes</Panel>
+            <p className="mt-4 leading-relaxed">The gas cylinder comes on Friday. Keep the empty one near the gate.</p>
+            <p className="mt-2 text-[13px] text-[#9aa1b3]">From a call, 5:40 pm</p>
+          </div>
+          <div>
+            <Panel Icon={FileText}>Last call</Panel>
+            <p className="mt-4 leading-relaxed">
+              <b>You:</b> Plumber ka kaam Saturday ko.
+              <br />
+              <b>Voxa:</b> Note kar liya. Aur kuch?
+            </p>
+            <p className="mt-2 text-[13px] text-[#9aa1b3]">Summary: one note added</p>
+          </div>
+        </div>
       </div>
-      <figcaption className="mt-5 text-[13px] text-[var(--text-muted)]">An example conversation</figcaption>
+      <figcaption className="mt-4 text-[13px] text-[var(--text-muted)]">Simplified, with sample entries</figcaption>
+    </figure>
+  );
+}
+
+function Panel({ Icon, children }: { Icon: typeof Phone; children: string }) {
+  return (
+    <p className="flex items-center gap-2.5 font-bold">
+      <Icon className="h-[18px] w-[18px] text-[#9aa1ff]" /> {children}
+    </p>
+  );
+}
+
+function Line({ children, end, done }: { children: string; end?: string; done?: boolean }) {
+  return (
+    <p className="mt-4 flex items-center gap-3">
+      {!end && (
+        <span
+          className={`grid h-5 w-5 shrink-0 place-items-center rounded-md ${done ? "bg-[#34d399] text-[#08090c]" : "bg-[#2f3443]"}`}
+        >
+          {done && <Check className="h-3.5 w-3.5" />}
+        </span>
+      )}
+      <span className={done ? "text-[#9aa1b3] line-through" : ""}>{children}</span>
+      {end && <span className="ml-auto shrink-0 rounded-md bg-[#191c25] px-2 py-1 text-[13px] text-[#c3c8d6]">{end}</span>}
+    </p>
+  );
+}
+
+const PRICES = [
+  { label: "They ask", value: 62, colour: "var(--border-strong)" },
+  { label: "Your limit", value: 55, colour: "var(--sun)" },
+  { label: "Agreed", value: 52, colour: "var(--accent)" },
+];
+
+/** Bars from zero, so their lengths are the prices. */
+function Bargain() {
+  return (
+    <figure className="mt-10 max-w-md rounded-3xl bg-white p-6 sm:p-7">
+      <h3 className="text-lg font-bold tracking-tight">It can bargain, and never goes past your limit</h3>
+      <dl className="mt-5 space-y-3">
+        {PRICES.map(({ label, value, colour }) => (
+          <div key={label} className="grid grid-cols-[84px_minmax(0,1fr)_40px] items-center gap-3">
+            <dt className="text-sm text-[var(--text-muted)]">{label}</dt>
+            <dd className="contents">
+              <span aria-hidden className="h-5 rounded-r-md" style={{ width: `${(value / 62) * 100}%`, background: colour }} />
+              <span className="text-right font-bold tabular-nums">₹{value}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <figcaption className="mt-5 text-[13px] text-[var(--text-muted)]">An example: rupees per metre of cotton</figcaption>
     </figure>
   );
 }
