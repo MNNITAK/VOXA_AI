@@ -209,7 +209,8 @@ async def _agent(session: AsyncSession, e164: str) -> Hop:
     return _hop(
         "agent", "ok",
         "Users reach their own assistant, other callers the Voxa info agent."
-        if route.kind == "info" else "The agent of this number is ready to answer.",
+        if route.kind == "info" else "Users reach their own assistant, other callers the open agent for now."
+        if route.kind == "open" else "The agent of this number is ready to answer.",
     )
 
 

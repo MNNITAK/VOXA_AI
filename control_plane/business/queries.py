@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, Integer, and_, case, cast, exists, func, or_, select
+from sqlalchemy import Date, Integer, and_, case, cast, exists, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.business.schemas import (
@@ -33,6 +33,7 @@ from control_plane.business.schemas import (
 )
 from control_plane.connectors.adapters.voxa_business import TITLE as CALLBACK_TITLE
 from control_plane.db.models import Call, CallBrief, Contact, Event, Lead, Task, UserProfile, Workspace
+from control_plane.leads.calls import demo_calls
 from control_plane.events.types import EventType
 from core.briefs.contract import BriefStatus
 from core.config.enums import (
@@ -85,13 +86,12 @@ async def owner(session: AsyncSession) -> Owner:
 
 
 def _with_customers(who: Owner, *, demo: bool) -> list[Any]:
-    demos = select(CallBrief.id).where(CallBrief.self_demo.is_(True))
     where = [Call.direction.in_(_PHONE), Call.redacted.is_(False)]
     if demo:
-        return [*where, Call.brief_id.in_(demos)]
+        return [*where, demo_calls()]
     if who.personal_agent_id:
         where.append(or_(Call.agent_id.is_(None), Call.agent_id != who.personal_agent_id))
-    return [*where, Call.principal != Principal.USER, or_(Call.brief_id.is_(None), Call.brief_id.not_in(demos))]
+    return [*where, Call.principal != Principal.USER, not_(demo_calls())]
 
 
 #: Somebody spoke with the agent. An answering machine is nobody.

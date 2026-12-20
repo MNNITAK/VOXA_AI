@@ -142,6 +142,38 @@ async def test_a_whole_call_from_the_greeting_to_the_users_assistant():
         await session.aclose()
 
 
+async def test_the_star_key_brings_the_assistant_over_the_greeting():
+    agent_plan = plan_of(
+        build_config(name="Clinic", goal="Sell.", tools=[end_call.CONFIG]), metadata={"route": "demo"}
+    )
+    waiting = locked()
+    waiting.agent_config["first_message"] = "Enter your PIN."
+    line = Line(agent_plan, 409, {"plan": waiting.model_dump(mode="json")}, OK | {"plan": own().model_dump(mode="json")})
+    session, said = line.session, []
+
+    async def say(text, **_):
+        said.append(text)
+
+    session.say = say
+    await line.type("12*")  # refused: the agent goes on
+    assert session.config.name == "Clinic" and not line.keypad.active
+    await line.type("**")
+    assert len(line.requests) == 2 and line.requests[1].url.path == "/internal/v1/calls/c/assistant"
+    assert session.config.name == "Voxa assistant" and line.keypad.active
+    assert said == ["Enter your PIN."] and "EXTRA" not in session.context.system_prompt
+    await line.type("11*482915#")  # now it starts the PIN over
+    assert json.loads(line.requests[2].content) == {"digits": "482915"}
+    assert session.config.name == "Asha's helper"
+    await line.keypad.aclose()
+
+
+async def test_the_star_key_does_nothing_for_a_customer():
+    line = Line(plan_of(build_config(name="Clinic"), metadata={"route": "open"}))
+    await line.type("*")
+    assert line.requests == []
+    await line.keypad.aclose()
+
+
 async def test_hanging_up_while_typing_sends_nothing():
     line = Line(locked())
     await line.type("4829")

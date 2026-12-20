@@ -36,6 +36,20 @@ DISCLOSURE = {
     "th": "สวัสดีค่ะ ฉันชื่อ {name} เป็นผู้ช่วย AI โทรมาในนามของ {owner}",
     "ru": "Здравствуйте, это {name}, ИИ-ассистент. Я звоню от имени {owner}.",
 }
+#: The same for an agent that is called. Waiting for native speakers (docs/HUMAN_TODO.md).
+ANSWERING = {
+    "en": "Hello, this is {name}, the AI assistant of {owner}.",
+    "hi": "नमस्ते, मैं {name} हूँ, {owner} की AI असिस्टेंट।",
+    "bn": "নমস্কার, আমি {name}, {owner}-এর AI সহকারী।",
+    "gu": "નમસ્તે, હું {name} છું, {owner} ની AI આસિસ્ટન્ટ.",
+    "kn": "ನಮಸ್ಕಾರ, ನಾನು {name}, {owner} ಅವರ AI ಸಹಾಯಕ.",
+    "ml": "നമസ്കാരം, ഞാൻ {name}, {owner}-ന്റെ AI അസിസ്റ്റന്റ് ആണ്.",
+    "mr": "नमस्कार, मी {name}, {owner} यांची AI असिस्टंट आहे.",
+    "or": "ନମସ୍କାର, ମୁଁ {name}, {owner}ର AI ସହାୟକ।",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਮੈਂ {name} ਹਾਂ, {owner} ਦੀ AI ਸਹਾਇਕ।",
+    "ta": "வணக்கம், நான் {name}, {owner}-இன் AI உதவியாளர்.",
+    "te": "నమస్కారం, నేను {name}, {owner} యొక్క AI అసిస్టెంట్‌ని.",
+}
 RECORDING = {
     "en": "This call may be recorded.",
     "hi": "यह कॉल रिकॉर्ड की जा सकती है।",
@@ -139,14 +153,23 @@ def daily_opening(language: str | None, *, preset: str, owner: str) -> str:
     return lines.get(get(spoken_language(language)).base, lines["en"]).replace("{owner}", owner)
 
 
+def answering(language: str | None, *, name: str, owner: str, recording: bool) -> str:
+    """Says that an AI answers, for whom, and that the call may be recorded."""
+    return _announce(ANSWERING, language, name=name, owner=owner, recording=recording)
+
+
 def disclosure(language: str | None, *, name: str, owner: str, recording: bool) -> str:
     """Says that an AI is calling, for whom, and that it may be recorded."""
+    return _announce(DISCLOSURE, language, name=name, owner=owner, recording=recording)
+
+
+def _announce(lines: dict[str, str], language: str | None, *, name: str, owner: str, recording: bool) -> str:
     base = get(spoken_language(language)).base
-    if base not in DISCLOSURE or base not in RECORDING:
+    if base not in lines or base not in RECORDING:
         base = "en"
     # Not str.format on the result: a name may contain braces.
-    said = DISCLOSURE[base].format(name=name, owner=owner)
+    said = lines[base].format(name=name, owner=owner)
     return f"{said} {RECORDING[base]}" if recording else said
 
 
-__all__ = ["DISCLOSURE", "RECORDING", "REMINDER_FACT", "daily_opening", "disclosure", "reminder_opening"]
+__all__ = ["ANSWERING", "DISCLOSURE", "RECORDING", "REMINDER_FACT", "answering", "daily_opening", "disclosure", "reminder_opening"]
