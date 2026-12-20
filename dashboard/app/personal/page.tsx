@@ -7,6 +7,7 @@ import { useState, type ReactNode } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, ButtonLink, Card, CardHeader, ErrorState, Skeleton, useToast } from "@/components/ui";
+import { AssistantPanel } from "@/features/assistant-panel";
 import { isToday, personal, time, when, type Task } from "@/features/p1.api";
 import { TONE, reminders } from "@/features/p3.api";
 import { api } from "@/lib/api";
@@ -74,6 +75,9 @@ export default function TodayPage() {
   return (
     <>
       <PageHeader title={t("title")} description={t("description")} />
+      <div className="mb-5">
+        <AssistantPanel />
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Section
           title={t("reminders")}

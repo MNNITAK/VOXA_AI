@@ -34,19 +34,23 @@ admin_router = APIRouter(prefix="/providers", tags=["admin"])
 
 
 @router.get("")
-async def list_providers(modality: str | None = Query(default=None)) -> list[dict[str, Any]]:
+async def list_providers(
+    modality: str | None = Query(default=None), session: AsyncSession = Depends(get_session)
+) -> list[dict[str, Any]]:
     """Static catalogue of every registered provider.
 
     The dashboard renders its provider pickers from this rather than a
     hardcoded list, so a newly registered adapter appears with no frontend
-    change.
+    change. Azure's models are the deployments stored with its key; a model
+    without a price in ``pricing`` is counted at the provider's ``default``.
     """
+    stored = await credential_service.load_options(session)
     return [
         {
             "id": info.id,
             "name": info.name,
             "modality": str(info.modality),
-            "models": list(info.models),
+            "models": registry.models_of(info, stored),
             "supports_streaming": info.supports_streaming,
             "supports_realtime": info.supports_realtime,
             "supports_language_detection": info.supports_language_detection,
@@ -178,7 +182,7 @@ async def test_chain(
             {
                 **entry,
                 **await probes.try_link(
-                    modality, link, secret, resolver.options_for(link.provider),
+                    modality, link, secret, resolver.options_for(link.provider, str(modality)),
                     sample=payload.sample, language=payload.language,
                 ),
             }

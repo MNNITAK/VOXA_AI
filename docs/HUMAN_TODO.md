@@ -157,6 +157,11 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       `curl -X POST ".../api/v1/admin/dnd/import?file_date=YYYY-MM-DD" --data-binary @ncpr.csv`
       and again for every new file; then `COMPLIANCE_ALLOW_PROMOTIONAL=true`.
 
+- [ ] **Azure OpenAI (optional).** In Azure AI Foundry deploy a model, copy the resource's endpoint and key,
+      and add them under Admin → Providers & keys → Azure OpenAI with the deployment's name and its two prices
+      from your Azure price sheet. Press Verify. Then choose it in an agent's LLM chain, or set
+      `ANALYSIS_LLM=azure:<deployment>`. Compare first with `python -m bench.llm_compare` (docs/LOAD.md).
+
 ## Needed for connectors (later waves)
 
 Replace `<domain>` with the dashboard's domain and `<api>` with the API's public

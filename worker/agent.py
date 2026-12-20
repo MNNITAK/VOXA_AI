@@ -235,7 +235,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
 
     # The vault wins; the environment is a development fallback.
     resolver = ChainedCredentialResolver(
-        DictCredentialResolver(keys),
+        DictCredentialResolver(keys, client.provider_options),
         EnvCredentialResolver(),
     )
 

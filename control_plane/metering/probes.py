@@ -70,15 +70,13 @@ async def check_credential(provider: str, secret: str, options: dict[str, Any]) 
     attempted = False
     last_error: str | None = None
 
-    for modality in (Modality.STT, Modality.TTS, Modality.LLM):
-        if not registry.is_registered(modality, provider):
-            continue
+    for adapter in registry.classes_of_key(provider):
         attempted = True
         try:
             await _book("credential")
         except BudgetExceeded as exc:
             return False, str(exc)
-        instance = registry.get_class(modality, provider)(credential=secret, **options)
+        instance = adapter(credential=secret, **options)
         try:
             if await instance.health_check():
                 return True, None

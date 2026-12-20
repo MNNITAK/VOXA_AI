@@ -62,6 +62,10 @@ class CredentialIn(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
+class CredentialOptionsIn(BaseModel):
+    settings: dict[str, Any]
+
+
 class CredentialOut(BaseModel):
     provider: str
     name: str
@@ -74,6 +78,9 @@ class CredentialOut(BaseModel):
     error: str | None = None
     env_fallback_keys: list[str] = Field(default_factory=list)
     docs_url: str = ""
+    #: Options this provider needs with its key, and their values. Never secret.
+    option_names: list[str] = Field(default_factory=list)
+    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class PhoneNumberIn(BaseModel):

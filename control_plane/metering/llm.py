@@ -45,6 +45,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
     build_llm_chain,
     get_class,
+    key_id,
 )
 from core.utils.clock import Clock, system_clock
 
@@ -155,6 +156,8 @@ class MeteredLLM:
         #: Free-form label for metrics and the ledger (``analysis``, ``scoring``, …).
         self.purpose = purpose
         self.clock = clock
+        #: Stored with the provider's key: where it is and what its models cost.
+        self._options: dict[str, Any] = {}
 
     @property
     def charged_workspace_id(self) -> str:
@@ -169,12 +172,27 @@ class MeteredLLM:
     def estimate(
         self, messages: list[dict[str, Any]], *, max_tokens: int, tools: list[dict[str, Any]] | None = None
     ) -> float:
-        """USD a request may cost at most. Also what one without a reported usage is charged."""
+        """USD a request may cost at most. Also what one without a reported usage is charged.
+
+        After :meth:`prepare`; before it, a model priced by the owner counts as unknown, which is dear.
+        """
         provider, _, model = self._model()
         prompt_bytes = len(json.dumps([messages, tools or []], ensure_ascii=False).encode())
-        return get_class(Modality.LLM, provider).info.pricing_for(model or None).cost(
+        return get_class(Modality.LLM, provider).price(model or None, self._options).cost(
             Usage(prompt_tokens=int(prompt_bytes / _BYTES_PER_TOKEN), completion_tokens=max_tokens)
         )
+
+    async def prepare(self) -> None:
+        """Read what is stored with the key, for a provider that needs it."""
+        provider, _, _ = self._model()
+        if get_class(Modality.LLM, provider).stored_options:
+            async with session_scope() as session:
+                stored = await session.execute(
+                    select(Credential.settings).where(
+                        Credential.provider == key_id(provider, Modality.LLM), Credential.is_active
+                    )
+                )
+                self._options = stored.scalar_one_or_none() or {}
 
     async def generate(
         self,
@@ -199,7 +217,8 @@ class MeteredLLM:
         does not fit.
         """
         provider, _, model = self._model()
-        pricing = get_class(Modality.LLM, provider).info.pricing_for(model or None)
+        await self.prepare()
+        pricing = get_class(Modality.LLM, provider).price(model or None, self._options)
         estimate = self.estimate(messages, max_tokens=max_tokens, tools=tools)
         request_id = request_id or self.new_request_id()
         before = await self._reserve(request_id, estimate)
@@ -293,15 +312,16 @@ class MeteredLLM:
 
     async def _chain(self, provider: str, model: str | None) -> ProviderChainRuntime[Any]:
         """One provider, with the vault's key or else the environment's."""
+        key = key_id(provider, Modality.LLM)
         async with session_scope() as session:
             ciphertext = (
                 await session.execute(
                     select(Credential.ciphertext).where(
-                        Credential.provider == provider, Credential.is_active
+                        Credential.provider == key, Credential.is_active
                     )
                 )
             ).scalar_one_or_none()
-        vault = DictCredentialResolver({provider: decrypt(ciphertext)} if ciphertext else {})
+        vault = DictCredentialResolver({key: decrypt(ciphertext)} if ciphertext else {}, {key: self._options})
         return build_llm_chain(
             ProviderChain(links=[ProviderLink(provider=provider, model=model, timeout_ms=TIMEOUT_MS)]),
             ChainedCredentialResolver(vault, EnvCredentialResolver()),

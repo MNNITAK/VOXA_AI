@@ -43,15 +43,17 @@ def path_segment(value: object, *, what: str, provider: str) -> str:
     return str(value)
 
 
-def raise_for_status(provider: str, status: int, body: str) -> None:
+def raise_for_status(provider: str, status: int, body: str, retry_after: str | None = None) -> None:
     """Translate an HTTP status into the right :class:`ProviderError`.
 
     The distinction matters: 4xx (except 408/429) means *our* request was wrong,
     so retrying it elsewhere wastes a turn. 5xx and 429 mean the vendor is
     struggling, which is exactly when failover earns its keep.
     """
-    if status < 400:
+    if status < 300:
         return
+    if status < 400:  # only if the client does not follow them
+        raise ProviderBadRequest(f"redirected ({status}), not followed", provider=provider, status=status)
 
     snippet = body[:400].replace("\n", " ").strip()
 
@@ -60,7 +62,8 @@ def raise_for_status(provider: str, status: int, body: str) -> None:
             f"authentication rejected ({status}): {snippet}", provider=provider, status=status
         )
     if status == 429:
-        raise ProviderRateLimited(f"rate limited: {snippet}", provider=provider)
+        seconds = float(retry_after) if re.fullmatch(r"\d{1,6}(\.\d+)?", retry_after or "") else None
+        raise ProviderRateLimited(f"rate limited: {snippet}", provider=provider, retry_after_s=seconds)
     if status == 408:
         raise ProviderTimeout(f"upstream timeout: {snippet}", provider=provider, status=status)
     if 400 <= status < 500:
@@ -86,10 +89,12 @@ class HTTPClient:
         headers: dict[str, str] | None = None,
         total_timeout_s: float = 30.0,
         connect_timeout_s: float = 5.0,
+        follow_redirects: bool = True,
     ) -> None:
         self.provider = provider
         self.base_url = base_url.rstrip("/")
         self._headers = headers or {}
+        self._follow = follow_redirects
         self._timeout = aiohttp.ClientTimeout(total=total_timeout_s, connect=connect_timeout_s)
         self._session: aiohttp.ClientSession | None = None
         self._lock = asyncio.Lock()
@@ -130,9 +135,11 @@ class HTTPClient:
     ) -> dict[str, Any]:
         session = await self.session()
         try:
-            async with session.post(self._url(path), json=payload, headers=headers) as resp:
+            async with session.post(
+                self._url(path), json=payload, headers=headers, allow_redirects=self._follow
+            ) as resp:
                 text = await resp.text()
-                raise_for_status(self.provider, resp.status, text)
+                raise_for_status(self.provider, resp.status, text, resp.headers.get("Retry-After"))
                 return await _parse_json(text, self.provider)
         except aiohttp.ClientError as exc:
             raise ProviderError(f"connection failed: {exc}", provider=self.provider) from exc
@@ -144,7 +151,9 @@ class HTTPClient:
     ) -> dict[str, Any]:
         session = await self.session()
         try:
-            async with session.get(self._url(path), params=params, headers=headers) as resp:
+            async with session.get(
+                self._url(path), params=params, headers=headers, allow_redirects=self._follow
+            ) as resp:
                 text = await resp.text()
                 raise_for_status(self.provider, resp.status, text)
                 return await _parse_json(text, self.provider)
@@ -165,9 +174,9 @@ class HTTPClient:
         session = await self.session()
         try:
             async with session.post(
-                self._url(path), json=payload, data=data, headers=headers
+                self._url(path), json=payload, data=data, headers=headers, allow_redirects=self._follow
             ) as resp:
-                if resp.status >= 400:
+                if resp.status >= 300:
                     raise_for_status(self.provider, resp.status, await resp.text())
                 return await resp.read()
         except aiohttp.ClientError as exc:
@@ -188,9 +197,9 @@ class HTTPClient:
         session = await self.session()
         try:
             async with session.post(
-                self._url(path), json=payload, data=data, headers=headers
+                self._url(path), json=payload, data=data, headers=headers, allow_redirects=self._follow
             ) as resp:
-                if resp.status >= 400:
+                if resp.status >= 300:
                     raise_for_status(self.provider, resp.status, await resp.text())
                 async for chunk in resp.content.iter_chunked(chunk_size):
                     if chunk:
@@ -214,9 +223,13 @@ class HTTPClient:
         """
         session = await self.session()
         try:
-            async with session.post(self._url(path), json=payload, headers=headers) as resp:
-                if resp.status >= 400:
-                    raise_for_status(self.provider, resp.status, await resp.text())
+            async with session.post(
+                self._url(path), json=payload, headers=headers, allow_redirects=self._follow
+            ) as resp:
+                if resp.status >= 300:
+                    raise_for_status(
+                        self.provider, resp.status, await resp.text(), resp.headers.get("Retry-After")
+                    )
                 async for raw in resp.content:
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line or line.startswith(":"):

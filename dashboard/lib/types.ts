@@ -284,6 +284,9 @@ export interface CredentialStatus {
   error: string | null;
   env_fallback_keys: string[];
   docs_url: string;
+  /** Options this provider needs with its key, and their values. Never secret. */
+  option_names: string[];
+  settings: Record<string, unknown>;
 }
 
 export interface Call {

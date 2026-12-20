@@ -121,9 +121,6 @@ body {
   outline-offset: 2px;
   border-radius: 6px;
 }
-.voxa {
-  --focus: #0d0c0b;
-}
 [role="dialog"]:focus {
   outline: none;
 }
@@ -229,119 +226,77 @@ textarea::placeholder {
 }
 
 /* ---------------------------------------------------------------------------
- * The public landing page.
+ * The public front page and sign-in.
  *
- * Everything above this line is the operator console: dark, dense, pitched at
- * someone who lives in it all day. The landing page is the opposite audience —
- * a business owner who has never seen the product — and it is light, warm and
- * airy. Rather than make the global tokens conditional, the marketing palette
- * is scoped to `.voxa` and the console keeps its own.
- *
- * The three overrides below exist because the global sheet is unapologetically
- * dark at the root: `html, body` paint the dark background plus a grid, `*`
- * sets a dark default border colour, and `color-scheme: dark` restyles native
- * controls. Each would otherwise bleed through.
+ * Everything above is the app: dark and dense. The front page is light and warm,
+ * for people who have never seen the product, so its colours live in `.front` and
+ * the app keeps its own. `.night` is what stands on peacock.
  * ------------------------------------------------------------------------- */
 
-.voxa {
+.front {
   color-scheme: light;
-
-  --v-bg: #f7f6f4;
-  --v-surface: #ffffff;
-  --v-surface-2: #f0eeea;
-  --v-surface-3: #faf9f7;
-  --v-surface-4: #efece7;
-  --v-ink: #0d0c0b;
-  --v-body: #3d3a35;
-  --v-muted: #6b665e;
-  --v-dim: #a8a299;
-  --v-line: rgba(13, 12, 11, 0.08);
-  --v-line-strong: rgba(13, 12, 11, 0.15);
-  --v-warm: oklch(72% 0.16 40);
-
-  background: var(--v-bg);
-  color: var(--v-ink);
+  --surface-1: #ffffff;
+  --surface-2: #f5f2eb;
+  --surface-3: #e9e5db;
+  --border: #e6e1d6;
+  --border-strong: #cfc8b9;
+  --text: #14272a;
+  --text-muted: #4b5c5e;
+  --text-dim: #566466;
+  --accent: #0b6468;
+  --accent-hover: #084d51;
+  --accent-soft: #dff0ee;
+  --focus: #0b6468;
+  --sun: #ffb52e;
+  --sun-hover: #ffc555;
+  --sun-soft: #fff1d2;
+  --sun-ink: #2b1c00;
+  background: #ffffff;
+  color: var(--text);
+}
+/* Past the ends of the page, the app's dark background would show. */
+body:has(.front) {
+  background: #ffffff;
 }
 
-/* The global `* { border-color: var(--border) }` is a dark slate; inside the
-   landing page an unqualified `border` must read as a hairline on cream. */
-.voxa *,
-.voxa *::before,
-.voxa *::after {
-  border-color: var(--v-line);
+.night {
+  color-scheme: dark;
+  --surface-2: #0d4c50;
+  --surface-3: #17595d;
+  --border: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --text: #ffffff;
+  --text-muted: #c9dfdd;
+  --text-dim: #9fc2c0;
+  --focus: #ffb52e;
+  color: var(--text);
 }
 
-/* Overscroll and any gap below the fold would otherwise show the console's
-   dark background behind a light page. */
-body:has(.voxa) {
-  background: #f7f6f4;
-  background-image: none;
+/* Night turning into day. The glow stays weak enough for text to be read on it. */
+.dawn {
+  --text-muted: #ecf6f4;
+  background:
+    radial-gradient(90% 120% at 88% 118%, rgba(255, 181, 46, 0.22) 0%, rgba(255, 181, 46, 0) 62%),
+    linear-gradient(160deg, #053236 0%, #0b5a5e 62%, #0f6663 100%);
 }
 
-/* The agent orb.
- *
- * The colour is passed in as a stack of gradients; this class supplies the
- * film grain that makes the sphere read as a rendered object rather than a
- * CSS circle. The grain is an feTurbulence tile rather than an image so it
- * costs no request and stays crisp at any size.
- *
- * `isolation` keeps the overlay blending against the orb's own gradient
- * instead of punching through to whatever the orb is sitting on. */
-.voxa-orb {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border-radius: 9999px;
-}
-
-.voxa-orb::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0.28;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)'/%3E%3C/svg%3E");
-}
-
-@keyframes voxa-wave {
+@keyframes ringing {
   0%,
+  60%,
   100% {
-    transform: scaleY(0.3);
+    transform: rotate(0);
   }
+  10%,
+  30%,
   50% {
-    transform: scaleY(1);
+    transform: rotate(-9deg);
+  }
+  20%,
+  40% {
+    transform: rotate(9deg);
   }
 }
 
-@keyframes voxa-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@keyframes voxa-rise {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes voxa-floaty {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-8px);
-  }
+.ringing {
+  animation: ringing 2.2s ease-in-out infinite;
 }

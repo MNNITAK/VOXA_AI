@@ -42,11 +42,15 @@ class VaultCredentialResolver:
         self._settings = settings or {}
 
     def get(self, provider_id: str, modality: str | None = None) -> str | None:
-        return self._secrets.get(provider_id.lower())
+        return self._secrets.get(registry.key_id(provider_id, modality))
 
-    def options_for(self, provider_id: str) -> dict[str, Any]:
+    def options_for(self, provider_id: str, modality: str | None = None) -> dict[str, Any]:
         """Non-secret provider options (Azure region, custom base URL, …)."""
-        return self._settings.get(provider_id.lower(), {})
+        return self._settings.get(registry.key_id(provider_id, modality), {})
+
+    def shared_options(self) -> dict[str, dict[str, Any]]:
+        """For a worker: only what an adapter says it needs."""
+        return {key: kept for key, found in self._settings.items() if (kept := public_options(key, found))}
 
     def as_dict(self) -> dict[str, str]:
         """Plaintext map, for handing to a worker over the dispatch payload.
@@ -59,6 +63,43 @@ class VaultCredentialResolver:
 
     def __len__(self) -> int:
         return len(self._secrets)
+
+
+def public_options(key: str, settings: dict[str, Any] | None) -> dict[str, Any]:
+    """What is stored with ``key`` and may be shown to an admin."""
+    wanted = {name for cls in registry.classes_of_key(key) for name in cls.stored_options}
+    return {name: value for name, value in (settings or {}).items() if name in wanted}
+
+
+def clean_options(key: str, settings: dict[str, Any]) -> dict[str, Any]:
+    """Raises ValueError, in words for the admin."""
+    for cls in registry.classes_of_key(key):
+        settings = cls.clean_options(settings)
+    return settings
+
+
+async def load_options(session: AsyncSession) -> dict[str, dict[str, Any]]:
+    """Key id → what is stored with it, without the key."""
+    rows = await session.execute(select(Credential.provider, Credential.settings).where(Credential.is_active))
+    return {key: public_options(key, settings) for key, settings in rows}
+
+
+async def update_options(session: AsyncSession, provider: str, settings: dict[str, Any]) -> bool:
+    """Change the options and keep the key. False without one. ValueError for what may not be."""
+    row = (
+        await session.execute(select(Credential).where(Credential.provider == provider.lower()))
+    ).scalar_one_or_none()
+    if row is None:
+        return False
+    if not public_options(provider, settings):
+        raise ValueError("This provider has no options to change.")
+    settings = clean_options(provider, settings)
+    if settings.get("endpoint") != (row.settings or {}).get("endpoint"):
+        raise ValueError("Enter the key again to use it at another endpoint.")
+    row.settings = settings
+    row.last_verify_ok = row.last_verified_at = row.last_verify_error = None
+    await session.flush()
+    return True
 
 
 async def load_resolver(session: AsyncSession) -> VaultCredentialResolver:
@@ -172,10 +213,11 @@ async def status(session: AsyncSession) -> list[dict[str, Any]]:
 
     seen: dict[str, dict[str, Any]] = {}
     for info in registry.catalogue():
+        key = info.credential_id or info.id
         entry = seen.setdefault(
-            info.id,
+            key,
             {
-                "provider": info.id,
+                "provider": key,
                 "name": info.name,
                 "modalities": [],
                 "configured": False,
@@ -186,12 +228,15 @@ async def status(session: AsyncSession) -> list[dict[str, Any]]:
                 "error": None,
                 "env_fallback_keys": list(info.credential_keys),
                 "docs_url": info.docs_url,
+                "option_names": [name for cls in registry.classes_of_key(key) for name in cls.stored_options],
+                "settings": {},
             },
         )
         entry["modalities"].append(str(info.modality))
 
-        if row := rows.get(info.id):
+        if row := rows.get(key):
             entry.update(
+                settings=public_options(key, row.settings),
                 configured=row.is_active,
                 hint=row.hint,
                 label=row.label,
@@ -222,7 +267,7 @@ async def agent_readiness(
     for modality in ("stt", "tts", "llm"):
         links = (config.get(modality) or {}).get("links") or []
         providers = [l["provider"] for l in links if l.get("enabled", True)]
-        if providers and not any(p in configured for p in providers):
+        if providers and not any(registry.key_id(p, modality) in configured for p in providers):
             missing[modality] = providers
 
     warning = None

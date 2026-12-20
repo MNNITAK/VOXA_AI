@@ -20,6 +20,7 @@ from core.config.schemas import ProviderChain, ProviderLink
 from core.providers.base import (
     BaseProvider,
     LLMProvider,
+    Pricing,
     ProviderInfo,
     STTProvider,
     TTSProvider,
@@ -73,6 +74,40 @@ def is_registered(modality: Modality | str, provider_id: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+def key_id(provider_id: str, modality: str | None = None) -> str:
+    """The name under which the vault has this provider's key."""
+    provider_id = provider_id.lower()
+    cls = _REGISTRY.get((str(modality), provider_id)) if modality else None
+    return cls.info.credential_id or provider_id if cls else provider_id
+
+
+def classes_of_key(name: str) -> list[type[BaseProvider]]:
+    """The adapters that use the vault's key ``name``."""
+    return [cls for (m, pid), cls in sorted(_REGISTRY.items()) if key_id(pid, m) == name.lower()]
+
+
+def options_of(resolver: CredentialResolver, modality: Modality | str, provider_id: str) -> dict[str, Any]:
+    """What is stored with the key and this adapter asks for."""
+    cls = get_class(modality, provider_id)
+    stored = getattr(resolver, "options_for", None)
+    if not cls.stored_options or stored is None:
+        return {}
+    found = stored(provider_id, str(modality))
+    return {name: found[name] for name in cls.stored_options if name in found}
+
+
+def models_of(info: ProviderInfo, options: dict[str, dict[str, Any]]) -> list[str]:
+    """The models to offer, given what is stored with every key (key id → options)."""
+    stored = options.get(info.credential_id or info.id) or {}
+    return get_class(info.modality, info.id).models_of(stored)
+
+
+def price_of(
+    modality: Modality | str, provider_id: str, model: str | None, resolver: CredentialResolver
+) -> Pricing:
+    return get_class(modality, provider_id).price(model, options_of(resolver, modality, provider_id))
+
+
 class CredentialResolver(Protocol):
     """Supplies API keys to provider adapters.
 
@@ -101,17 +136,23 @@ class EnvCredentialResolver:
                 if value:
                     return value
         # Last-ditch conventional name, e.g. DEEPGRAM_API_KEY.
-        return os.getenv(f"{provider_id.upper()}_API_KEY")
+        return os.getenv(f"{key_id(provider_id, modality).upper()}_API_KEY")
 
 
 class DictCredentialResolver:
-    """Resolver over a plain ``{provider_id: secret}`` mapping."""
+    """Resolver over plain ``{key_id: secret}`` and ``{key_id: options}`` mappings."""
 
-    def __init__(self, values: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, values: dict[str, str] | None = None, options: dict[str, dict[str, Any]] | None = None
+    ) -> None:
         self._values = {k.lower(): v for k, v in (values or {}).items()}
+        self._options = options or {}
 
     def get(self, provider_id: str, modality: str | None = None) -> str | None:
-        return self._values.get(provider_id.lower())
+        return self._values.get(key_id(provider_id, modality))
+
+    def options_for(self, provider_id: str, modality: str | None = None) -> dict[str, Any]:
+        return self._options.get(key_id(provider_id, modality)) or {}
 
 
 class ChainedCredentialResolver:
@@ -127,6 +168,14 @@ class ChainedCredentialResolver:
                 return value
         return None
 
+    def options_for(self, provider_id: str, modality: str | None = None) -> dict[str, Any]:
+        """From the resolver that has the key: they belong together."""
+        for resolver in self._resolvers:
+            if resolver.get(provider_id, modality):
+                stored = getattr(resolver, "options_for", None)
+                return stored(provider_id, modality) if stored else {}
+        return {}
+
 
 # --------------------------------------------------------------------------- #
 #  Factory
@@ -140,9 +189,8 @@ def link_options(link: ProviderLink) -> dict[str, Any]:
     the platform's. Honouring ``base_url`` here would send them to whoever asks;
     Azure's ``region`` is part of a host name and has the same effect.
     """
-    options = {
-        k: v for k, v in link.options.items() if k not in {"base_url", "credential", "model"}
-    }
+    kept = {"base_url", "credential", "model", "endpoint", "deployments"}
+    options = {k: v for k, v in link.options.items() if k not in kept}
     if "region" in options and not re.fullmatch(r"[a-z0-9]{1,32}", str(options["region"])):
         logger.warning("ignored an invalid region for %s", link.provider)
         del options["region"]
@@ -157,7 +205,8 @@ def build(
     """Instantiate one provider from a chain link."""
     cls = get_class(modality, link.provider)
     credential = resolver.get(link.provider, str(modality))
-    return cls(credential=credential, model=link.model, **link_options(link))
+    stored = options_of(resolver, modality, link.provider)
+    return cls(credential=credential, model=link.model, **{**link_options(link), **stored})
 
 
 def build_chain(

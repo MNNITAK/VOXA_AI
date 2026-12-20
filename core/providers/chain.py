@@ -307,6 +307,12 @@ class ProviderChainRuntime(Generic[P]):
             return self.chain.links[idx].provider
         return links[0].provider
 
+    def serving_model(self, provider: str) -> str | None:
+        """The model of the link that ``provider`` serves from: a chain may hold several of one provider."""
+        if self._pinned is not None and self.chain.links[self._pinned].provider == provider:
+            return self.chain.links[self._pinned].model
+        return next((link.model for link in self.chain.enabled_links() if link.provider == provider), None)
+
     def advance(self) -> None:
         """Serve from the next link on; after the last one, start over.
 
