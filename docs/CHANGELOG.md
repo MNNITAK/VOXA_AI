@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+### Added (P6 daily rhythm)
+- A morning briefing and an evening wrap-up by phone, both off until switched on under
+  assistant settings (`/personal/daily-calls`). Each is a daily brief to the user's main
+  verified phone. The assistant first asks whether it is them; only after a yes, judged by a
+  word list, does it get the day's calendar, tasks and reminders, and the use of its tools.
+- A day with nothing to tell can be skipped.
+- "What did I note about X?" is answered from the user's own notes.
+- Reminder and wake-up calls open in all eleven Indian languages that agents speak.
+- Migration 0042: `user_profile.daily_calls`.
+
 ### Added (P5 reminders and wake-ups)
 - A wake-up call rings up to four times, three minutes apart, until somebody answers
   it. "Hmm" is not an answer: the assistant asks, and rings again after a murmur.

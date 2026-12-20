@@ -952,6 +952,8 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Pre-dial health check at T−5 min. Cap or pause → fail and notify (§6.7). Dead-man alert.
 
 **P6 — Briefings:** series briefs. The hydrator runs only on **outbound** self calls (trusted path) or after a successful PIN on inbound.
+- `user_profile.daily_calls` holds what the user wants; `control_plane/personal/daily.py` keeps one daily `reminder` series per call that is on. The spec and the plan hold nothing private.
+- Until `daily_briefing` hears a plain yes to "is that you?" (`core/nlp/identity.py`), the executor refuses every tool of the call. Then the day is gathered and given to the model as data.
 
 ### 11.2 Business
 
