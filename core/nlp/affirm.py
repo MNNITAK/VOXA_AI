@@ -60,7 +60,16 @@ _FILLER = _words(
     "um uh umm please plz sir madam ma'am ji jee kripya",
     "जी प्लीज़ प्लीज कृपया सर मैडम",
     "ਜੀ",
+    # "I see", and thanks, close a yes politely: "haan ji, bilkul, dhanyavaad".
+    "achha accha acha अच्छा",
+    "thanks thankyou dhanyavaad dhanyavad dhanyawad dhanyawaad shukriya",
+    "धन्यवाद शुक्रिया थैंक्यू थैंक्स",
+    "ধন্যবাদ આભાર ਧੰਨਵਾਦ ଧନ୍ୟବାଦ நன்றி ధన్యవాదాలు ಧನ್ಯವಾದ ಧನ್ಯವಾದಗಳು നന്ദി",
 )
+#: The same, in more than one word.
+_FILLER_PHRASES = _phrases("thank you", "थैंक यू")
+#: With nothing but thanks after it, this ends a call as often as it agrees: "ok thanks".
+_OK = _words("ok okay okey ओके")
 #: Whole phrases that also mean yes. Their words mean nothing outside them.
 _YES_PHRASES = _phrases(
     "go ahead", "please go ahead", "do it", "do it now", "please do", "send it", "send it now", "confirm it",
@@ -71,7 +80,8 @@ _YES_PHRASES = _phrases(
     "abhi kar do", "kar do na", "bhej do na", "theek hai", "thik hai", "sahi hai", "haan thank you",
     "कर दो", "कर दीजिए", "कर दीजिये", "भेज दो", "भेज दीजिए", "भेज दीजिये", "अभी भेज दो", "अभी कर दो",
     "कर दो ना", "कर दो न", "भेज दो ना", "भेज दो न",
-    "ठीक है", "सही है",
+    "ठीक है", "सही है", "कर दीजिएगा", "कर दीजियेगा", "कर दे", "kar de", "लगा दो", "लगा दीजिए", "लगा दीजिये",
+    "laga do", "laga dijiye", "set kar do", "set kar dijiye", "सेट कर दो", "सेट कर दीजिए", "सेट कर दीजिये",
     "ठीक आहे", "ঠিক আছে", "ઠીક છે", "ਠੀਕ ਹੈ", "ଠିକ୍ ଅଛି",
 )
 #: Fixed words that would otherwise read as a yes or a no.
@@ -145,11 +155,14 @@ def classify(text: str) -> Answer:
 
     rest = _take(tokens, _YES_PHRASES)
     agreed = rest is not None
-    for word in tokens if rest is None else rest:
+    rest = tokens if rest is None else rest
+    for word in _take(rest, _FILLER_PHRASES) or rest:
         if word in _YES:
             agreed = True
         elif word not in _FILLER:
             return Answer.UNCLEAR
+    if set(tokens) <= _OK | _words("thanks thankyou thank you थैंक्स थैंक्यू थैंक यू") and not set(tokens) <= _OK:
+        return Answer.UNCLEAR
     return Answer.YES if agreed else Answer.UNCLEAR
 
 
