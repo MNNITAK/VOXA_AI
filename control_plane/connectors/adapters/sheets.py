@@ -35,6 +35,7 @@ class AppendRow(ConnectorTool):
     name = "sheets.append_row"
     description = "Add one row to the account owner's Voxa spreadsheet in Google Sheets."
     tier = RiskTier.WRITE
+    deferrable = True
     personal = False
     third_party_opt_in = True
     returns_content = False
@@ -73,6 +74,7 @@ class ReadRange(ConnectorTool):
     name = "sheets.read_range"
     description = "Read cells from the account owner's Voxa spreadsheet in Google Sheets."
     tier = RiskTier.READ
+    deferrable = True
     parameters = {
         "type": "object",
         "properties": {

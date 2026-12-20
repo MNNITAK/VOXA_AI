@@ -754,7 +754,7 @@ Per-user accounts unless noted.
 | W2-13 | `notion` | User token | read/write | none |
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
-| int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
+| int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3), `overnight.add` (P4) | — |
 | int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1) | — |
 
 **Google tools**
@@ -941,10 +941,15 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - The read-back is always **absolute**: weekday, date, time and tz ("Shukravaar, 19 December, subah 7 baje"). The user confirms before the brief exists.
 
 **P4 — Deferred tasks**
-- Authorization quotes are verified against the caller's own transcript.
-- The planner uses the metered LLM, max 6 steps, scoped connectors only.
-- Read/draft run automatically. Sends run only if authorized. Ambiguous items → `needs_input`. Everything is audited.
-- The morning report goes to the dashboard, Telegram and optionally a call.
+- Code: `control_plane/personal/overnight/`; tables `deferred_batches` (a list) and `deferred_task_runs` (its items, each also a task).
+- **An item holds one exact action** (`{tool, args}`) and the sentence that describes it. The user's yes (`allowed_at`) belongs to that sentence: in a call it is the confirmation of `overnight.add`, on the dashboard a tick or "Yes, do this" with the action's hash. The model cannot set it.
+- Permission quotes are verified against the caller's own transcript before the list starts. One that is not there does not count.
+- `connectors/deferred.py` is the executor's way in by `run_id`: same accounts, tool policies, argument checks, limits and audit. Only `deferrable` tools. `read` runs by itself; every other tier runs only with an unused yes to the same action, which is spent (`spent_at`) in the commit before the provider is contacted.
+- An item without an exact action is looked into with the metered LLM, max 6 steps. If it asks for more than a lookup, that becomes a suggestion for the user, so text it has read can at worst make a bad suggestion.
+- Job `overnight.run` (slow runner) begins 10 minutes after a call and not before it has ended; items that need no model go first. After a restart a spent item without a result is reported as "may have gone through".
+- Reports (page, notice, `overnight.report` in a call) group items by `outcomes.py`, from the `tool_audit` rows of the item: "sent or created" needs an `executed` row and a spent yes. Only such an item completes its task.
+- It ends at `OVERNIGHT_RUN_USD` per list, `OVERNIGHT_DAILY_USD` per workspace, the kill switch, "Stop", or the report.
+- Job `overnight.report` closes the list at the end of quiet hours, or 7:00, and emits `deferred.report_ready`: dashboard, Telegram, email. No calls in this version.
 
 **P5 — Reminders and wake-ups**
 - `personal_self` briefs with retries every N minutes, M attempts. `unknown` is included in `only_if`.
@@ -1038,7 +1043,7 @@ All routes are under `/api/v1` except `/internal`.
 | compliance | `GET/POST/DELETE /compliance/dnc` U (workspace entries); `GET /compliance/audit`, `/compliance/consents` U; `POST /compliance/check` U; `GET /usage` U |
 | connectors | `GET /connectors` U; `POST /connectors/{id}/connect` U; `GET /connectors/{id}/oauth/start` U; `POST /connectors/oauth/complete` U (state + cookie); `POST /connectors/{id}/test` U; `DELETE /connectors/{id}/accounts/{acc}` U; `GET/PUT /tool-policies` U; `GET /tool-audit` U |
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
-| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); deferred U; `POST /personal/telegram/link` U |
+| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/overnight`, `POST /personal/overnight/{id}/start\|stop`, `POST /personal/overnight/items/{id}/allow\|dismiss` U (P4); `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); `POST /personal/telegram/link` U |
 | leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) **(built)** |
 | intent calls | `GET/POST /intent-batches` U; `GET /intent-batches/{id}`, `POST /intent-batches/{id}/entries\|start\|cancel\|rerun-failed` U; `GET/PUT /intent-batches/entries/{id}` U; `POST /intent-batches/import`, `GET /intent-batches/template` U (B6). Single entries: `/briefs/{id}/…` |
 | knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
@@ -1199,7 +1204,6 @@ A schema may change while its feature is being built; its file says who owns it.
 - **Follow-up calls are `promotional`**, which needs `COMPLIANCE_ALLOW_PROMOTIONAL=true`, an imported DND register and the approved pool. Until then B4 and the recall in B-2 can be shown only as a self-demo.
 - **Transfers are off** (`TRANSFERS_ENABLED=false`). B7's warm transfer waits for a bridged second leg; `console` calls give the helpline number instead.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
-- **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
 - B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.

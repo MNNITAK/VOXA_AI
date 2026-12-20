@@ -54,6 +54,7 @@ class SendMessage(ConnectorTool):
     name = "telegram.send_message"
     description = "Send a text message to the account owner's own Telegram chat."
     tier = RiskTier.EXTERNAL_SEND
+    deferrable = True
     returns_content = False
     parameters = {
         "type": "object",

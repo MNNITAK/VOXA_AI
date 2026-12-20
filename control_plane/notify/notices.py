@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from control_plane.db.models import Event
 from control_plane.events.types import EventType
+from control_plane.personal.overnight.outcomes import language_of, say
 from core.briefs.contract import PERSONAL_KINDS
 from core.briefs.daily import EVENING, MORNING
 from core.config.settings import get_settings
@@ -118,7 +119,11 @@ def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
 
 
 def _report(p: dict[str, Any], _tz: str | None) -> Notice:
-    return Notice("Your report is ready", "Your assistant has finished the tasks you left it. Open the dashboard.")
+    title, where = {
+        "en": ("Your overnight list", "The answers, and what needs your yes, are on the Overnight page of the dashboard."),
+        "hi": ("आपके रात के काम", "जवाब, और जिनमें आपकी हाँ चाहिए, डैशबोर्ड के “रात के काम” पेज पर हैं।"),
+    }[language_of(p.get("language"))]
+    return Notice(title, "\n\n".join(filter(None, [say(p, p.get("language")), where])))
 
 
 def own_call(kind: str, preset: Any) -> str:

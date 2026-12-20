@@ -20,7 +20,8 @@ Newest first.
   pieces) become `•••• 1111`, and a PIN, OTP or CVV read out where one is mentioned is hidden whole:
   in the transcript, events, live monitor, results, notices and the model's prompt. Calls stored
   before this are not changed.
-  The same goes for what a tool stores: call backs, tasks, notes and bookings.
+  The same goes for what a tool stores: call backs, tasks, notes, bookings,
+  overnight lists and their morning report.
 - api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
 - dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
 
@@ -82,6 +83,26 @@ Newest first.
   made more than 15 minutes after the first planned time. By default tries are 5 minutes apart.
 - "5 minute aur" and "ho gaya" count even if the worker is lost before its report.
 - Today page: reminders, tasks and calls of the day, in English and Hindi.
+
+### Added (P4 overnight lists)
+- "I'm going to sleep, do these for me": a list given in a call (`overnight.add`) or on
+  `/personal/overnight` (English and Hindi) is stored as tasks and worked through in the
+  background. Each action is read back in full with the user's own words of permission.
+- Looking things up needs no yes. Sending or creating happens only after a yes to exactly that
+  action and those arguments, once; a permission that is not in the call's transcript does
+  not count. Anything else is held and can be allowed in the morning.
+- connectors: `connectors/deferred.py` is a second way in to the executor, by `run_id`, with the
+  same accounts, settings, limits and audit. Only tools marked `deferrable` can be used: none
+  that leads to a phone call or a payment, and no webhooks.
+- A morning report at the end of quiet hours, or 7:00, on the page, as a notice and by voice
+  (`overnight.report`), in the same groups, in English and Hindi. "Sent or created" needs a
+  recorded success; what was only looked up says so, and its task stays open. Event
+  `deferred.report_ready`, with a notice by Telegram and email.
+- It stops at `OVERNIGHT_RUN_USD` and `OVERNIGHT_DAILY_USD`, on the kill switch and on "Stop", and
+  goes on after a restart without sending anything twice.
+- A permission counts in either script ("haan bhej do", "हाँ भेज दो"), and a caller may answer
+  the read-back in its words without being taken for an echo.
+- api: `/personal/overnight`. Migration 0038.
 
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
@@ -147,6 +168,7 @@ Newest first.
 - api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
   `lead.scored` and `lead.updated`; an import and changed weights send none.
 - dashboard: leads list and lead page, in English and Hindi.
+
 ### Added (B2 agent builder)
 - Describe the business in plain words, or pick one of six templates, and get a draft
   agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
