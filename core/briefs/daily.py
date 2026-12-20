@@ -6,6 +6,6 @@ MORNING = "morning_briefing"
 EVENING = "evening_wrapup"
 DAILY_PRESETS: frozenset[str] = frozenset({MORNING, EVENING})
 
-#: In ``calls.call_metadata``: whoever answered said that they are the owner. Until
-#: then such a call has no personal tools and the model knows nothing private.
+#: In ``calls.call_metadata``: whether whoever answered said that they are the owner. A
+#: no is ``False`` and counts for the rest of the call. Until it is ``True``, such a call has no personal tools and the model knows nothing private.
 OWNER_CONFIRMED = "owner_confirmed"

@@ -9,6 +9,9 @@ Newest first.
   assistant settings (`/personal/daily-calls`). Each is a daily brief to the user's main
   verified phone. The assistant first asks whether it is them; only after a yes, judged by a
   word list, does it get the day's calendar, tasks and reminders, and the use of its tools.
+- A "no" to "is that you?" counts for the rest of the call. Their own name is understood in any
+  Indian script. After the briefing, changes ask for a yes, as after any text that others may have written.
+- Switching a daily call off also cancels one that was put off. Moving it does not ring twice a day.
 - A day with nothing to tell can be skipped.
 - "What did I note about X?" is answered from the user's own notes.
 - Reminder and wake-up calls open in all eleven Indian languages that agents speak.

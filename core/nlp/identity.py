@@ -9,6 +9,7 @@ import re
 import unicodedata
 
 from core.nlp.affirm import Answer, classify
+from core.nlp.names import same_name
 
 #: Says it without a "yes".
 _ME = (
@@ -18,8 +19,16 @@ _ME = (
     "मैं ही हूँ", "मैं ही हूं", "मैं ही बोल रहा हूँ", "मैं ही बोल रही हूँ", "मैं बोल रहा हूँ", "मैं बोल रही हूँ",
     "बोल रहा हूँ", "बोल रही हूँ", "बोल रहा हूं", "बोल रही हूं",
 )
+#: The same, but only together with the owner's name.
+_NAMED = (
+    "this is", "here", "main", "main hoon", "main hun", "i'm", "मैं", "मैं हूँ", "मैं हूं",
+)
 #: Often follows a yes, and is not one.
-_GO_ON = ("boliye", "bolo", "bataiye", "batao", "tell me", "बोलिए", "बोलिये", "बोलो", "बताइए", "बताओ")
+_GO_ON = (
+    "good morning", "good afternoon", "good evening", "hello", "hi", "namaste", "namaskar",
+    "गुड मॉर्निंग", "गुड इवनिंग", "नमस्ते", "नमस्कार", "हेलो", "हैलो",
+    "boliye", "bolo", "bataiye", "batao", "tell me", "बोलिए", "बोलिये", "बोलो", "बताइए", "बताओ",
+)
 
 
 def _without(text: str, phrases: tuple[str, ...]) -> tuple[str, bool]:
@@ -31,14 +40,25 @@ def _without(text: str, phrases: tuple[str, ...]) -> tuple[str, bool]:
     return text, found
 
 
-def is_me(reply: str) -> Answer:
-    """``yes`` only when nothing else was said: "his brother speaking" is unclear."""
+def _without_name(text: str, name: str | None) -> tuple[str, bool]:
+    """Without the owner's name. The first name has to be there: relatives share the other."""
+    parts = (name or "").split()
+    words = text.split()
+    if not parts or not any(same_name(word, parts[0]) for word in words):
+        return text, False
+    return " ".join(word for word in words if not any(same_name(word, part) for part in parts)), True
+
+
+def is_me(reply: str, name: str | None = None) -> Answer:
+    """``yes`` only when nothing else was said: "his brother speaking" is unclear, and
+    so is any other name than the owner's, ``name``."""
     if "?" in reply or (answer := classify(reply)) is Answer.NO:
         return Answer.UNCLEAR if "?" in reply else Answer.NO
     if answer is Answer.YES:
         return answer
     text = " ".join(re.sub(r"[.,!।;:-]+", " ", unicodedata.normalize("NFC", reply).lower()).split())
-    text, named = _without(text, _ME)
+    text, by_name = _without_name(text, name)
+    text, named = _without(text, (*_ME, *_NAMED) if by_name else _ME)
     text, _ = _without(text, _GO_ON)
     if not text:
         return Answer.YES if named else Answer.UNCLEAR

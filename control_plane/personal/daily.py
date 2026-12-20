@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import service as briefs
-from control_plane.connectors import accounts, executor, policy
+from control_plane.connectors import accounts, audit, executor, policy
 from control_plane.connectors.base import ConnectorContext, PolicyMode
 from control_plane.db.models import CallBrief, Task, ToolPolicy, UserProfile
 from control_plane.db.session import session_scope
@@ -139,6 +139,8 @@ async def _follow(
             )
         )
         stale += old.scalars().all()
+        if not call.enabled:
+            stale += await _put_off(session, profile.user_id, preset)
         if call.enabled:
             series = await _create(session, profile, preset, call, clock)
             if call.skip_empty:
@@ -148,6 +150,29 @@ async def _follow(
         await briefs.cancel(session, brief_id, clock=clock)
 
 
+async def _put_off(session: AsyncSession, user_id: str, preset: str) -> list[str]:
+    """Calls they asked for with "call me later". Each is a brief of its own, not of the series."""
+    found = await session.execute(
+        select(CallBrief.id).where(
+            CallBrief.user_id == user_id, CallBrief.preset == preset, CallBrief.idempotency_key.like("snooze:%"),
+            CallBrief.status.in_((BriefStatus.SCHEDULED, BriefStatus.DIALING)),
+        )
+    )
+    return list(found.scalars())
+
+
+async def _had_today(session: AsyncSession, user_id: str, preset: str, zone: str, now: datetime) -> bool:
+    """Whether today's call reached them, or is ringing."""
+    found = await session.execute(
+        select(CallBrief.id).where(
+            CallBrief.user_id == user_id, CallBrief.preset == preset, CallBrief.idempotency_key.like("occ:%"),
+            CallBrief.run_at >= _midnight(zone, now, 0), CallBrief.run_at < _midnight(zone, now, 1),
+            CallBrief.status.in_((BriefStatus.DIALING, BriefStatus.IN_PROGRESS, BriefStatus.DONE)),
+        ).limit(1)
+    )
+    return found.first() is not None
+
+
 async def _create(
     session: AsyncSession, profile: UserProfile, preset: str, call: DailyCall, clock: Clock
 ) -> CallBrief:
@@ -155,7 +180,7 @@ async def _create(
     zone = await reminders.zone_of(session, profile)
     local = clock.now().astimezone(ZoneInfo(zone))
     first = datetime.combine(local.date(), call.at, ZoneInfo(zone))
-    if first <= local:
+    if first <= local or await _had_today(session, profile.user_id, preset, zone, clock.now()):
         first = datetime.combine(local.date() + timedelta(days=1), call.at, ZoneInfo(zone))
     spec = BriefCreate(
         kind="reminder",
@@ -345,17 +370,30 @@ async def tell(
     preset, user_id = brief.preset, brief.user_id
     if preset not in DAILY_PRESETS or not user_id:
         raise ValueError("This is not a daily call.")
-    if not (call.call_metadata or {}).get(OWNER_CONFIRMED):
-        answer = is_me(reply)
-        if answer is not Answer.YES:
-            return False, _STRANGER if answer is Answer.NO else _ASK_AGAIN
-        call.call_metadata = {**(call.call_metadata or {}), OWNER_CONFIRMED: True}
     profile = (
         await session.execute(select(UserProfile).where(UserProfile.user_id == user_id))
     ).scalar_one()
+    confirmed = (call.call_metadata or {}).get(OWNER_CONFIRMED)
+    if confirmed is None:
+        answer = is_me(reply, profile.display_name)
+        if answer is Answer.UNCLEAR:
+            return False, _ASK_AGAIN
+        confirmed = answer is Answer.YES
+        call.call_metadata = {**(call.call_metadata or {}), OWNER_CONFIRMED: confirmed}
+    if not confirmed:
+        return False, _STRANGER
     zone, now = await reminders.zone_of(session, profile), clock.now()
     told = await gather(session, user_id=user_id, preset=preset, zone=zone, now=now)
     has_calendar = await _calendar(session) is not None
+    text = told.text()
+    if text:
+        # Others may have written a title, as the caller of a callback does. With this on
+        # record, the executor asks before it changes anything in this call (§7.3).
+        audit.record(
+            session, workspace_id=call.workspace_id, connector_id="voxa_personal", tool_name="daily_briefing",
+            tier="read", decision="allowed", reason="owner_confirmed", user_id=user_id, call_id=call.id,
+            principal=call.principal,
+        )
     # Frees the call's row, which the executor's audit refers to.
     await session.commit()
 
@@ -368,7 +406,7 @@ async def tell(
         elif NO_EVENTS not in events.content:
             day = "tomorrow" if preset == EVENING else "today"
             parts.append(f"In the calendar {day}:\n{events.content}")
-    if text := told.text():
+    if text:
         parts.append(executor.wrap_untrusted("tasks and reminders", text))
     if not parts:
         return True, "There is nothing to tell. Say so in one friendly line, then ask if there is anything to add."
