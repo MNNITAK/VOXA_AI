@@ -168,6 +168,12 @@ async def mine(monkeypatch):
 
 
 @pytest.fixture
+def any_hour(monkeypatch):
+    """Tests also run at night."""
+    monkeypatch.setattr(get_settings(), "calling_window", "00:00-23:59:59.999999")
+
+
+@pytest.fixture
 async def client():
     async with http_client() as http:
         yield http
@@ -199,7 +205,7 @@ async def test_launching_a_call_over_the_limit_says_which_and_until_when(client,
         assert next(c for c in used if c["id"] == "self")["reached"] == ["usd"]
 
 
-async def test_a_call_that_may_go_ahead_has_nothing_to_explain(client, mine):
+async def test_a_call_that_may_go_ahead_has_nothing_to_explain(client, mine, any_hour):
     person, phone, agent_id = mine
     with signed_in(person):
         made = (await client.post(f"{API}/calls", json={"agent_id": agent_id, "phone_number": phone})).json()
@@ -235,7 +241,7 @@ async def test_the_personal_assistant_cannot_be_deleted(client, mine):
 # -- 4. trying an agent that is switched off ------------------------------------
 
 
-async def test_an_agent_that_is_off_may_call_its_owners_phone_and_nobody_else(client, mine):
+async def test_an_agent_that_is_off_may_call_its_owners_phone_and_nobody_else(client, mine, any_hour):
     person, phone, agent_id = mine
     async with system_session() as session:
         await session.execute(update(Agent).where(Agent.id == agent_id).values(is_active=False))
