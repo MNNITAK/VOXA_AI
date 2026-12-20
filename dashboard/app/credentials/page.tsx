@@ -13,6 +13,7 @@ import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Trash2, XCircle } fr
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { AzureOptions, AzureSummary, azureForm, azureSettings, type AzureForm } from "@/components/credentials/AzureOptions";
 import { ProviderTabs } from "@/components/layout/ProviderTabs";
 import { PageHeader } from "@/components/layout/Shell";
 import {
@@ -42,6 +43,7 @@ export default function CredentialsPage() {
   const [editing, setEditing] = useState<CredentialStatus | null>(null);
   const [secret, setSecret] = useState("");
   const [settingsText, setSettingsText] = useState("");
+  const [azure, setAzure] = useState<AzureForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [verifying, setVerifying] = useState<string | null>(null);
 
@@ -49,16 +51,19 @@ export default function CredentialsPage() {
     setEditing(credential);
     setSecret("");
     setSettingsText("");
+    setAzure(credential.option_names.includes("deployments") ? azureForm(credential.settings) : null);
   };
 
   const save = async () => {
-    if (!editing || !secret.trim()) {
+    // Prices and deployments can change without the key being typed again.
+    const onlyOptions = Boolean(azure && editing?.configured && !secret.trim());
+    if (!editing || (!secret.trim() && !onlyOptions)) {
       toast("Paste the API key first.", "warn");
       return;
     }
 
-    let settings: Record<string, unknown> = {};
-    if (settingsText.trim()) {
+    let settings: Record<string, unknown> = azure ? azureSettings(azure) : {};
+    if (!azure && settingsText.trim()) {
       try {
         settings = JSON.parse(settingsText);
       } catch {
@@ -69,8 +74,13 @@ export default function CredentialsPage() {
 
     setSaving(true);
     try {
-      await api.credentials.save(editing.provider, secret.trim(), editing.name, settings);
-      toast(`${editing.name} credential stored (encrypted).`, "ok");
+      if (onlyOptions) {
+        await api.credentials.saveOptions(editing.provider, settings);
+        toast(`${editing.name} options saved.`, "ok");
+      } else {
+        await api.credentials.save(editing.provider, secret.trim(), editing.name, settings);
+        toast(`${editing.name} credential stored (encrypted).`, "ok");
+      }
       setEditing(null);
       setSecret("");
       reload();
@@ -223,9 +233,11 @@ export default function CredentialsPage() {
 
             <Field
               label="API key"
-              required
+              required={!(azure && editing.configured)}
               hint={
-                editing.configured
+                azure && editing.configured
+                  ? "Leave it blank to keep the stored key. Another endpoint needs the key again."
+                  : editing.configured
                   ? "Entering a new key replaces the stored one."
                   : "Pasted once, encrypted immediately, never shown again."
               }
@@ -238,17 +250,21 @@ export default function CredentialsPage() {
               />
             </Field>
 
-            <Field
-              label="Provider options (optional)"
-              hint='JSON. Azure needs a region, e.g. {"region": "eastasia"}. Self-hosted endpoints use {"base_url": "..."}.'
-            >
-              <Textarea
-                rows={3}
-                value={settingsText}
-                onChange={setSettingsText}
-                placeholder='{"region": "eastasia"}'
-              />
-            </Field>
+            {azure ? (
+              <AzureOptions form={azure} onChange={setAzure} />
+            ) : (
+              <Field
+                label="Provider options (optional)"
+                hint='JSON. Azure needs a region, e.g. {"region": "eastasia"}. Self-hosted endpoints use {"base_url": "..."}.'
+              >
+                <Textarea
+                  rows={3}
+                  value={settingsText}
+                  onChange={setSettingsText}
+                  placeholder='{"region": "eastasia"}'
+                />
+              </Field>
+            )}
 
             {editing.env_fallback_keys.length > 0 && (
               <p className="text-xs text-[var(--text-dim)] leading-relaxed">
@@ -308,6 +324,7 @@ function CredentialCard({
       {credential.configured ? (
         <>
           <p className="font-mono text-xs text-[var(--text-muted)]">{credential.hint}</p>
+          {credential.option_names.includes("deployments") && <AzureSummary settings={credential.settings} />}
           {credential.verified_at && (
             <p className="mt-1 text-[10px] text-[var(--text-dim)]">
               checked {relativeTime(credential.verified_at)}
@@ -318,7 +335,7 @@ function CredentialCard({
           )}
           <div className="mt-3 flex gap-1.5">
             <Button size="sm" onClick={onEdit} className="flex-1">
-              Replace
+              {credential.option_names.length > 0 ? "Edit" : "Replace"}
             </Button>
             <Button size="sm" variant="ghost" onClick={onVerify} loading={verifying}>
               Verify

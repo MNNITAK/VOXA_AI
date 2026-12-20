@@ -53,6 +53,8 @@ router = APIRouter(tags=["internal"])
 class WorkerCredentials(BaseModel):
     #: Provider id → key, in plain text.
     credentials: dict[str, str]
+    #: Provider id → what belongs to the key and is no secret, e.g. Azure's endpoint.
+    options: dict[str, dict[str, Any]] = {}
 
 
 class InboundAssignment(BaseModel):
@@ -70,7 +72,7 @@ async def worker_credentials(
     """Every active provider key. The one place they leave this process."""
     response.headers["Cache-Control"] = "no-store"
     resolver = await credential_service.load_resolver(session)
-    return WorkerCredentials(credentials=resolver.as_dict())
+    return WorkerCredentials(credentials=resolver.as_dict(), options=resolver.shared_options())
 
 
 @router.get("/calls/{call_id}/plan", response_model=CallPlan)

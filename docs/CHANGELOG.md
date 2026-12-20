@@ -11,6 +11,17 @@ Newest first.
 - The assistant is first on the home page and on Today: the number to call, "Call me now", the next
   reminder and open tasks.
 
+### Added (Azure models)
+- Azure OpenAI / AI Foundry as a language model, wherever one is chosen: `azure:<deployment>` in an
+  agent's chain, `ANALYSIS_LLM`, `BUILDER_LLM`, `KNOWLEDGE_LLM`. Key, endpoint, deployments and prices are on
+  the keys page ("Azure OpenAI"; the Azure Speech key stays separate). Verify asks every deployment.
+- A deployment without a price counts $15 / $120 per million tokens, in budgets and call costs.
+- Rate limits, content filter, unknown deployment and refused key move the chain to the next model at once.
+- api: `PUT /admin/credentials/{provider}/options`; `settings` and `option_names` on credentials; `options`
+  in the worker's `GET /internal/v1/credentials` (additive).
+- `python -m bench.llm_compare`: the same conversations to several models, with speed, tools, language and
+  length (docs/LOAD.md). Costs money, so it needs `--max-usd`.
+
 ### Changed (launch wording)
 - Nothing that users see or hear calls Voxa a beta or a sandbox: it is free to use, with +91
   numbers only. The landing page no longer offers transfers or a choice of phone numbers.

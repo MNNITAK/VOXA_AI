@@ -54,6 +54,8 @@ class LLMProviderId(StrEnum):
     GEMINI = "gemini"
     GROQ = "groq"
     OPENROUTER = "openrouter"
+    #: The model is the name of a deployment.
+    AZURE = "azure"
 
 
 class TelephonyProviderId(StrEnum):

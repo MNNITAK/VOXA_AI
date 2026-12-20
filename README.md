@@ -208,7 +208,7 @@ vendor name.
 |---|---|
 | **STT** | Sarvam (streaming), Deepgram, AssemblyAI, OpenAI, Google, Azure |
 | **TTS** | ElevenLabs, Cartesia, OpenAI, Deepgram, Azure, Sarvam, Rumik |
-| **LLM** | OpenAI, Anthropic, Gemini, Groq, OpenRouter |
+| **LLM** | OpenAI, Anthropic, Gemini, Groq, OpenRouter, Azure OpenAI |
 
 Interfaces are exactly as specified: `start_stream()` / `stop_stream()` /
 `transcribe()` for STT, `synthesize()` / `stream()` for TTS, `generate()` /
