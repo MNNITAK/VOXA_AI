@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import settle
+from control_plane.briefs.lists import in_a_list
 from control_plane.compliance.gate import DAILY_LIMITS, DialRequest, ReasonCode, preview_dial
 from control_plane.db.models import Call, CallBrief, ComplianceAudit
 from control_plane.metering import pools
@@ -168,8 +169,13 @@ async def _ahead(session: AsyncSession, brief: CallBrief, *, now: datetime) -> W
     codes = [code for code in decision.reasons if at == now or code not in _PASSING]
     if decision.verdict == "allow" or not codes:
         return None
-    over = decision.verdict == "block" or (window is None and DAILY_LIMITS & set(codes))
-    retry_at = None if over or decision.retry_at is None else settle.in_hours(brief, decision.retry_at)
+    over = decision.verdict == "block" or (
+        window is None and not in_a_list(brief) and DAILY_LIMITS & set(codes)
+    )
+    retry_at = None
+    if not over and decision.retry_at is not None:
+        move = settle.next_day if DAILY_LIMITS & set(codes) else settle.in_hours
+        retry_at = move(brief, decision.retry_at)
     why = Why(kind="refused" if over else "put_off", codes=[str(code) for code in codes], retry_at=retry_at)
     await with_limits(session, [(why, brief.workspace_id, pool_of(decision.exempt), at)], now=now)
     return why

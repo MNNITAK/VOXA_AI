@@ -189,15 +189,16 @@ async def remaining(
     pool: UsagePool,
     at: datetime,
     leave_out: str | None = None,
+    reserve: float = 0.0,
 ) -> Remaining:
-    """What ``workspace_id`` may still use today. Only final under :func:`~control_plane.db.locks.lock_lines`."""
+    """What ``workspace_id`` may still use today, leaving the share ``reserve`` of every limit alone. Only final under :func:`~control_plane.db.locks.lock_lines`."""
     caps = await workspace_caps(session, workspace_id, pool)
     own = {"workspace_id": workspace_id, "pool": pool, "at": at, "leave_out": leave_out}
 
     async def left(cap: float | None, category: UsageCategory, **only: Any) -> float:
         if cap is None:
             return math.inf
-        return cap - await total(session, category=category, **own, **only)
+        return cap * (1 - reserve) - await total(session, category=category, **own, **only)
 
     return Remaining(
         calls=await left(caps.calls, UsageCategory.CALLS, kinds=PHONE_KINDS),
@@ -205,10 +206,10 @@ async def remaining(
             None if caps.minutes is None else caps.minutes * 60, UsageCategory.SECONDS, kinds=PHONE_KINDS
         ),
         usd=await left(caps.usd, UsageCategory.USD),
-        global_calls=limit(get_settings().global_daily_calls)
+        global_calls=limit(get_settings().global_daily_calls) * (1 - reserve)
         - await total(session, category=UsageCategory.CALLS, at=at, kinds=PHONE_KINDS, leave_out=leave_out),
         pool_usd=min(
-            (await pool_limits(session))[pool]
+            (await pool_limits(session))[pool] * (1 - reserve)
             - await total(session, category=UsageCategory.USD, at=at, pool=pool, leave_out=leave_out),
             await lifetime_cap(session) - await lifetime_spent(session, leave_out=leave_out),
         ),

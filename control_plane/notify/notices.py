@@ -122,15 +122,32 @@ _DAILY = {
     "USER_CAP_USD": "your spending limit for today is reached",
     "USER_CAP_TARGETS": "you have called as many different people as allowed today",
     "SELF_CAP": "the calls to your own phone are used up for today",
-    "GLOBAL_POOL_EXHAUSTED": "the platform's calls for today are used up",
+    "GLOBAL_POOL_EXHAUSTED": "Voxa has no calls left for today",
 }
 _RESET = "The limits start again at midnight Indian time, and the Usage page shows them."
 
 
-def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
+def _from(now: Any, at: Any, tz: str | None) -> str:
+    """``tomorrow from 10:00``, or the day."""
+    try:
+        zone = ZoneInfo(tz or get_settings().default_timezone)
+        start, today = (datetime.fromisoformat(value).astimezone(zone) for value in (at, now))
+    except (TypeError, ValueError, KeyError, OSError, OverflowError):
+        return "later"
+    day = "tomorrow" if (start.date() - today.date()).days == 1 else f"on {start.day} {start:%b}"
+    return f"{day} from {start:%H:%M}"
+
+
+def _cap(p: dict[str, Any], tz: str | None) -> Notice:
     codes = p.get("reasons")
     said = [_DAILY[code] for code in (codes if isinstance(codes, list) else []) if code in _DAILY]
     which = "; ".join(said) or "a usage limit is reached"
+    if type(count := p.get("count")) is int and count > 0:
+        calls = f"{count} call{'s' if count > 1 else ''}{f' of “{p["list"]}”' if p.get('list') else ''}"
+        on = _from(p.get("at"), p.get("continues_at"), p.get("tz") or tz)
+        return Notice(
+            "Daily limit reached", f"{calls} continue{'' if count > 1 else 's'} {on}, because {which}."
+        )
     return Notice("Usage limit reached", f"{which[0].upper()}{which[1:]}. {_RESET}")
 
 

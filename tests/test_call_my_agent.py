@@ -13,9 +13,11 @@ from control_plane.db.models import (
 )
 from control_plane.briefs.wording import ANSWERING
 from control_plane.leads import service as leads
+from control_plane.metering import pools
 from control_plane.services import open_line, routing
 from control_plane.tenancy import with_scope
 from control_plane.db.session import session_scope
+from core.config.enums import UsagePool
 from core.config.schemas import AgentConfig, ProviderChain
 from core.config.settings import get_settings
 from tests.compliance_world import clean_slate, roomy
@@ -157,6 +159,25 @@ async def test_an_agent_that_cannot_answer_leaves_it_to_the_assistant(client, mo
         with signed_in(person):
             shown = (await client.get(f"{API}/personal/inbound")).json()
         assert shown["unavailable"] is True
+
+
+async def test_calls_to_my_agent_leave_what_reminders_need(client, monkeypatch):
+    """A caller ID can be forged, so others could make these calls too."""
+    monkeypatch.setattr(get_settings(), "self_daily_minutes", 20)
+    monkeypatch.setattr(get_settings(), "max_call_seconds", 300)
+    person, phone, agent_id, assistant = await owner()
+    number, reached = await did(), []
+    for _ in range(4):
+        ringing = await ring(client, number, phone)
+        reached.append((await call_of(ringing)).agent_id)
+        await end(client, ringing, 300)
+    assert reached == [agent_id, agent_id, assistant, assistant]
+    with with_scope(person.workspace_id):
+        async with session_scope() as session:
+            left = await pools.remaining(
+                session, workspace_id=person.workspace_id, pool=UsagePool.SELF, at=datetime.now(UTC)
+            )
+    assert left.seconds == 600
 
 
 @pytest.mark.parametrize("state", [{"verified": False}, {"cooling": True}])

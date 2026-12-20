@@ -68,9 +68,9 @@ _USED_UP: dict[str, Fallback] = {"GLOBAL_POOL_EXHAUSTED": "platform_limit", "USE
 #: Instead of ``no_model`` when the day's budget is used up.
 _LIMITS: dict[Fallback | None, dict[OwnerLanguage, str]] = {
     "platform_limit": {
-        "en": "No AI wrote this: the platform's AI budget for today is used up. It is the standard script for your kind "
+        "en": "No AI wrote this: Voxa's AI budget for today is used up. It is the standard script for your kind "
         "of business. Have it written with AI tomorrow, or change what does not fit.",
-        "hi": "इसे AI ने नहीं लिखा: प्लेटफ़ॉर्म का आज का AI बजट ख़त्म हो गया है। यह आपके काम के लिए हमारी सामान्य स्क्रिप्ट है। "
+        "hi": "इसे AI ने नहीं लिखा: Voxa का आज का AI बजट ख़त्म हो गया है। यह आपके काम के लिए हमारी सामान्य स्क्रिप्ट है। "
         "कल इसे AI से लिखवाएँ, या जो ठीक न लगे वह बदल लें।",
     },
     "your_limit": {

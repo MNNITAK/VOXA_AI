@@ -127,6 +127,17 @@ def in_hours(brief: CallBrief, at: datetime) -> datetime:
     return at
 
 
+def next_day(brief: CallBrief, at: datetime) -> datetime:
+    """When a call goes on that a daily limit stopped, the limits starting again ``at``
+    midnight. Without hours of its own it keeps to calling hours, on any phone."""
+    schedule = schedule_of(brief)
+    if schedule.window is None:
+        at = into_window(
+            at, *parse_window(get_settings().calling_window), brief.target_timezone or schedule.timezone
+        )
+    return in_hours(brief, at)
+
+
 def has_lapsed(brief: CallBrief, at: datetime) -> bool:
     return brief.expires_at is not None and at > brief.expires_at
 
@@ -426,6 +437,7 @@ __all__ = [
     "in_hours",
     "is_latest",
     "is_personal",
+    "next_day",
     "retry_policy",
     "schedule_of",
     "settle",

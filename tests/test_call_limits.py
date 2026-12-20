@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from control_plane.builder import draft
 from control_plane.compliance import gate as real
 from control_plane.compliance.gate import Decision, ReasonCode
-from control_plane.db.models import Agent, Call, CallBrief, Event
+from control_plane.db.models import Agent, Call, CallBrief, Campaign, Event
 from control_plane.metering import llm
 from control_plane.notify import notices
 from control_plane.scheduler import dialer
@@ -62,6 +62,63 @@ async def test_only_a_call_with_a_window_moves_into_the_next_days_window(monkeyp
     brief = await brief_of(brief_id)
     assert brief.status == "scheduled"
     assert brief.next_attempt_at.astimezone(IST) == MIDNIGHT + timedelta(hours=10, minutes=30)
+
+
+@pytest.mark.parametrize("own_phone", [False, True])
+@pytest.mark.parametrize("campaign", [True, False])
+async def test_a_list_goes_on_the_next_morning_and_says_so_once(monkeypatch, clock, campaign, own_phone):  # noqa: F811
+    place = await make_workspace()
+    gate(monkeypatch, Decision("defer", (ReasonCode.USER_CAP_CALLS,), retry_at=MIDNIGHT))
+    values = {"created_by": "api:launch", "priority": 100}
+    if campaign:
+        (listed,) = await add(Campaign(workspace_id=place[0], agent_id=place[1], name="Fee reminders"))
+        values = {"campaign_id": listed}
+    ids = [await make_brief(place, kind="scheduled_intent", **values) for _ in range(3)]
+    if own_phone:
+        async with system_session() as session:
+            await session.execute(
+                update(CallBrief).where(CallBrief.id.in_(ids)).values(requested_purpose="personal_self")
+            )
+    single = await make_brief(place, kind="scheduled_intent", created_by="api:launch", priority=50)
+    for brief_id in [single, *([] if campaign else ids)]:  # as ``launch()`` makes them
+        phone = (await brief_of(brief_id)).target_phone
+        await add(Call(
+            workspace_id=place[0], agent_id=place[1], brief_id=brief_id, direction="outbound", status="queued",
+            phone_number=phone,
+        ))
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        assert fake.sip_requests == []
+    for brief_id in ids:
+        brief = await brief_of(brief_id)
+        assert brief.status == "scheduled" and brief.next_attempt_at.astimezone(IST) == MIDNIGHT + timedelta(hours=9)
+    assert (await brief_of(single)).status == "failed"
+    async with system_session() as session:
+        events = (await session.execute(
+            select(Event).where(Event.workspace_id == place[0], Event.type == "usage.cap_reached")
+        )).scalars().all()
+    (event,) = events
+    said = notices.notice_for(event, "Asia/Kolkata")
+    assert "3 calls" in said.body and "continue tomorrow from 09:00" in said.body and "calls for today" in said.body
+    assert ("Fee reminders" in said.body) == campaign
+
+
+async def test_the_gate_leaves_the_notice_about_a_list_to_the_dialer(mine, monkeypatch):
+    person, phone, agent_id = mine
+    monkeypatch.setattr(get_settings(), "self_daily_usd", 0.0)
+    (listed,) = await add(Campaign(workspace_id=person.workspace_id, agent_id=agent_id, name="Mine"))
+    place = (person.workspace_id, agent_id)
+    brief_id = await make_brief(
+        place, kind="scheduled_intent", campaign_id=listed, target_phone=phone, at=datetime.now(timezone.utc)
+    )
+    with with_scope(person.workspace_id), fake_telephony():
+        claim = await fire_now(brief_id)
+    assert claim.status == "deferred" and 9 <= claim.retry_at.astimezone(IST).hour < 21
+    async with system_session() as session:
+        (event,) = (await session.execute(
+            select(Event).where(Event.workspace_id == person.workspace_id, Event.type == "usage.cap_reached")
+        )).scalars()
+        assert event.payload["count"] == 1
 
 
 async def test_asking_early_for_a_planned_call_leaves_the_plan(monkeypatch, clock):  # noqa: F811
@@ -134,7 +191,8 @@ async def test_launching_a_call_over_the_limit_says_which_and_until_when(client,
             await fire_now(brief_id)
             assert fake.sip_requests == []
         shown = (await client.get(f"{API}/calls/{made['id']}")).json()
-        assert shown["status"] == "failed" and shown["error"].startswith("not called: daily limit reached")
+        assert shown["status"] == "failed" and shown["error"].startswith("Not called: daily limit reached.")
+        assert "USER_CAP" not in shown["error"]
         assert (shown["why"]["kind"], shown["why"]["limits"][0]["meter"]) == ("refused", "usd")
         assert (await client.get(f"{API}/briefs/{brief_id}")).json()["why"]["codes"] == ["USER_CAP_USD"]
         used = (await client.get(f"{API}/usage")).json()["classes"]

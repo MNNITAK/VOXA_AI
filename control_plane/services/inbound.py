@@ -153,6 +153,7 @@ async def _answer(
         caller=caller,
         per_caller=routing.UNVERIFIED_PER_DAY if route.on_platform else None,
         pool=UsagePool.SELF if route.kind == "demo" else None,
+        reserve=get_settings().self_reserve if route.kind == "demo" else 0.0,
         allowance=(lambda: open_line.allowance(session, route.line, caller, now)) if route.line else None,
     )
     if not admission:
