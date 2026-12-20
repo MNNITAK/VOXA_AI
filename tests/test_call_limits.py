@@ -191,7 +191,8 @@ async def test_launching_a_call_over_the_limit_says_which_and_until_when(client,
             await fire_now(brief_id)
             assert fake.sip_requests == []
         shown = (await client.get(f"{API}/calls/{made['id']}")).json()
-        assert shown["status"] == "failed" and shown["error"].startswith("not called: daily limit reached")
+        assert shown["status"] == "failed" and shown["error"].startswith("Not called: daily limit reached.")
+        assert "USER_CAP" not in shown["error"]
         assert (shown["why"]["kind"], shown["why"]["limits"][0]["meter"]) == ("refused", "usd")
         assert (await client.get(f"{API}/briefs/{brief_id}")).json()["why"]["codes"] == ["USER_CAP_USD"]
         used = (await client.get(f"{API}/usage")).json()["classes"]

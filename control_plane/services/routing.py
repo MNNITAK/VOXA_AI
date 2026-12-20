@@ -209,8 +209,8 @@ def info_agent() -> AgentConfig:
         goal="Tell the caller briefly what Voxa is and how to sign up.",
         system_prompt=(
             "Voxa is a voice assistant that makes and takes phone calls for its users: reminders, wake-up calls, and "
-            "calls to their customers. It is in a closed beta. People sign up on the Voxa website with a Google "
-            "account and verify their phone number there; after that this number reaches their own assistant."
+            "calls to their customers. It is free to use and works with Indian (+91) phone numbers. People sign up on "
+            "the Voxa website with a Google account and verify their phone number there; after that this number reaches their own assistant."
         ),
         conversation_instructions=(
             "You know nothing about the caller, and nothing about any user of Voxa or why somebody may have called "

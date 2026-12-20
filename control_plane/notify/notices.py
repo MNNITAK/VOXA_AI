@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from control_plane.compliance.words import why_not
 from control_plane.db.models import Event
 from control_plane.events.types import EventType
 from control_plane.personal.overnight.outcomes import language_of, say
@@ -121,7 +122,7 @@ _DAILY = {
     "USER_CAP_USD": "your spending limit for today is reached",
     "USER_CAP_TARGETS": "you have called as many different people as allowed today",
     "SELF_CAP": "the calls to your own phone are used up for today",
-    "GLOBAL_POOL_EXHAUSTED": "the platform's calls for today are used up",
+    "GLOBAL_POOL_EXHAUSTED": "Voxa has no calls left for today",
 }
 _RESET = "The limits start again at midnight Indian time, and the Usage page shows them."
 
@@ -189,11 +190,9 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     if rang_late or code in ("MAX_ATTEMPTS", "NO_ANSWER", "BUSY", "DECLINED"):
         rang = f"rang {tries} times" if type(tries) is int and tries > 1 else "rang"
         return Notice(f"You missed your {what}", f"{of} {rang}, but nobody picked up.")
-    reason = {
-        "MISSED": "our system was late, and it does not ring more than 15 minutes after its time",
-        **_DAILY,
-    }.get(code, code.replace("_", " ").lower())
-    return Notice(f"Your {what} did not happen", f"{of} could not be made: {reason}.")
+    known = {"MISSED": "our system was late, and it does not ring more than 15 minutes after its time", **_DAILY}
+    reason = f": {known[code]}." if code in known else f". {why_not((code,))}"
+    return Notice(f"Your {what} did not happen", f"{of} could not be made{reason}")
 
 
 def _claim(p: dict[str, Any], tz: str | None) -> Notice:

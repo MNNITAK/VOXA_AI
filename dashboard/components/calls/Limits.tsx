@@ -24,12 +24,12 @@ export function useWhyLines() {
   const format = useFormatter();
   const at = (iso: string) => format.dateTime(new Date(iso), { dateStyle: "medium", timeStyle: "short" });
   return (why: Why) => {
-    // A code without words here still gets a sentence, and shows itself.
+    // A code without words here still gets a sentence.
     const known = why.codes.filter((code) => t.has(`reasons.${code}` as "reasons.BUSY"));
     return {
       reasons: known.length
         ? known.map((code) => t(`reasons.${code}` as "reasons.BUSY"))
-        : [t("reasons.other", { code: why.codes.join(", ") })],
+        : [t("reasons.other")],
       limits: why.limits.map((x) =>
         l("used", {
           meter: l(`meters.${x.meter}`), used: amount(x.meter, x.used), limit: amount(x.meter, x.limit),

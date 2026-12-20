@@ -4,6 +4,20 @@ Newest first.
 
 ## Unreleased
 
+### Changed (launch wording)
+- Nothing that users see or hear calls Voxa a beta or a sandbox: it is free to use, with +91
+  numbers only. The landing page no longer offers transfers or a choice of phone numbers.
+- First steps, on the home page and at `/first-steps`: verify the phone, set a PIN, make an
+  agent, be called by it. Where other people cannot be called yet, one sentence says what it needs.
+- A call that was refused says why in plain words (`compliance/words.py`) instead of reason codes.
+  `calls.error` has the sentence; `ended_reason`, the briefs and the audit keep the codes.
+- The last step of the guided first agent calls the user's verified phone, not a typed number.
+- `tests/test_new_user.py` walks a new, unapproved account through all of it with the default limits.
+
+### Added (terms and privacy)
+- `/legal/terms` and `/legal/privacy`, in English and Hindi, linked from sign-in, the landing page and
+  `/legal`. Contact from `LEGAL_CONTACT_EMAIL` (dashboard), else "the person who runs this site".
+
 ### Added (call my agent, B8)
 - "When I call the Voxa number, who answers?": the personal assistant, or one of your business agents
   (agent page, assistant settings, `GET/PUT /personal/inbound`). The agent treats you like a customer:
@@ -15,7 +29,7 @@ Newest first.
 - Migration 0043: `user_profile.inbound_agent_id`.
 
 ### Fixed (calls over a daily limit)
-- A call stopped by a daily limit no longer rings at midnight. It ends as "not called: daily limit
+- A call stopped by a daily limit no longer rings at midnight. It ends as "Not called: daily limit
   reached" and its owner is told. A call with calling hours moves into those of the next day, and a
   list or campaign goes on then too, between 9 and 21; one notice says how many calls wait and from when.
 - Calls to your own business agent use at most half of the `self` budget (`SELF_RESERVE`), so reminders

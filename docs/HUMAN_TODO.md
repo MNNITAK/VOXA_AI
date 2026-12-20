@@ -255,9 +255,12 @@ connector shows as "not set up" and nothing else is affected.
 
 - [ ] DLT/TRAI registration before any promotional calling to third parties.
 - [ ] Privacy policy and consent wording review.
-- [ ] **Text for `/legal`.** Anyone can open it; it now says nothing is published yet.
-      Send Claude the terms of use, the privacy policy (what is stored, for how long,
-      which outside services process calls) and a contact address for requests.
+- [ ] **Read `/legal/terms` and `/legal/privacy`.** They are a DRAFT written from what the code does,
+      not legal advice; have them checked by someone who knows Indian law. They are public once
+      deployed. Set `LEGAL_CONTACT_EMAIL` for the dashboard (on Vercel too); until then they say
+      "contact the person who runs this site". Account deletion is by hand, so someone must read
+      that mailbox. If you change the retention or backup days, change the privacy text too.
+      Agents still say "This call may be recorded" although no audio is saved: decide if that stays.
 
 ## Optional
 

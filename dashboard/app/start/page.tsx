@@ -25,7 +25,7 @@ const manrope = localFont({
 export const metadata: Metadata = {
   title: "VOXA AI — Give your business an AI employee",
   description:
-    "Create your own AI calling agent in minutes. Describe your business, listen to it talk, put it on a phone number. No developer required.",
+    "Create your own AI calling agent in minutes. Describe your business, listen to it talk, and let it call your phone. No developer required.",
 };
 
 export default function LandingPage() {

@@ -3,9 +3,9 @@ import { useTranslations } from "next-intl";
 
 import { cx } from "@/components/ui";
 
-/** "+91 numbers only in this beta", wherever a phone number matters. */
-export function BetaNumberNotice({ className }: { className?: string }) {
-  const t = useTranslations("beta");
+/** "+91 numbers only", wherever a phone number matters. */
+export function IndianNumberNotice({ className }: { className?: string }) {
+  const t = useTranslations("indianNumbers");
   return (
     <p
       className={cx(
@@ -15,8 +15,8 @@ export function BetaNumberNotice({ className }: { className?: string }) {
     >
       <Phone aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--info)]" />
       <span>
-        <strong className="font-medium text-[var(--text)]">{t("numbersTitle")}.</strong>{" "}
-        {t("numbersBody")}
+        <strong className="font-medium text-[var(--text)]">{t("title")}.</strong>{" "}
+        {t("body")}
       </span>
     </p>
   );

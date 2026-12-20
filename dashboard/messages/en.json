@@ -71,10 +71,10 @@
     "stt_backup_not_for_language": "Speech recognition has no backup: only {provider} is available, because Deepgram does not cover {language}. If it fails during a call, the agent apologises and hangs up.",
     "stt_backup_off": "Speech recognition has no backup: only {provider} is available, because Deepgram is switched off for this agent. If it fails during a call, the agent apologises and hangs up."
   },
-  "beta": {
-    "numbersTitle": "+91 numbers only in this beta",
-    "numbersBody": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",
-    "numberWarning": "This beta is for +91 numbers only. Calls to other countries may be refused."
+  "indianNumbers": {
+    "title": "+91 numbers only",
+    "body": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",
+    "warning": "Voxa calls +91 numbers only. Calls to other countries are refused."
   },
   "time": {
     "shownIn": "Times are in your browser's time zone, {zone}."
@@ -99,47 +99,56 @@
         "c": "Transcripts, summaries and contacts after each call"
       },
       "businessCta": "Open your agents",
-      "ready": "Ready to try",
-      "coming": "Being built"
+      "ready": "Ready to use",
+      "personalCta": "Open your assistant"
     },
     "start": {
-      "title": "Get started",
-      "subtitle": "Two steps you can do right now, in about five minutes",
+      "title": "First steps",
+      "subtitle": "Four steps, about five minutes",
+      "description": "From a new account to your phone ringing.",
       "progress": "{done} of {total} done",
       "hide": "Hide",
+      "show": "First steps",
       "done": "Done",
-      "agentTitle": "Create an agent",
-      "agentBody": "Pick a kind of business and answer a few questions. Invented details are fine.",
-      "agentCta": "Create an agent",
-      "talkTitle": "Talk to it in your browser",
-      "talkBody": "Uses your microphone. No phone needed. Interrupt it, change language, ask it something odd.",
-      "talkCta": "Start talking",
-      "talkWait": "Create an agent first",
-      "talkNotReady": "Not available: your agents have no working voice service",
-      "soonTitle": "Next in the beta",
       "phoneTitle": "Verify your phone",
-      "phoneBody": "A short call reads you a code. After that the assistant knows you when you ring.",
-      "demoTitle": "Run the business self-demo",
-      "demoBody": "Your agent calls your own phone and you play the customer."
+      "phoneBody": "A short call reads you a code. After that, reminders and your agents can ring this phone.",
+      "phoneCta": "Verify phone",
+      "pinTitle": "Set your PIN",
+      "pinBody": "You type it on the keypad when you call your assistant, so that nobody else can hear your notes.",
+      "pinCta": "Set PIN",
+      "agentTitle": "Make an agent",
+      "agentBody": "Pick a kind of business and answer a few questions. Invented details are fine.",
+      "agentCta": "Make an agent",
+      "talkCta": "Try it in the browser",
+      "callTitle": "Get a call from it",
+      "callBody": "Your agent calls your own phone and you play the customer. You can also call your own agent: let it answer when you ring the Voxa number.",
+      "callCta": "Call my phone",
+      "callInCta": "Call it yourself",
+      "callNeedsPhone": "Verify your phone first",
+      "callNeedsAgent": "Make an agent first",
+      "callNotReady": "Not available right now: the voice service for your agents is not working",
+      "calling": "Calling {number}. Pick up!",
+      "others": "To call other people, your workspace needs Voxa’s approval. Everything with your own phone works without it.",
+      "failed": "That did not work. Please try again."
     },
     "overviewFailed": "Could not load your workspace"
   },
   "usage": {
-    "description": "What you have used today and what the beta allows.",
-    "notBuiltTitle": "Limits are not shown yet",
-    "notBuiltBody": "Daily limits for calls, minutes and spending are still being built. The figures below are your recorded calls, not a limit.",
+    "description": "What you have used today, and your daily limits.",
+    "notBuiltTitle": "Your limits cannot be shown",
+    "notBuiltBody": "The figures below are your recorded calls, not a limit.",
     "activityTitle": "Your recorded activity",
     "callsToday": "Calls today",
     "calls7": "Calls, last 7 days",
     "minutes7": "Minutes, last 7 days",
     "cost7": "Cost, last 7 days",
-    "costNote": "Estimated provider cost. The beta does not charge you.",
+    "costNote": "Estimated provider cost. Voxa is free to use: you are not charged.",
     "noCalls": "No calls in the last seven days. Figures appear after your first call.",
     "paused": "All dialling is paused by the platform. Your limits are not the cause.",
     "resets": "Limits reset at {time}.",
     "trust": {
-      "sandbox": "Sandbox: calls to your own verified phone",
-      "approved": "Approved: calls to other people allowed",
+      "sandbox": "Calls to your own verified phone",
+      "approved": "Calls to other people allowed",
       "suspended": "Suspended"
     },
     "classes": {
@@ -148,9 +157,13 @@
       "sandbox": "Trying things out",
       "sandboxHint": "Browser calls, agent drafts and quality checks",
       "third_party": "Calls to other people",
-      "third_partyHint": "Needs an approved workspace"
+      "third_partyHint": "Start once Voxa has approved your workspace"
     },
-    "meters": { "calls": "Calls", "minutes": "Minutes", "usd": "Spending" },
+    "meters": {
+      "calls": "Calls",
+      "minutes": "Minutes",
+      "usd": "Spending"
+    },
     "of": "{used} of {limit}",
     "noLimit": "{used}, no limit"
   },
@@ -204,12 +217,17 @@
       "description": "Deployment status and the configuration this platform needs to place calls."
     }
   },
-  "providerTabs": { "label": "Providers and keys", "providers": "Providers", "credentials": "Keys" },
+  "providerTabs": {
+    "label": "Providers and keys",
+    "providers": "Providers",
+    "credentials": "Keys"
+  },
   "auth": {
     "signInTitle": "Sign in to Voxa AI",
     "signInBody": "Use your Google account. New here? The same button creates your workspace.",
     "about": "What is Voxa AI?",
-    "legal": "Terms and privacy"
+    "legal": "Terms of use",
+    "privacy": "Privacy"
   },
   "signupRefused": {
     "closed": {
@@ -225,19 +243,149 @@
   },
   "legal": {
     "title": "Terms and privacy",
-    "status": "Not published yet",
-    "intro": "Voxa AI does not have published terms of use or a privacy policy yet. They will appear on this page when they are ready.",
-    "meanwhile": "Until then, please know:",
+    "intro": "How Voxa AI may be used, and what happens to your data, in plain words.",
     "points": {
-      "a": "This is a beta for trying the product. Do not enter confidential information or real customer data.",
+      "a": "Do not enter confidential information or real customer data.",
       "b": "You talk to an AI. Speech and text are processed by outside speech and language services.",
       "c": "Transcripts are saved in your workspace. No audio is kept.",
       "d": "An AI writes a summary of each call and picks out details the caller gives, such as a name or a reason for calling. Both are saved with the contact.",
-      "e": "Exporting your data and deleting your account yourself are not available yet."
+      "e": "There is no button yet to export your data or delete your account. Ask through the contact below."
     },
     "contactTitle": "Contact",
-    "contactBody": "An address for questions and requests about your data will be added here.",
-    "back": "Back to the start"
+    "back": "Back to the start",
+    "contactEmail": "For questions, or to have data or your account deleted, write to {email}.",
+    "contactNone": "For questions, or to have data or your account deleted, contact the person who runs this site.",
+    "terms": {
+      "title": "Terms of use",
+      "intro": "The rules for using Voxa AI, in plain words.",
+      "sections": [
+        {
+          "title": "What Voxa is",
+          "points": [
+            "Voxa AI lets you make AI agents that talk by phone or in the browser, and gives you a personal assistant for reminders, wake-up calls, notes and tasks.",
+            "It is free to use. Daily limits on calls, minutes and spending apply, and the Usage page shows yours.",
+            "Phone calls work with Indian (+91) numbers only."
+          ]
+        },
+        {
+          "title": "Your account",
+          "points": [
+            "You sign in with Google. Each person gets one workspace of their own.",
+            "Keep your PIN to yourself. It protects your notes, tasks and connected accounts when you call.",
+            "Verify only a phone number that is yours."
+          ]
+        },
+        {
+          "title": "Calling other people",
+          "points": [
+            "Your agents can call your own verified phone straight away. Calls to other people need the workspace to be approved first.",
+            "Call only people who agreed to be called, or whom the law allows you to call. You are responsible for what your agents say and for the numbers you enter.",
+            "Calls to other people start by saying that an AI is speaking.",
+            "Someone who asks not to be called again goes on a do-not-call list, and Voxa then refuses to call them."
+          ]
+        },
+        {
+          "title": "What is not allowed",
+          "points": [
+            "Spam, fraud, threats, harassment, or pretending to be a person or company you do not represent.",
+            "Getting around limits, approval or the do-not-call list.",
+            "Entering other people's confidential information without their permission."
+          ]
+        },
+        {
+          "title": "What you can rely on",
+          "points": [
+            "An AI can mishear, misunderstand or say something wrong. Check important details yourself.",
+            "Calls can fail or come late. Do not rely on Voxa alone for medicine, safety or emergencies. For an emergency, call 112 yourself."
+          ]
+        },
+        {
+          "title": "Ending it",
+          "points": [
+            "You can stop using Voxa at any time. The privacy page says how to have your account deleted.",
+            "A workspace that breaks these rules can be suspended. It then makes no calls."
+          ]
+        }
+      ]
+    },
+    "privacy": {
+      "title": "Privacy",
+      "intro": "What Voxa AI stores about you and the people your agents talk to, and what you can do about it.",
+      "sections": [
+        {
+          "title": "What is stored",
+          "points": [
+            "From your Google sign-in: your name, your email address and an account id. Voxa never sees your Google password.",
+            "Your phone numbers, and your PIN only in a scrambled form that cannot be read back.",
+            "What you enter: agents, contacts, notes, tasks, reminders, and the documents and web pages you give an agent.",
+            "For each call: the phone number, times, length, cost, the transcript, and a summary an AI writes, with details the caller gave, such as a name or a reason for calling. The transcript of a call that speaks a verification code is not kept.",
+            "For each action an agent takes in a connected account: what was done and when."
+          ]
+        },
+        {
+          "title": "Call audio",
+          "points": [
+            "Audio is passed on live, so that speech can be turned into text and the agent can answer. Voxa does not save a recording.",
+            "An agent may say that the call may be recorded. What Voxa keeps is the written transcript, and technical measurements such as loudness over time."
+          ]
+        },
+        {
+          "title": "Who else processes it",
+          "points": [
+            "Voxa uses outside companies. Each gets what its part needs, and has its own rules about keeping it:",
+            "Sign-in: the Google account and the sign-in service.",
+            "Phone and live audio: the phone company and the service that carries the audio.",
+            "Speech and language: services that turn speech into text and text into speech, and AI language models, which read the conversation and the instructions of the agent.",
+            "Hosting: the companies whose servers run this site and its database.",
+            "Messages: the email service or Telegram, if you get notifications there.",
+            "The people who run this site can reach the stored data in order to operate it."
+          ]
+        },
+        {
+          "title": "Connected accounts",
+          "points": [
+            "If you connect an account, such as Google Calendar, Contacts, Gmail or Sheets, Voxa uses it only for the actions you allow.",
+            "The access is stored encrypted. Disconnecting deletes it here. To withdraw Google's permission as well, remove Voxa in your Google account under third-party access."
+          ]
+        },
+        {
+          "title": "How long it is kept",
+          "points": [
+            "Calls, transcripts, summaries, contacts, notes and tasks stay until they are deleted. They do not expire by themselves.",
+            "Internal event records, which can hold phone numbers and call summaries, are deleted after 90 days, receipts from outside services after 180 days, and finished background jobs after 30 days, unless the people who run this site set other periods.",
+            "Nightly backups on the server are deleted after about 14 days unless set otherwise, but the newest three are always kept. Deleted data can stay in a backup until then."
+          ]
+        },
+        {
+          "title": "Deleting things yourself",
+          "points": [
+            "You can delete contacts, notes, tasks, phone numbers, knowledge documents and connected accounts in the dashboard.",
+            "Deleting a contact does not delete the transcripts of past calls. There is no button for those yet. An agent that has made calls is switched off instead of deleted, and your personal assistant cannot be deleted."
+          ]
+        },
+        {
+          "title": "Deleting your account",
+          "points": [
+            "There is no button for this yet: it is done by hand when you ask. Use the contact below and write from the email address you sign in with.",
+            "The do-not-call list and the record of why calls were allowed or refused may be kept, so that people who asked not to be called are not called again."
+          ]
+        },
+        {
+          "title": "If an agent called you",
+          "points": [
+            "The person or business behind the agent decides why you were called. Tell the agent that you do not want more calls, and the number goes on the do-not-call list.",
+            "To have a transcript deleted, ask them, or use the contact below."
+          ]
+        },
+        {
+          "title": "Cookies",
+          "points": [
+            "The site uses cookies to keep you signed in, to remember your language, and to connect accounts safely. There are no advertising cookies."
+          ]
+        }
+      ]
+    },
+    "inShort": "In short:"
   },
   "errors": {
     "notFoundTitle": "Page not found",

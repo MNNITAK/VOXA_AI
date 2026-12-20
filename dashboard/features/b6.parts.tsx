@@ -197,7 +197,7 @@ export function StatusBadge({ status }: { status: Status }) {
   return <Badge tone={STATUS_TONE[status]}>{t(`statuses.${status}`)}</Badge>;
 }
 
-/** What the test phase allows, before anybody wonders why a phone did not ring. */
+/** Whom the agents may call, before anybody wonders why a phone did not ring. */
 export function TestPhaseNotice() {
   const t = useTranslations("b6");
   const { data } = useAsync(() => api.usage.get(), []);
