@@ -15,8 +15,8 @@ NAME = "confirm_action"
 CONFIG = ToolConfig(
     name=NAME,
     description=(
-        "Finish the action that is waiting for the caller's yes or no. The platform itself asks for it, aloud, "
-        "after you call a tool that changes something. Never ask for it yourself: call the tool straight away."
+        "Use after the caller's yes or no. The platform asks them itself when you call a tool that changes "
+        "something. Never ask to confirm: call the tool straight away."
     ),
     # Longer than both requests it makes (worker.bridge: 5 s to judge the answer,
     # 14 s to act on it), so that a slow action still reports its outcome.

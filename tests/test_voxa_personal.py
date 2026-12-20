@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,7 +14,12 @@ from control_plane.db.models import Agent, Call, CallBrief, Note, Task, ToolPoli
 from control_plane.db.session import session_scope
 from control_plane.personal import reminders
 from control_plane.scheduler.dialer import Dialer
+from control_plane.services import plans
+from control_plane.services.bootstrap import assistant_config
 from control_plane.sim import fake_telephony
+from core.config.prompt import build_system_prompt
+from core.config.schemas import AgentConfig
+from core.engine.tools import ToolExecutionContext, ToolRegistry
 from core.utils.clock import FakeClock
 from tests.calls import park_other_dials
 from tests.compliance_world import clean_slate, roomy
@@ -282,6 +288,49 @@ async def test_a_stranger_gets_none_of_it():
                 ("reminder.create", {"text": "x", "when": "tomorrow at 7 am"}),
             ):
                 assert (await run(client, call, tool, args))["status"] == "denied"
+
+
+async def test_the_assistants_prompt_and_tools_stay_small():
+    """They are sent on every turn, and Groq allows 7,000 tokens a minute. They were 8,259 characters."""
+    person = await ready_person()
+    async with system_session() as session:
+        own = await session.scalar(
+            select(UserProfile.personal_agent_id).where(UserProfile.user_id == person.user_id)
+        )
+        await session.execute(update(Agent).where(Agent.id == own).values(config=assistant_config()))
+    call_id, _ = await call_of(person, agent_id=own)
+    with scoped(person):
+        async with session_scope() as session:
+            config = AgentConfig.model_validate(assistant_config())
+            config = await plans.compile_config(session, await session.get(Call, call_id), config)
+    schemas = ToolRegistry(config.tools, ToolExecutionContext(call_id="x")).schemas()
+    assert {s["name"] for s in schemas} == {
+        "note_add", "note_search", "task_add", "task_list", "task_complete", "reminder_create",
+        "reminder_cancel", "wakeup_create", "confirm_action",
+    }
+    size = len(build_system_prompt(config, direction="web")) + len(json.dumps(schemas))
+    assert size <= 8_259 / 2, size
+
+
+@pytest.mark.parametrize("ahead", ["in one minute", "ek minute baad"])
+async def test_a_reminder_for_the_next_minute_rings_on_time(monkeypatch, ahead):
+    await clean_slate()
+    roomy(monkeypatch)
+    person = await ready_person()
+    async with http_client() as client:
+        call = await call_of(person)
+        _, done = await run_confirmed(client, call, "reminder.create", {"text": "Call Arshad", "when": ahead})
+        assert done["status"] == "ok"
+    (brief,) = await rows(CallBrief, person)
+    assert timedelta(0) < brief.run_at - datetime.now(UTC) <= timedelta(minutes=2)
+    assert brief.next_attempt_at == brief.run_at
+    await park_other_dials()
+    async with system_session() as session:
+        await session.execute(update(CallBrief).where(CallBrief.id == brief.id).values(next_attempt_at=brief.run_at))
+    clock = FakeClock(brief.run_at)
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        assert fake.sip_requests == [brief.target_phone]
 
 
 async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(monkeypatch):

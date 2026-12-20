@@ -34,7 +34,7 @@ _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _TITLE = {**_TEXT, "maxLength": 200}
 _WHEN = {
     "type": "string", "minLength": 1, "maxLength": 200,
-    "description": "Exactly the words the caller used for the time. Never convert, complete or guess it.",
+    "description": "The caller's own words for the time, unchanged.",
 }
 _NOBODY = ToolResult(ok=False, content="This works only for the owner of the assistant.", error="no_user")
 
@@ -115,7 +115,7 @@ def _unclear(words: str, time: ParsedTime | None, facts: CallFacts) -> str | Non
 
 class AddNote(ConnectorTool):
     name = "note.add"
-    description = "Write down something the caller wants to keep. One note for each thing."
+    description = "Write down one thing the caller wants to keep."
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"text": _TEXT}, "required": ["text"]}
     returns_content = False
@@ -136,7 +136,7 @@ class AddNote(ConnectorTool):
 
 class SearchNotes(ConnectorTool):
     name = "note.search"
-    description = "Find what the caller asked to note down earlier. Search by the words it would contain."
+    description = "Find an earlier note by the words it would contain."
     tier = RiskTier.READ
     parameters = {"type": "object", "properties": {"query": _TITLE}, "required": ["query"]}
 
@@ -163,7 +163,7 @@ def _local(at: datetime, facts: CallFacts) -> datetime:
 class AddTask(ConnectorTool):
     name = "task.add"
     description = (
-        "Put something on the caller's to-do list. It does not call them: for that use reminder.create."
+        "Put something on the caller's to-do list. It does not call them."
     )
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"title": _TITLE, "due": _WHEN}, "required": ["title"]}
@@ -220,7 +220,7 @@ def _task_line(task: Any, facts: CallFacts) -> str:
 
 class CompleteTask(ConnectorTool):
     name = "task.complete"
-    description = "Tick off a task on the caller's list. Name it by its words."
+    description = "Tick off a task, named by its words."
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"title": _TITLE}, "required": ["title"]}
 
@@ -283,8 +283,7 @@ class _Timed(ConnectorTool):
 class CreateReminder(_Timed):
     name = "reminder.create"
     description = (
-        "Call the caller's own phone at a time and remind them of something. Use it at once when you know what "
-        "and when. Do not ask them to confirm: the platform does."
+        "Call the caller's phone at a time to remind them of something. Use it as soon as you know what and when."
     )
     parameters = {"type": "object", "properties": {"text": _TEXT, "when": _WHEN}, "required": ["text", "when"]}
     kind = "reminder"
@@ -306,8 +305,7 @@ class CreateReminder(_Timed):
 class CreateWakeup(_Timed):
     name = "wakeup.create"
     description = (
-        "Wake the caller with a call to their own phone. Use it at once when you know the time. Do not ask them "
-        "to confirm: the platform does."
+        "Wake the caller with a call to their phone. Use it as soon as you know the time."
     )
     parameters = {"type": "object", "properties": {"when": _WHEN}, "required": ["when"]}
     kind = "wakeup"
@@ -324,7 +322,7 @@ class CreateWakeup(_Timed):
 class CancelReminder(ConnectorTool):
     name = "reminder.cancel"
     description = (
-        "Cancel a reminder or wake-up call that the caller set. Name it by what it is about, or 'wake-up'."
+        "Cancel a reminder or wake-up call, named by what it is about, or 'wake-up'."
     )
     tier = RiskTier.WRITE
     parameters = {"type": "object", "properties": {"which": _TITLE}, "required": ["which"]}

@@ -483,6 +483,9 @@ class VoiceSettings:
 class LLMProvider(BaseProvider):
     """Large language model."""
 
+    #: ``generate`` takes ``response_format={"type": "json_object"}``.
+    supports_json_mode: bool = False
+
     @abc.abstractmethod
     async def generate(
         self,
