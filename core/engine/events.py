@@ -51,6 +51,8 @@ class EventType(StrEnum):
     TOOL_CALL_STARTED = "tool.started"
     TOOL_CALL_COMPLETED = "tool.completed"
     TOOL_CALL_FAILED = "tool.failed"
+    #: The caller has heard the whole sentence that asks them to confirm an action.
+    READBACK_DELIVERED = "tool.readback_delivered"
 
     # -- providers ---------------------------------------------------------
     PROVIDER_FAILOVER = "provider.failover"
@@ -69,6 +71,12 @@ class EventType(StrEnum):
     LATENCY_SAMPLE = "metrics.latency"
     USAGE_SAMPLE = "metrics.usage"
     SILENCE_TIMEOUT = "call.silence_timeout"
+    #: The callee picked up (outbound), or the first caller audio arrived.
+    CALL_ANSWERED = "call.answered"
+    #: A non-interruptible first message was played to its end (ARCHITECTURE §6.4).
+    DISCLOSURE_COMPLETED = "disclosure.completed"
+    #: PIN capture hit the engine's own time limit; the caller is heard again.
+    PIN_CAPTURE_EXPIRED = "pin_capture.expired"
     CALL_TRANSFERRED = "call.transferred"
     CALL_ENDED_BY_AGENT = "call.ended_by_agent"
 
@@ -77,7 +85,7 @@ class EventType(StrEnum):
 class Event:
     type: EventType
     #: Wall-clock epoch seconds - used for ordering in the dashboard timeline.
-    timestamp: float = field(default_factory=time.time)
+    timestamp: float = field(default_factory=lambda: time.time())
     data: dict[str, Any] = field(default_factory=dict)
     session_id: str = ""
 

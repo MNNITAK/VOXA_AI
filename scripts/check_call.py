@@ -1,6 +1,6 @@
 """Post-call diagnostic: did the turn-taking actually behave?
 
-Reads a finished call out of the database and answers the questions you would
+Reads a finished call out of the database (``DATABASE_URL``) and answers the questions you would
 otherwise squint at a transcript to guess at - was the agent interrupted before
 the caller could hear it, did a turn repeat words the previous turn already
 carried, where did the latency go.
@@ -18,17 +18,20 @@ Run::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
-import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.config.settings import REPO_ROOT
-from core.engine.turn import BargeInGate
+from sqlalchemy import select
 
-DB = REPO_ROOT / "data" / "voiceos.db"
+from control_plane.db.models import Call
+from control_plane.db.session import dispose_db, session_scope
+from control_plane.tenancy import system_scope
+from core.engine.turn import BargeInGate
 
 #: A turn that repeats this fraction of the previous turn's words is the
 #: fragmentation signature: one utterance split across two commits, so the
@@ -44,7 +47,7 @@ def _words(text: str) -> set[str]:
     return {w for w in text.lower().split() if len(w) > 2}
 
 
-def report(row: sqlite3.Row) -> bool:
+def report(row: dict[str, Any]) -> bool:
     """Print one call's verdict. Returns True if every check passed."""
     events = _load(row["events"])
     tr = _load(row["transcript"])
@@ -179,29 +182,32 @@ def report(row: sqlite3.Row) -> bool:
     return ok
 
 
+async def fetch(call_id: str | None, last: int) -> list[dict[str, Any]]:
+    """Newest first, whichever workspace: calls whose id starts with ``call_id``, else the ``last`` finished ones."""
+    query = select(Call.__table__).order_by(Call.started_at.desc().nulls_last())
+    if call_id:
+        query = query.where(Call.id.startswith(call_id, autoescape=True))
+    else:
+        query = query.where(Call.started_at.is_not(None), Call.ended_at.is_not(None)).limit(last)
+    with system_scope("scripts.check_call"):  # any workspace's call
+        async with session_scope() as session:
+            return [dict(row) for row in (await session.execute(query)).mappings()]
+
+
+async def _fetch_once(call_id: str | None, last: int) -> list[dict[str, Any]]:
+    try:
+        return await fetch(call_id, last)
+    finally:
+        await dispose_db()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Diagnose a finished call")
     parser.add_argument("--id", help="call id (prefix match)")
     parser.add_argument("--last", type=int, default=1, help="how many recent calls")
     args = parser.parse_args()
 
-    if not DB.exists():
-        raise SystemExit(f"no database at {DB}")
-
-    db = sqlite3.connect(DB)
-    db.row_factory = sqlite3.Row
-    if args.id:
-        rows = db.execute(
-            "select * from calls where id like ? order by started_at desc",
-            (f"{args.id}%",),
-        ).fetchall()
-    else:
-        rows = db.execute(
-            "select * from calls where events is not null "
-            "order by started_at desc limit ?",
-            (args.last,),
-        ).fetchall()
-
+    rows = asyncio.run(_fetch_once(args.id, args.last))
     if not rows:
         raise SystemExit("no matching call found (a call in progress has no events yet)")
 

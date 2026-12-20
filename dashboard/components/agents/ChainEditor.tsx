@@ -6,7 +6,8 @@
  * Renders a provider chain as an explicit primary → fallback → fallback stack,
  * because that vertical shape is the mental model operators already have. The
  * "Test chain" action runs every link against its real API and reports latency
- * per link, so a fallback can be proven *before* a live call depends on it.
+ * per link, so a fallback can be proven *before* a live call depends on it. It
+ * spends platform credit, so the API allows it for admins only.
  */
 
 import { AlertTriangle, ArrowDown, Check, FlaskConical, Plus, Sparkles, Trash2, X } from "lucide-react";
@@ -14,6 +15,7 @@ import { useState } from "react";
 
 import { Badge, Button, Field, Input, Select, Spinner, cx, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useSession } from "@/lib/session";
 import type { ChainTestResult, ProviderChain, ProviderInfo } from "@/lib/types";
 
 const ROLE_LABEL = (index: number) => (index === 0 ? "Primary" : `Fallback ${index}`);
@@ -34,6 +36,7 @@ export function ChainEditor({
   recommended?: string[];
 }) {
   const toast = useToast();
+  const { isAdmin } = useSession();
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<ChainTestResult | null>(null);
 
@@ -132,9 +135,11 @@ export function ChainEditor({
               <Sparkles className="h-3 w-3" /> Use recommended
             </Button>
           )}
-          <Button size="sm" onClick={runTest} loading={testing}>
-            <FlaskConical className="h-3 w-3" /> Test chain
-          </Button>
+          {isAdmin && (
+            <Button size="sm" onClick={runTest} loading={testing}>
+              <FlaskConical className="h-3 w-3" /> Test chain
+            </Button>
+          )}
         </div>
       </div>
 

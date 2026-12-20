@@ -1,0 +1,13 @@
+name: hinglish_switch
+description: An English agent notices that the caller speaks Hindi.
+agent:
+  config:
+    language: {input_language: en-IN, output_language: en-IN, auto_detect: true}
+  replies:
+    - Aapka appointment confirm karna tha.
+    - Haan, Thursday ko ho jayega.
+caller: hinglish
+expect:
+  ended_by: caller
+  agent_says: [Thursday ko]
+  language: hi-IN

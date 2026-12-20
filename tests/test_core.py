@@ -431,38 +431,12 @@ def test_blank_env_values_fall_back_to_defaults(monkeypatch):
         sip_trunk_id="   ",
     )
 
-    assert settings.database_url.startswith("sqlite+aiosqlite:///")
+    assert settings.database_url.startswith("postgresql+asyncpg://")
     assert settings.master_key is None
     assert settings.api_key is None
     assert settings.livekit_url is None
     assert settings.sip_trunk_id is None
     assert settings.livekit_configured is False
-
-
-# --------------------------------------------------------------------------- #
-#  Schema portability — SQLite vs Postgres
-# --------------------------------------------------------------------------- #
-
-
-def test_boolean_column_default_renders_per_dialect():
-    """`DEFAULT 1` is valid on SQLite and a hard error on Postgres.
-
-    Postgres types the column BOOLEAN and rejects an integer literal outright
-    ("column is of type boolean but expression is of type integer"), so the
-    additive-migration path in `_ensure_schema` produced DDL that could never
-    run there. SQLite's rendering is asserted too: it has always emitted 1/0 and
-    changing it would rewrite DDL for every existing self-hosted database.
-    """
-    from sqlalchemy.dialects import postgresql, sqlite
-
-    from control_plane.db.models import Workspace
-    from control_plane.db.session import _add_column_ddl
-
-    table = Workspace.__table__
-    column = table.c.is_active
-
-    assert "DEFAULT 1" in _add_column_ddl(table, column, sqlite.dialect())
-    assert "DEFAULT TRUE" in _add_column_ddl(table, column, postgresql.dialect())
 
 
 def test_cors_origins_parses_a_plain_comma_list(monkeypatch):
@@ -681,3 +655,44 @@ def test_indian_acknowledgements_do_not_interrupt_the_agent(heard: str):
 def test_indian_one_word_answers_end_the_turn(word: str):
     # "सरी" is not a word: it guards against the list matching everything.
     assert looks_complete(word) is (word != "सरी")
+
+
+# --------------------------------------------------------------------------- #
+#  Prompt variables
+# --------------------------------------------------------------------------- #
+
+
+def test_typed_variables_are_stringified_on_assignment():
+    """The worker merges dispatch variables by assignment; JSON types must not crash it."""
+    from core.config.schemas import AgentConfig, RuntimeOverrides
+
+    config = AgentConfig(name="Vars", variables={"seed": 1})
+    config.variables = {
+        **config.variables,
+        "age": 42,
+        "vip": False,
+        "score": 0.5,
+        "tags": ["a", "b"],
+        "missing": None,
+    }
+    assert config.variables == {
+        "seed": "1",
+        "age": "42",
+        "vip": "false",
+        "score": "0.5",
+        "tags": '["a", "b"]',
+    }
+    assert RuntimeOverrides(variables={"n": 7}).variables == {"n": "7"}
+
+
+def test_variable_sources_are_coerced_separately_before_merging():
+    from core.config.schemas import merge_variables
+
+    merged = merge_variables(
+        {"name": "Asha", "age": 1},
+        None,
+        ["not", "a", "mapping"],  # a malformed source costs itself, not the merge
+        {"age": 42, "name": None},  # None means "unknown", not "erase"
+        {"vip": True},
+    )
+    assert merged == {"name": "Asha", "age": "42", "vip": "true"}

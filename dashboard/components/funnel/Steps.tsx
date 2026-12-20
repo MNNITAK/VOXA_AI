@@ -1,37 +1,25 @@
 /**
- * The funnel's spine.
+ * The guided first agent: build it, talk to it, tune it, call a phone.
  *
- * Shown on every step so a prospect always knows how much is left — the single
- * cheapest thing you can do to stop someone abandoning a signup. The two
- * dividers are the commercially interesting moments and are labelled as such:
- * the gate (where an account becomes necessary) and the paywall (where money
- * does). Everything before the gate has to be worth doing for someone who never
- * signs up at all.
+ * The progress line is on every step so people know how much is left. Every
+ * step also links to the dashboard: none of them is a gate.
  */
 
 "use client";
 
+import Link from "next/link";
+
 import { cx } from "@/components/ui";
 
 export const FUNNEL_STEPS = [
-  { n: 0, key: "landing", label: "Landing" },
-  { n: 1, key: "signup", label: "Sign up" },
-  { n: 2, key: "build", label: "Auto-build" },
-  { n: 3, key: "demo", label: "Browser demo" },
-  { n: 4, key: "configure", label: "Configure" },
-  { n: 5, key: "trial", label: "Phone trial" },
-  { n: 6, key: "buy", label: "Buy" },
-  { n: 7, key: "index", label: "Full index" },
+  { key: "signup", label: "Sign in" },
+  { key: "build", label: "Build" },
+  { key: "demo", label: "Talk" },
+  { key: "configure", label: "Tune" },
+  { key: "trial", label: "Call a phone" },
 ] as const;
 
 export type StepKey = (typeof FUNNEL_STEPS)[number]["key"];
-
-/** Rendered immediately before the named step. Kept as a lookup rather than a
- *  field so every entry in FUNNEL_STEPS stays the same shape. */
-const DIVIDER_BEFORE: Partial<Record<StepKey, string>> = {
-  build: "gate",
-  index: "paywall",
-};
 
 export function Steps({ current }: { current: StepKey }) {
   const index = FUNNEL_STEPS.findIndex((s) => s.key === current);
@@ -44,16 +32,11 @@ export function Steps({ current }: { current: StepKey }) {
       {FUNNEL_STEPS.map((step, i) => {
         const done = i < index;
         const active = i === index;
-        const divider = DIVIDER_BEFORE[step.key];
 
         return (
           <div key={step.key} className="flex items-center gap-1">
-            {divider && (
-              <span className="mr-1 rounded-full border border-dashed border-[var(--border-strong)] px-2 py-0.5 text-[10px] uppercase tracking-widest text-[var(--text-dim)]">
-                {divider}
-              </span>
-            )}
             <span
+              aria-current={active ? "step" : undefined}
               className={cx(
                 "rounded-full px-2.5 py-1 transition-colors",
                 active && "bg-[var(--accent-soft)] font-medium text-[var(--accent)]",
@@ -91,7 +74,18 @@ export function FunnelPage({
 }) {
   return (
     <main className="min-h-dvh bg-[var(--bg)] px-6 py-10">
+      <title>{`${title} · Voxa AI`}</title>
       <Steps current={step} />
+      {step !== "signup" && (
+        <p className="mt-4 text-center text-xs">
+          <Link
+            href="/"
+            className="text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text)] hover:underline"
+          >
+            Go to the dashboard
+          </Link>
+        </p>
+      )}
       <div className={cx("mx-auto mt-14", wide ? "max-w-4xl" : "max-w-xl")}>
         <h1 className="text-balance text-3xl font-semibold tracking-tight text-[var(--text)]">
           {title}

@@ -16,6 +16,7 @@ import type {
   EnumOption,
   Language,
   LiveCall,
+  Me,
   Paginated,
   PhoneNumber,
   Pipeline,
@@ -23,6 +24,7 @@ import type {
   ProviderInfo,
   SystemHealth,
   TimeseriesPoint,
+  Usage,
   VadConfig,
   VadOverview,
   VadPoint,
@@ -42,15 +44,23 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+
+  /** The API's machine-readable reason, e.g. `signup_closed`. */
+  get code(): string | null {
+    const code = (this.detail as { code?: unknown } | null)?.code;
+    return typeof code === "string" ? code : null;
+  }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
       ...(init?.body && !(init.body instanceof FormData)
         ? { "Content-Type": "application/json" }
         : {}),
+      // A new workspace takes its timezone from here.
+      "X-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone ?? "",
       ...init?.headers,
     },
   });
@@ -72,7 +82,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // arrive as an array of field errors, which we flatten for display.
     const detail = (payload as { detail?: unknown })?.detail;
     let message = `Request failed (${response.status})`;
-    if (typeof detail === "string") {
+    if (response.status === 501) {
+      message = "This is not available in the beta yet.";
+    } else if (typeof detail === "string") {
       message = detail;
     } else if (Array.isArray(detail)) {
       message = detail
@@ -87,16 +99,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
-const get = <T>(path: string) => request<T>(path);
-const post = <T>(path: string, body?: unknown) =>
+// Exported for `features/<id>.api.ts`, where a feature keeps its own calls.
+export const get = <T>(path: string) => request<T>(path);
+export const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
-const put = <T>(path: string, body: unknown) =>
+export const put = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "PUT", body: JSON.stringify(body) });
-const patch = <T>(path: string, body: unknown) =>
+export const patch = <T>(path: string, body: unknown) =>
   request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
-const del = (path: string) => request<void>(path, { method: "DELETE" });
+export const del = (path: string) => request<void>(path, { method: "DELETE" });
 
-function query(params: Record<string, string | number | boolean | undefined | null>): string {
+export function query(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
@@ -106,6 +119,20 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 }
 
 export const api = {
+  /** Who is signed in. `/admin` routes answer 403 unless `is_platform_admin`. */
+  me: () => get<Me>("/me"),
+  connectors: {
+    /** `code` is null when the user declined at the provider. */
+    completeOAuth: (state: string, code: string | null) =>
+      post<{ connector_id: string; redirect_to: string; connected: string[]; declined: string[] }>(
+        "/connectors/oauth/complete",
+        { state, code },
+      ),
+  },
+
+  /** 501 until F3 ships it. */
+  usage: { get: () => get<Usage>("/usage") },
+
   meta: {
     enums: () => get<Record<string, EnumOption[]>>("/meta/enums"),
     languages: () => get<Language[]>("/meta/languages"),
@@ -139,23 +166,23 @@ export const api = {
   },
 
   credentials: {
-    list: () => get<CredentialStatus[]>("/credentials"),
+    list: () => get<CredentialStatus[]>("/admin/credentials"),
     save: (provider: string, secret: string, label = "", settings: Record<string, unknown> = {}) =>
-      put<CredentialStatus>("/credentials", { provider, secret, label, settings }),
+      put<CredentialStatus>("/admin/credentials", { provider, secret, label, settings }),
     verify: (provider: string) =>
-      post<{ provider: string; ok: boolean; error: string | null }>(`/credentials/${provider}/verify`),
-    remove: (provider: string) => del(`/credentials/${provider}`),
+      post<{ provider: string; ok: boolean; error: string | null }>(`/admin/credentials/${provider}/verify`),
+    remove: (provider: string) => del(`/admin/credentials/${provider}`),
   },
 
   providers: {
     list: (modality?: string) => get<ProviderInfo[]>(`/providers${query({ modality })}`),
     health: () =>
-      get<{ breakers: BreakerSnapshot[]; unhealthy: string[]; degraded: string[] }>("/providers/health"),
-    resetBreakers: (key?: string) => post(`/providers/health/reset${query({ key })}`),
+      get<{ breakers: BreakerSnapshot[]; unhealthy: string[]; degraded: string[] }>("/admin/providers/health"),
+    resetBreakers: (key?: string) => post(`/admin/providers/health/reset${query({ key })}`),
     voices: (provider: string, language?: string) =>
       get<Voice[]>(`/providers/voices${query({ provider, language })}`),
     testChain: (modality: string, chain: ProviderChain, sample?: string, language?: string) =>
-      post<ChainTestResult>("/providers/test-chain", { modality, chain, sample, language }),
+      post<ChainTestResult>("/admin/providers/test-chain", { modality, chain, sample, language }),
     recommended: (language: string) =>
       get<{
         language: string;
@@ -237,12 +264,12 @@ export const api = {
   numbers: {
     list: () => get<PhoneNumber[]>("/numbers"),
     add: (body: { e164: string; label?: string; agent_id?: string | null }) =>
-      post<PhoneNumber>("/numbers", body),
+      post<PhoneNumber>("/admin/numbers", body),
     update: (id: string, body: Partial<PhoneNumber>) => patch<PhoneNumber>(`/numbers/${id}`, body),
-    remove: (id: string) => del(`/numbers/${id}`),
+    remove: (id: string) => del(`/admin/numbers/${id}`),
     inboundStatus: () =>
       get<{ configured: boolean; trunks: Array<{ id: string; name: string; numbers: string[] }>; rules: Array<{ id: string; name: string }>; problem?: string }>(
-        "/numbers/telephony/inbound-status",
+        "/admin/numbers/telephony/inbound-status",
       ),
   },
 
@@ -316,5 +343,7 @@ export const api = {
   monitor: {
     active: () => get<{ calls: LiveCall[]; count: number }>("/monitor/active"),
     call: (id: string) => get<LiveCall>(`/monitor/active/${id}`),
+    /** Single-use credential for the live stream. See `lib/monitor.ts`. */
+    ticket: () => post<{ ticket: string; expires_in: number }>("/monitor/tickets"),
   },
 };

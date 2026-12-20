@@ -13,7 +13,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from core.config.enums import CallOutcome, CaptureType, Sentiment
+from core.config.enums import CallOutcome, CaptureType, Sentiment, Speaker
 from core.config.schemas import AgentConfig, CaptureField
 from core.providers.base import Message
 from core.providers.chain import ProviderChainRuntime
@@ -39,6 +39,27 @@ Return ONLY a JSON object with these keys:
 
 Report only what the transcript supports. Do not infer or invent details.
 If the caller did not give a value, omit that key rather than guessing."""
+
+#: How ready the caller is to buy, 0 to 1 each. Leads are scored from these
+#: (``control_plane.leads``); the model is never asked for a score.
+LEAD_SIGNALS = {
+    "intent": "wants what is offered",
+    "timeline": "how soon they want it: 1 is now, 0 is no time in mind",
+    "budget": "can and will pay for it",
+    "authority": "decides it themselves",
+    "urgency": "has a pressing need",
+    "engagement": "took part in the conversation, asked questions",
+    "sentiment": "how positive they were",
+}
+_LEAD_PROMPT = """
+
+Add one more key:
+  "lead": an object describing the caller as a possible customer:
+{signals}
+      "objections": a list of short phrases, one for each doubt the caller raised and kept.
+      "not_interested": true only if the caller said in so many words that they do not want it.
+      "booked": true only if a visit, appointment, demo or order was firmly agreed.
+  Each number is from 0 to 1. Use null for what the conversation does not show."""
 
 #: Used when the agent declares no capture schema. Unconstrained, and therefore
 #: only good for display - the CRM cannot type or query what it gets back.
@@ -75,6 +96,50 @@ def _extraction_spec(fields: list[CaptureField]) -> str:
     return "\n".join(lines)
 
 
+def transcript_text(transcript: list[dict[str, Any]]) -> str:
+    """A stored transcript as the flat text the model reads.
+
+    The same layout as ``ConversationContext.transcript_text``, from the
+    serialised entries on the call record.
+    """
+    lines = []
+    for entry in transcript:
+        speaker, text = entry.get("speaker"), str(entry.get("text") or "")
+        if speaker == Speaker.TOOL or not text:
+            continue
+        label = "Agent" if speaker == Speaker.AGENT else "Caller"
+        suffix = " [interrupted]" if entry.get("interrupted") else ""
+        lines.append(f"{label}: {text}{suffix}")
+    return "\n".join(lines)
+
+
+def analysis_request(
+    config: AgentConfig, transcript: str, *, max_tokens: int = 500, lead: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """``(messages, max_tokens)`` for analysing one call. ``lead``: ask for lead signals too."""
+    fields = list(config.capture_fields)
+    prompt = _PROMPT.format(
+        goal=config.goal or "General conversation.",
+        transcript=transcript[-12_000:],  # long calls: the tail matters most
+        outcomes=", ".join(f'"{o.value}"' for o in CallOutcome),
+        sentiments=", ".join(f'"{s.value}"' for s in Sentiment),
+        extracted_spec=_extraction_spec(fields),
+    )
+    if lead:
+        prompt += _LEAD_PROMPT.format(
+            signals="\n".join(f'      "{name}": {hint}' for name, hint in LEAD_SIGNALS.items())
+        )
+
+    # A schema needs room to come back. Two calls with the same agent returning
+    # different subsets because one hit the token ceiling is exactly the kind
+    # of silent inconsistency this feature exists to remove.
+    budget = max(max_tokens, 300 + 60 * len(fields)) + (200 if lead else 0)
+    return [
+        {"role": "system", "content": "You output only valid JSON."},
+        {"role": "user", "content": prompt},
+    ], budget
+
+
 async def analyse_call(
     llm_chain: ProviderChainRuntime[Any],
     config: AgentConfig,
@@ -82,31 +147,19 @@ async def analyse_call(
     *,
     max_tokens: int = 500,
 ) -> dict[str, Any]:
-    """Summarise and classify a finished call."""
+    """Summarise and classify a finished call on a given provider chain.
+
+    The control plane does this in its ``call.analyze`` job instead, through
+    the metered client.
+    """
     if not transcript.strip():
         return _empty("no conversation took place")
-
-    fields = list(config.capture_fields)
-    prompt = _PROMPT.format(
-        goal=config.goal or "General conversation.",
-        transcript=transcript[:12_000],  # long calls: the tail matters most
-        outcomes=", ".join(f'"{o.value}"' for o in CallOutcome),
-        sentiments=", ".join(f'"{s.value}"' for s in Sentiment),
-        extracted_spec=_extraction_spec(fields),
-    )
-
-    # A schema needs room to come back. Two calls with the same agent returning
-    # different subsets because one hit the token ceiling is exactly the kind
-    # of silent inconsistency this feature exists to remove.
-    budget = max(max_tokens, 300 + 60 * len(fields))
+    messages, budget = analysis_request(config, transcript, max_tokens=max_tokens)
 
     try:
         result = await llm_chain.execute(
             lambda provider, link: provider.generate(
-                [
-                    Message(role="system", content="You output only valid JSON."),
-                    Message(role="user", content=prompt),
-                ],
+                [Message(**message) for message in messages],
                 temperature=0.0,
                 max_tokens=budget,
             ),
@@ -116,10 +169,10 @@ async def analyse_call(
         logger.warning("post-call analysis failed: %s", exc)
         return _empty(f"analysis unavailable: {exc}")
 
-    return _parse(result.value.text, fields)
+    return parse_analysis(result.value.text, list(config.capture_fields))
 
 
-def _parse(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
+def parse_analysis(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
     """Extract the JSON object, tolerating markdown fences and preamble."""
     match = _JSON_BLOCK.search(raw or "")
     if not match:
@@ -135,13 +188,32 @@ def _parse(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]
     raw_extracted = parsed.get("extracted")
     raw_extracted = raw_extracted if isinstance(raw_extracted, dict) else {}
 
-    return {
+    result = {
         "summary": str(parsed.get("summary", "")).strip(),
         "outcome": _coerce(parsed.get("outcome"), CallOutcome, CallOutcome.UNKNOWN),
         "sentiment": _coerce(parsed.get("sentiment"), Sentiment, Sentiment.NEUTRAL),
         "extracted": coerce_captures(raw_extracted, fields or []),
         "follow_up": str(parsed.get("follow_up", "")).strip(),
     }
+    if isinstance(parsed.get("lead"), dict):
+        result["lead"] = parse_lead(parsed["lead"])
+    return result
+
+
+def parse_lead(raw: dict[str, Any]) -> dict[str, Any]:
+    """Lead signals with whatever is not usable left out, which counts as unknown."""
+    signals: dict[str, Any] = {}
+    for name in LEAD_SIGNALS:
+        value = raw.get(name)
+        if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 1:
+            signals[name] = float(value)
+    objections = raw.get("objections")
+    if isinstance(objections, list):
+        texts = [" ".join(o.split())[:120] for o in objections if isinstance(o, str)]
+        signals["objections"] = [t for t in dict.fromkeys(texts) if t][:10]
+    for name in ("not_interested", "booked"):
+        signals[name] = raw.get(name) is True
+    return signals
 
 
 def coerce_captures(raw: dict[str, Any], fields: list[CaptureField]) -> dict[str, Any]:

@@ -307,6 +307,16 @@ class ProviderChainRuntime(Generic[P]):
             return self.chain.links[idx].provider
         return links[0].provider
 
+    def advance(self) -> None:
+        """Serve from the next link on; after the last one, start over.
+
+        For a link that accepts connections and then drops them: to
+        :meth:`execute` each of those looks like a success.
+        """
+        serving = self._pinned if self._pinned is not None else 0
+        later = [i for i, link in enumerate(self.chain.links) if link.enabled and i > serving]
+        self._pinned = later[0] if later else None
+
     def reset_stickiness(self) -> None:
         """Un-pin so the next call retries the primary. Called between calls."""
         self._pinned = None
@@ -318,20 +328,38 @@ class ProviderChainRuntime(Generic[P]):
         operation: Callable[[P, ProviderLink], Awaitable[T]],
         *,
         budget_ms: float | None = None,
+        max_retries: int | None = None,
+        last_resort: bool = False,
     ) -> ChainResult[T]:
         """Run ``operation`` against the ladder until one link succeeds.
 
         ``budget_ms`` caps total wall-clock across every attempt. Without it, a
         long ladder of slow links can blow the caller's patience even though no
-        single link exceeded its own timeout.
+        single link exceeded its own timeout. ``max_retries`` replaces each link's
+        own; the budget is only checked between links.
+
+        ``last_resort`` gives every link its turn, whatever happened before: the
+        pinned one first, benched ones too, and none more than its share of the
+        budget (or 3 s), so that a hanging one leaves time for the next.
         """
         attempts: list[Attempt] = []
         started = time.perf_counter()
+        links = self._ordered_links()
+        share_s: float | None = None
+        if last_resort:
+            links += [(i, l) for i, l in enumerate(self.chain.links) if l.enabled and (i, l) not in links]
+            if budget_ms is not None:
+                share_s = min(3.0, budget_ms / 1000 / len(links))
+        # Skipping a benched provider is for getting to the next one sooner. With
+        # nobody left it would only prolong the outage by the cooldown.
+        last_resort = last_resort or all(
+            BREAKERS.get(str(self.modality), link, self.chain).is_open for _, link in links
+        )
 
-        for index, link in self._ordered_links():
+        for index, link in links:
             breaker = BREAKERS.get(str(self.modality), link, self.chain)
 
-            if breaker.is_open:
+            if breaker.is_open and not last_resort:
                 attempts.append(
                     Attempt(link.provider, link.model, 0.0, ok=False, skipped_reason="circuit_open")
                 )
@@ -350,20 +378,21 @@ class ProviderChainRuntime(Generic[P]):
             timeout_s = link.timeout_ms / 1000.0
             if budget_ms is not None:
                 remaining = (budget_ms - (time.perf_counter() - started) * 1000) / 1000.0
-                timeout_s = max(0.25, min(timeout_s, remaining))
+                timeout_s = max(0.25, min(timeout_s, remaining, share_s or remaining))
 
-            for retry in range(link.max_retries + 1):
+            retries = link.max_retries if max_retries is None else max_retries
+            for retry in range(retries + 1):
                 attempt_start = time.perf_counter()
                 try:
                     value = await asyncio.wait_for(operation(provider, link), timeout=timeout_s)
                 except asyncio.TimeoutError:
                     latency = (time.perf_counter() - attempt_start) * 1000
-                    err = f"timeout after {link.timeout_ms}ms"
+                    err = f"timeout after {timeout_s * 1000:.0f}ms"
                     breaker.record_failure(err)
                     attempts.append(Attempt(link.provider, link.model, latency, ok=False, error=err))
                     logger.warning("%s %s timed out (attempt %d)", self.modality, link.provider, retry + 1)
                     self._emit("provider.timeout", provider=link.provider, latency_ms=latency)
-                    if retry < link.max_retries:
+                    if retry < retries:
                         continue
                     break
                 except asyncio.CancelledError:
@@ -377,7 +406,7 @@ class ProviderChainRuntime(Generic[P]):
                     # Non-retryable errors (auth, bad request) skip in-link
                     # retries but still advance to the next provider - a dead
                     # credential on one vendor says nothing about the next.
-                    if not exc.retryable or retry >= link.max_retries:
+                    if not exc.retryable or retry >= retries:
                         break
                 except Exception as exc:  # noqa: BLE001 - adapter bug, treat as failure
                     latency = (time.perf_counter() - attempt_start) * 1000
@@ -398,7 +427,7 @@ class ProviderChainRuntime(Generic[P]):
                             ].provider,
                             to_provider=link.provider,
                         )
-                    if self.chain.sticky_failover and index > 0:
+                    if self.chain.sticky_failover and (index > 0 or self._pinned is not None):
                         self._pinned = index
 
                     return ChainResult(

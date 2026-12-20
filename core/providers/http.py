@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,6 +27,20 @@ from core.providers.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def path_segment(value: object, *, what: str, provider: str) -> str:
+    """``value`` if it can stand in a URL path as one name, else an error.
+
+    Model and voice ids are free text from users, and the request carries our
+    API key: ``../../user?`` would call another endpoint of the vendor with it.
+    Every adapter that puts one in a path has to pass it through here.
+    """
+    if not _PATH_SEGMENT.fullmatch(str(value)):
+        raise ProviderBadRequest(f"{what} is not a valid id", provider=provider)
+    return str(value)
 
 
 def raise_for_status(provider: str, status: int, body: str) -> None:

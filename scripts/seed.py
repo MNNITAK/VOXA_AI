@@ -8,7 +8,8 @@ Usage::
 
     python -m scripts.seed          # agents + sample history
     python -m scripts.seed --agents-only
-    python -m scripts.seed --reset  # wipe first
+    python -m scripts.seed --reset  # wipe this workspace's agents and calls first
+    python -m scripts.seed --workspace <id>
 """
 
 from __future__ import annotations
@@ -20,8 +21,9 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
+from control_plane.tenancy import with_scope
 from core.config.enums import (
     AgentRole,
     CallDirection,
@@ -269,6 +271,7 @@ async def seed_calls(agents: list[Agent], count: int = 140) -> int:
 
             session.add(
                 Call(
+                    workspace_id=agent.workspace_id,
                     agent_id=agent.id,
                     direction=CallDirection.OUTBOUND,
                     status=status,
@@ -336,7 +339,9 @@ async def run(*, reset: bool, agents_only: bool) -> None:
                 print(f"  = {name} (already exists)")
                 continue
             agent = Agent(
-                name=name, description=description, config=config.model_dump(mode="json")
+                name=name,
+                description=description,
+                config=config.model_dump(mode="json"),
             )
             session.add(agent)
             created.append(agent)
@@ -358,9 +363,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Seed demo data")
     parser.add_argument("--reset", action="store_true", help="delete existing data first")
     parser.add_argument("--agents-only", action="store_true", help="skip sample call history")
+    parser.add_argument(
+        "--workspace",
+        default=DEFAULT_WORKSPACE_ID,
+        help="workspace id to work in (%(default)s is the one local development uses)",
+    )
     args = parser.parse_args()
 
-    asyncio.run(run(reset=args.reset, agents_only=args.agents_only))
+    with with_scope(args.workspace):
+        asyncio.run(run(reset=args.reset, agents_only=args.agents_only))
 
 
 if __name__ == "__main__":

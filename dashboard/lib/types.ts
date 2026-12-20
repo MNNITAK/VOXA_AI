@@ -101,11 +101,26 @@ export interface AgentConfig {
   llm: ProviderChain;
   tools: ToolConfig[];
   capture_fields: CaptureField[];
+  /** Connector tools the agent may use with callers. */
+  third_party_tools: string[];
+  caller_actions: CallerActions;
   max_call_duration_s: number;
   transfer_number: string | null;
   record_call: boolean;
   variables: Record<string, string>;
   [key: string]: unknown;
+}
+
+/** `core.config.schemas.CallerActionsConfig`. */
+export interface CallerActions {
+  /** 0 is Monday. */
+  booking_days: number[];
+  booking_opens: string;
+  booking_closes: string;
+  booking_minutes: number;
+  bookings_per_day: number;
+  payment_description: string;
+  payment_limit_rupees: number | null;
 }
 
 export interface ToolConfig {
@@ -118,7 +133,7 @@ export interface ToolConfig {
     required: boolean;
     enum?: string[] | null;
   }>;
-  kind: "builtin" | "webhook";
+  kind: "builtin" | "webhook" | "connector";
   url: string | null;
   headers: Record<string, string>;
   timeout_ms: number;
@@ -139,6 +154,8 @@ export interface Agent {
    *  would connect a call and then sit in silence. */
   ready: boolean;
   missing_credentials: Record<string, string[]>;
+  /** Admins only: it works, but something it relies on has no backup. */
+  warnings?: ServiceWarning[];
 }
 
 export interface CaptureField {
@@ -453,14 +470,48 @@ export interface Voice {
   preview_url: string | null;
 }
 
+export interface UsageMeter {
+  used: number;
+  /** `null`: not limited. */
+  limit: number | null;
+}
+
+/**
+ * `GET /usage` (§12). The endpoint is not built yet; this is the shape the
+ * usage page needs from the caps in §6.7. The day is the IST calendar day the
+ * ledger counts.
+ */
+export interface Usage {
+  day: string;
+  resets_at: string;
+  trust_level: "sandbox" | "approved" | "suspended";
+  dialing_paused: boolean;
+  classes: Array<{
+    /** Calls to yourself, other sandbox use (browser calls, drafts), third parties. */
+    id: "self" | "sandbox" | "third_party";
+    calls: UsageMeter;
+    minutes: UsageMeter;
+    usd: UsageMeter;
+  }>;
+}
+
+/** The words are under `warnings` in messages/*.json. */
+export interface ServiceWarning {
+  code: string;
+  provider: string;
+  language: string;
+}
+
 export interface SystemHealth {
   status: "ok" | "degraded";
   environment: string;
   problems: string[];
+  /** Admins only: nothing is broken, but a single failure would end calls. */
+  warnings?: ServiceWarning[];
   livekit_configured: boolean;
   sip_configured: boolean;
   master_key_set: boolean;
-  api_key_set: boolean;
+  auth_mode: "none" | "stub" | "clerk";
   providers_registered: Record<string, number>;
 }
 
@@ -580,4 +631,12 @@ export interface VadSegment {
   agent_audible_frames: number;
   agent_overlap: number;
   open: boolean;
+}
+
+export interface Me {
+  user: { id: string; email: string; name: string } | null;
+  is_platform_admin: boolean;
+  workspace: { id: string; name: string; trust_level: string | null; timezone: string | null };
+  personal_agent_id: string | null;
+  allowed_dial_prefixes: string[];
 }

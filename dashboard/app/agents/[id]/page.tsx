@@ -1,13 +1,12 @@
 "use client";
 
-import { ArrowLeft, PhoneCall, Power } from "lucide-react";
-import Link from "next/link";
+import { ArrowLeft, Mic, PhoneCall, Power } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { AgentEditor } from "@/components/agents/AgentEditor";
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Button, Card, Skeleton, useToast } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { Agent, AgentConfig } from "@/lib/types";
 
@@ -82,19 +81,18 @@ export default function EditAgentPage() {
             <Badge tone={agent.is_active ? "ok" : "warn"}>
               {agent.is_active ? "active" : "inactive"}
             </Badge>
-            <Link href={`/calls?launch=1&agent=${agent.id}`}>
-              <Button variant="primary">
-                <PhoneCall className="h-3.5 w-3.5" /> Test call
-              </Button>
-            </Link>
+            <ButtonLink href={`/try/${agent.id}`}>
+              <Mic className="h-3.5 w-3.5" /> Talk in browser
+            </ButtonLink>
+            <ButtonLink href={`/calls?launch=1&agent=${agent.id}`} variant="primary">
+              <PhoneCall className="h-3.5 w-3.5" /> Call a phone
+            </ButtonLink>
             <Button onClick={toggleActive}>
               <Power className="h-3.5 w-3.5" /> {agent.is_active ? "Deactivate" : "Activate"}
             </Button>
-            <Link href="/agents">
-              <Button variant="ghost">
-                <ArrowLeft className="h-3.5 w-3.5" /> Back
-              </Button>
-            </Link>
+            <ButtonLink href="/agents" variant="ghost">
+              <ArrowLeft className="h-3.5 w-3.5" /> Back
+            </ButtonLink>
           </>
         }
       />

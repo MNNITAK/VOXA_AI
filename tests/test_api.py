@@ -1,6 +1,6 @@
 """Control-plane API tests.
 
-Runs against an isolated temporary database so it never touches the operator's
+Runs against the per-process Postgres database (tests/conftest.py) so it never touches the operator's
 real data, and covers the paths the dashboard actually depends on.
 """
 
@@ -13,12 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Point at a throwaway database *before* anything imports the engine module.
-_TMP_DB = Path(tempfile.gettempdir()) / "voiceos_test.db"
-_TMP_DB.unlink(missing_ok=True)
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+# The throwaway Postgres database is created by tests/conftest.py.
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
-os.environ.pop("API_KEY", None)
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -26,6 +22,7 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from control_plane.db.session import init_db  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
+from tests.calls import run_dials  # noqa: E402
 
 API = "/api/v1"
 
@@ -43,6 +40,11 @@ async def _database():
         await init_db()
         _db_ready = True
     yield
+
+
+#: The worker's side of the API (control_plane/api/internal.py).
+RESOLVE = "/internal/v1/numbers/inbound/resolve"
+SERVICE = {"X-Service-Token": os.environ["SERVICE_TOKEN"]}
 
 
 @pytest.fixture
@@ -98,7 +100,7 @@ async def test_provider_catalogue_is_populated(client):
 
 
 async def test_provider_health_reports_breakers(client):
-    data = (await client.get(f"{API}/providers/health")).json()
+    data = (await client.get(f"{API}/admin/providers/health")).json()
     assert "breakers" in data and "unhealthy" in data
 
 
@@ -115,7 +117,7 @@ async def test_recommended_chain_is_language_aware(client):
 async def test_chain_test_reports_missing_credentials_rather_than_failing(client):
     """An unconfigured chain must give a clear diagnosis, not a 500."""
     response = await client.post(
-        f"{API}/providers/test-chain",
+        f"{API}/admin/providers/test-chain",
         json={
             "modality": "tts",
             "chain": {"links": [{"provider": "elevenlabs", "model": "eleven_flash_v2_5"}]},
@@ -201,7 +203,7 @@ async def test_invalid_agent_config_is_rejected(client):
 async def test_credentials_are_stored_encrypted_and_never_returned(client):
     secret = "sk-test-abcdefghijklmnop1234"
     stored = await client.put(
-        f"{API}/credentials",
+        f"{API}/admin/credentials",
         json={"provider": "deepgram", "secret": secret, "label": "Test key"},
     )
     assert stored.status_code == 200
@@ -211,7 +213,7 @@ async def test_credentials_are_stored_encrypted_and_never_returned(client):
     assert body["hint"].endswith("1234")
     assert secret not in stored.text, "the plaintext secret must never be returned"
 
-    listing = (await client.get(f"{API}/credentials")).json()
+    listing = (await client.get(f"{API}/admin/credentials")).json()
     assert secret not in str(listing)
 
     entry = next(e for e in listing if e["provider"] == "deepgram")
@@ -219,12 +221,43 @@ async def test_credentials_are_stored_encrypted_and_never_returned(client):
     # The catalogue lists unconfigured providers too, so the UI can offer them.
     assert any(e["configured"] is False for e in listing)
 
-    assert (await client.delete(f"{API}/credentials/deepgram")).status_code == 204
+    assert (await client.delete(f"{API}/admin/credentials/deepgram")).status_code == 204
+
+
+async def test_a_deepgram_key_is_all_the_stt_backup_needs(client, monkeypatch):
+    for name in ("SARVAM_API_KEY", "DEEPGRAM_API_KEY", "ASSEMBLYAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def store(provider):
+        stored = await client.put(
+            f"{API}/admin/credentials", json={"provider": provider, "secret": "vault-secret"}
+        )
+        assert stored.status_code == 200
+
+    async def warnings():
+        health = (await client.get(f"{API}/meta/health")).json()["warnings"]
+        agent = (await client.get(f"{API}/agents/{agent_id}")).json()["warnings"]
+        return health, agent
+
+    for provider in ("sarvam", "groq"):
+        await store(provider)
+    # Saved with no backup in its own chain.
+    config = AgentConfig(name="One ear").model_dump(mode="json")
+    config["stt"]["links"] = config["stt"]["links"][:1]
+    created = await client.post(f"{API}/agents", json={"name": "One ear", "config": config})
+    agent_id = created.json()["id"]
+    for (warning,) in await warnings():
+        assert (warning["code"], warning["provider"]) == ("stt_backup_needs_key", "Sarvam AI")
+
+    await store("deepgram")
+    assert await warnings() == ([], [])
+    for provider in ("sarvam", "groq", "deepgram"):
+        await client.delete(f"{API}/admin/credentials/{provider}")
 
 
 async def test_unknown_provider_credential_is_rejected(client):
     response = await client.put(
-        f"{API}/credentials", json={"provider": "not-a-real-provider", "secret": "x"}
+        f"{API}/admin/credentials", json={"provider": "not-a-real-provider", "secret": "x"}
     )
     assert response.status_code == 400
     assert "not a registered provider" in response.json()["detail"]
@@ -243,6 +276,7 @@ async def test_call_listing_paginates(client):
     assert len(body["items"]) <= 5
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     """A carrier rejection must be recorded on the call, not raised as a 500.
 
@@ -252,12 +286,13 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     the suite would place a genuine outbound call to the number below. A test
     must never be able to dial a real phone.
     """
-    from control_plane.services.telephony import TelephonyError, telephony
+    from control_plane.scheduler import dialer
+    from control_plane.services.telephony import TelephonyError
 
     async def refuse(*args, **kwargs):
         raise TelephonyError("carrier rejected the call (simulated)")
 
-    monkeypatch.setattr(telephony, "place_call", refuse)
+    monkeypatch.setattr(dialer, "place_call", refuse)
 
     agents = (await client.get(f"{API}/agents")).json()
     if not agents:
@@ -270,17 +305,18 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     # make the agent runnable.
     for provider, secret in (("groq", "gsk-test-key"), ("sarvam", "sv-test-key")):
         stored = await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": secret}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": secret}
         )
         assert stored.status_code == 200, stored.text
 
     response = await client.post(
         f"{API}/calls",
-        json={"agent_id": agents[0]["id"], "phone_number": "+14155551234"},
+        json={"agent_id": agents[0]["id"], "phone_number": "+919800055123"},
     )
 
     assert response.status_code == 201
-    body = response.json()
+    await run_dials(response.json()["id"])
+    body = (await client.get(f"{API}/calls/{response.json()['id']}")).json()
     assert body["status"] == "failed"
     assert "simulated" in (body["error"] or "")
 
@@ -294,7 +330,7 @@ async def test_invalid_phone_number_is_rejected(client):
         f"{API}/calls", json={"agent_id": agents[0]["id"], "phone_number": "12345"}
     )
     assert response.status_code == 400
-    assert "E.164" in response.json()["detail"]
+    assert "ten digits" in response.json()["detail"]
 
 
 async def test_analytics_endpoints_return_shaped_data(client):
@@ -360,17 +396,19 @@ async def test_capture_schema_survives_a_config_round_trip(client):
     AgentConfig.model_validate(stored["config"])
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_inbound_call_routes_to_the_assigned_agent(client):
     agent_id = await _dental_agent(client)
 
     registered = await client.post(
-        f"{API}/numbers",
+        f"{API}/admin/numbers",
         json={"e164": "+14155550111", "label": "Clinic main line", "agent_id": agent_id},
     )
     assert registered.status_code == 201, registered.text
 
     resolved = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={
             "dialled": "+14155550111",
             "caller": "+14155559999",
@@ -379,13 +417,19 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
     )
     assert resolved.status_code == 200, resolved.text
     body = resolved.json()
+    plan = body["plan"]
 
-    assert body["direction"] == "inbound"
-    assert body["agent_config"]["name"] == "Dental Front Desk"
-    assert body["metadata"]["dialled_number"] == "+14155550111"
+    assert plan["direction"] == "inbound"
+    assert plan["agent_config"]["name"] == "Dental Front Desk"
+    assert plan["metadata"]["dialled_number"] == "+14155550111"
+    assert plan["phone"] == "+14155559999"
+    # Provider keys are fetched separately, never sent with the routing answer.
+    assert "credentials" not in body and "credentials" not in plan
+
     # A first-time caller is still a contact - that is what makes the next call
     # a returning one.
-    assert body["contact"]["is_returning"] is False
+    contacts = (await client.get(f"{API}/contacts", params={"search": "+14155559999"})).json()
+    assert contacts["total"] == 1
 
     call = (await client.get(f"{API}/calls/{body['call_id']}")).json()
     assert call["direction"] == "inbound"
@@ -394,33 +438,37 @@ async def test_inbound_call_routes_to_the_assigned_agent(client):
 
 async def test_inbound_to_an_unassigned_number_is_refused(client):
     """Answering with an arbitrary agent would leak across customers."""
-    await client.post(f"{API}/numbers", json={"e164": "+14155550222", "label": "Unassigned"})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550222", "label": "Unassigned"})
 
     refused = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550222", "caller": "+14155559999", "room_name": "r"},
     )
     assert refused.status_code == 409
     assert "no agent assigned" in refused.json()["detail"]
 
     unknown = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550333", "caller": "+14155559999", "room_name": "r"},
     )
     assert unknown.status_code == 409
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     agent_id = await _dental_agent(client)
     await client.post(
-        f"{API}/numbers", json={"e164": "+14155550444", "agent_id": agent_id}
+        f"{API}/admin/numbers", json={"e164": "+14155550444", "agent_id": agent_id}
     )
 
     call_ids = []
     for i in range(3):
         body = (
             await client.post(
-                f"{API}/numbers/inbound/resolve",
+                RESOLVE,
+                headers=SERVICE,
                 json={
                     "dialled": "+14155550444",
                     "caller": "+14155557777",
@@ -446,20 +494,15 @@ async def test_repeat_callers_resolve_to_one_contact_with_a_timeline(client):
     assert labels["reason_for_visit"] == "Reason For Visit"
 
 
-async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
-    from control_plane.services.telephony import telephony
-
-    async def never_called(*args, **kwargs):
-        raise AssertionError("a suppressed contact must never be dialled")
-
-    monkeypatch.setattr(telephony, "place_call", never_called)
-
+@pytest.mark.usefixtures("gate_open")
+async def test_do_not_call_blocks_an_outbound_dial(client):
     agent_id = await _dental_agent(client)
-    await client.put(f"{API}/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
 
     resolved = (
         await client.post(
-            f"{API}/numbers/inbound/resolve",
+            RESOLVE,
+            headers=SERVICE,
             json={"dialled": "+14155550111", "caller": "+14155558888", "room_name": "dnc"},
         )
     ).json()
@@ -479,11 +522,128 @@ async def test_do_not_call_blocks_an_outbound_dial(client, monkeypatch):
     assert resolved["call_id"]
 
 
+@pytest.mark.usefixtures("gate_open")
+async def test_launching_to_a_contact_with_typed_fields_stringifies_variables(client):
+    """Captured fields are JSON-typed (int/bool/float); prompt variables are str.
+
+    Feeding a contact's numeric/boolean captured fields back as variables used
+    to fail `dict[str, str]` validation inside `launch()`, so every follow-up
+    call to that contact crashed before dialling.
+    """
+    agent_id = await _dental_agent(client)
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550666", "agent_id": agent_id})
+    await client.post(
+        RESOLVE,
+        headers=SERVICE,
+        json={"dialled": "+14155550666", "caller": "+14155557070", "room_name": "typed"},
+    )
+    contact_id = (
+        await client.get(f"{API}/contacts", params={"search": "+14155557070"})
+    ).json()["items"][0]["id"]
+    patched = await client.patch(
+        f"{API}/contacts/{contact_id}",
+        json={"fields": {"age": 42, "is_new_patient": True, "balance": 12.5, "note": None}},
+    )
+    assert patched.status_code == 200, patched.text
+
+    response = await client.post(
+        f"{API}/calls",
+        json={
+            "agent_id": agent_id,
+            "phone_number": "+14155557070",
+            "variables": {"visits": 3},
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] != "failed", response.json()
+    from control_plane.db.models import Call
+    from tests.db import system_session
+
+    async with system_session() as session:
+        plan = (await session.get(Call, response.json()["id"])).call_metadata["plan"]
+    variables = plan["variables"]
+    assert variables["age"] == "42"
+    assert variables["is_new_patient"] == "true"
+    assert variables["balance"] == "12.5"
+    assert variables["visits"] == "3"
+    assert "note" not in variables
+    assert all(isinstance(v, str) for v in variables.values()), variables
+    assert plan["agent_config"]["variables"] == variables
+
+
+@pytest.mark.usefixtures("gate_open")
+async def test_launch_variable_precedence_is_agent_contact_call_override(client):
+    """``overrides.variables`` used to be overwritten by the merged variables."""
+    agent_id = await _dental_agent(client)
+    agent = (await client.get(f"{API}/agents/{agent_id}")).json()
+    config = {**agent["config"], "variables": {"a": "agent", "b": "agent", "c": "agent", "d": "agent"}}
+    updated = await client.patch(f"{API}/agents/{agent_id}", json={"config": config})
+    assert updated.status_code == 200, updated.text
+    await client.put(f"{API}/admin/credentials", json={"provider": "openai", "secret": "sk-x"})
+
+    from control_plane.db.models import Agent, Call
+    from control_plane.services import contacts
+    from tests.db import system_session
+
+    async with system_session() as session:
+        workspace_id = (await session.get(Agent, agent_id)).workspace_id
+        contact = await contacts.resolve(session, "+14155557171", workspace_id=workspace_id)
+        contact.fields = {"b": 2, "c": 2, "d": 2}
+
+    response = await client.post(
+        f"{API}/calls",
+        json={
+            "agent_id": agent_id,
+            "phone_number": "+14155557171",
+            "variables": {"c": 3, "d": 3, "a": None},
+            "overrides": {"variables": {"d": 4}, "temperature": 0.1},
+        },
+    )
+    assert response.status_code == 201, response.text
+    expected = {"a": "agent", "b": "2", "c": "3", "d": "4"}
+    async with system_session() as session:
+        plan = (await session.get(Call, response.json()["id"])).call_metadata["plan"]
+    sent = plan["agent_config"]
+    assert {k: sent["variables"][k] for k in expected} == expected
+    assert plan["variables"] == sent["variables"]
+    assert sent["temperature"] == 0.1
+
+
+@pytest.mark.usefixtures("gate_open")
+async def test_inbound_variables_are_coerced_and_carry_the_contact_timezone(client):
+    agent_id = await _dental_agent(client)
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550987", "agent_id": agent_id})
+    ring = {"dialled": "+14155550987", "caller": "+14155557272", "room_name": "coerce-1"}
+    await client.post(RESOLVE, headers=SERVICE, json=ring)
+    contact_id = (
+        await client.get(f"{API}/contacts", params={"search": "+14155557272"})
+    ).json()["items"][0]["id"]
+    await client.patch(f"{API}/contacts/{contact_id}", json={"fields": {"age": 42, "vip": True}})
+
+    from control_plane.db.models import Contact
+    from tests.db import system_session
+
+    async with system_session() as session:
+        (await session.get(Contact, contact_id)).timezone = "Asia/Dubai"
+
+    body = (
+        await client.post(RESOLVE, headers=SERVICE, json={**ring, "room_name": "coerce-2"})
+    ).json()["plan"]
+    assert body["variables"]["age"] == "42"
+    assert body["variables"]["vip"] == "true"
+    assert body["agent_config"]["variables"] == body["variables"]
+    assert body["metadata"]["timezone"] == "Asia/Dubai"
+
+
+@pytest.mark.usefixtures("gate_open")
 async def test_contact_edits_merge_rather_than_replace_captured_fields(client):
     agent_id = await _dental_agent(client)
-    await client.post(f"{API}/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550555", "agent_id": agent_id})
     await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+14155550555", "caller": "+14155556666", "room_name": "merge"},
     )
     contact_id = (
@@ -506,6 +666,7 @@ async def test_pipeline_counts_every_stage(client):
     assert data["total"] >= 1
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_dental_template_produces_a_working_receptionist(client):
     """The whole owner journey: pick a template, answer questions, be live."""
     catalogue = (await client.get(f"{API}/meta/templates")).json()
@@ -549,16 +710,17 @@ async def test_dental_template_produces_a_working_receptionist(client):
     # than answering into silence.
     for provider in ("deepgram", "groq"):
         await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": f"test-{provider}"}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": f"test-{provider}"}
         )
     # Re-fetched, not read off the creation response: readiness is a function
     # of the credentials that exist *now*, and those were added just above.
     fresh = (await client.get(f"{API}/agents/{agent_id}")).json()
     assert fresh["ready"] is True, fresh["missing_credentials"]
 
-    await client.post(f"{API}/numbers", json={"e164": "+14155550777", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+14155550777", "agent_id": agent_id})
     resolved = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={
             "dialled": "+14155550777",
             "caller": "+14155551212",
@@ -570,7 +732,7 @@ async def test_dental_template_produces_a_working_receptionist(client):
 
     # The capture schema reaches the worker, which is what makes post-call
     # analysis fill the CRM rather than emit free-form JSON.
-    names = [f["name"] for f in body["agent_config"]["capture_fields"]]
+    names = [f["name"] for f in body["plan"]["agent_config"]["capture_fields"]]
     assert "patient_name" in names and "reason_for_visit" in names
 
     contact_id = (
@@ -587,6 +749,7 @@ async def test_template_build_rejects_an_unknown_id(client):
     assert response.status_code == 404
 
 
+@pytest.mark.usefixtures("gate_open")
 async def test_inbound_matches_however_the_carrier_formats_the_number(client):
     """Carriers disagree about the leading + and the country code.
 
@@ -596,21 +759,59 @@ async def test_inbound_matches_however_the_carrier_formats_the_number(client):
     agent_id = await _dental_agent(client)
     for provider in ("deepgram", "groq"):
         await client.put(
-            f"{API}/credentials", json={"provider": provider, "secret": f"test-{provider}"}
+            f"{API}/admin/credentials", json={"provider": provider, "secret": f"test-{provider}"}
         )
-    await client.post(f"{API}/numbers", json={"e164": "+918071582859", "agent_id": agent_id})
+    await client.post(f"{API}/admin/numbers", json={"e164": "+918071582859", "agent_id": agent_id})
 
     for dialled in ("+918071582859", "918071582859", "08071582859", "8071582859"):
         response = await client.post(
-            f"{API}/numbers/inbound/resolve",
+            RESOLVE,
+            headers=SERVICE,
             json={"dialled": dialled, "caller": "+919120991471", "room_name": f"fmt-{dialled}"},
         )
         assert response.status_code == 200, f"{dialled!r} was not matched: {response.text}"
-        assert response.json()["metadata"]["dialled_number"]
+        assert response.json()["plan"]["metadata"]["dialled_number"]
 
     # A genuinely unknown number must still be refused.
     unknown = await client.post(
-        f"{API}/numbers/inbound/resolve",
+        RESOLVE,
+        headers=SERVICE,
         json={"dialled": "+442071234567", "caller": "+919120991471", "room_name": "nope"},
     )
     assert unknown.status_code == 409
+
+
+async def test_deleting_a_campaign_and_agent_keeps_their_briefs(client):
+    """A draft brief outlives its campaign and agent (ON DELETE SET NULL).
+
+    The session commits after the handler returned, so a foreign-key violation
+    here used to surface as a 204 whose delete was silently rolled back.
+    """
+    from control_plane.db.models import CallBrief, Campaign
+    from tests.db import system_session
+
+    agent_id = await _dental_agent(client)
+    async with system_session() as session:
+        campaign = Campaign(workspace_id="default", name="Recall", agent_id=agent_id)
+        session.add(campaign)
+        await session.flush()
+        brief = CallBrief(
+            workspace_id="default",
+            kind="campaign",
+            campaign_id=campaign.id,
+            agent_id=agent_id,
+            target_phone="+919800000042",
+        )
+        session.add(brief)
+        await session.flush()
+        campaign_id, brief_id = campaign.id, brief.id
+
+    assert (await client.delete(f"{API}/campaigns/{campaign_id}")).status_code == 204
+    assert (await client.get(f"{API}/campaigns/{campaign_id}")).status_code == 404
+    assert (await client.delete(f"{API}/agents/{agent_id}")).status_code == 204
+    assert (await client.get(f"{API}/agents/{agent_id}")).status_code == 404
+
+    async with system_session() as session:
+        kept = await session.get(CallBrief, brief_id)
+        assert kept is not None
+        assert (kept.campaign_id, kept.agent_id) == (None, None)

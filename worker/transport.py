@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from livekit import api, rtc
@@ -85,6 +86,12 @@ class LiveKitTransport:
         self._tasks: list[asyncio.Task[Any]] = []
         self._closed = False
         self._caller_left = asyncio.Event()
+        #: Asks the control plane about a transfer. Set by ``worker.compliance``.
+        self.approve_transfer: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+        #: Reports an approved transfer that failed: the audit id and the error.
+        self.transfer_failed: Callable[[int, str], Awaitable[None]] | None = None
+        #: The last ``sip.callStatus`` seen, for the log when nobody answers.
+        self.sip_status: str | None = None
 
     # ------------------------------------------------------------------ #
     #  Setup
@@ -111,14 +118,48 @@ class LiveKitTransport:
 
         self.room.on("track_subscribed", self._on_track_subscribed)
         self.room.on("participant_disconnected", self._on_participant_disconnected)
+        self.room.on("participant_connected", self._check_answered)
+        self.room.on(
+            "participant_attributes_changed",
+            lambda _changed, participant: self._check_answered(participant),
+        )
 
-        # A caller may already be in the room before we subscribed.
+        self.room.on("sip_dtmf_received", self._on_dtmf)
+
+        # A caller may already be in the room, or even have answered, before we
+        # subscribed. Nothing is awaited between subscribing and this loop, so
+        # no change can fall between the two.
         for participant in self.room.remote_participants.values():
+            self._check_answered(participant)
             for publication in participant.track_publications.values():
                 if publication.track and publication.kind == rtc.TrackKind.KIND_AUDIO:
                     self._start_input(publication.track, participant)
 
         self._tasks.append(asyncio.create_task(self._output_pump(), name="lk-output"))
+
+    def _check_answered(self, participant: rtc.RemoteParticipant) -> None:
+        """Start the conversation once the SIP leg is answered.
+
+        LiveKit adds the callee to the room while the phone still rings, and
+        moves ``sip.callStatus`` from ``dialing`` to ``active``. Audio is no
+        sign of an answer: the ringback tone arrives as audio too. (On calls we
+        did not dial, the session takes the first audio as the answer itself.)
+        """
+        status = participant.attributes.get("sip.callStatus")
+        if status:
+            self.sip_status = status
+            # Known from here on, so that a callee who declines, and never sends
+            # audio, is still noticed leaving.
+            if self.participant_identity is None:
+                self.participant_identity = participant.identity
+        if status == "active":
+            self.session.mark_answered()
+
+    def _on_dtmf(self, event: rtc.SipDTMF) -> None:
+        """Any key shows that the caller is there. Which one is not our business."""
+        sender = event.participant.identity if event.participant else None
+        if sender is None or sender == self.participant_identity:
+            self.session.note_keypress()
 
     # ------------------------------------------------------------------ #
     #  Input: caller → engine
@@ -217,30 +258,47 @@ class LiveKitTransport:
     # ------------------------------------------------------------------ #
 
     async def transfer(self, destination: str) -> bool:
-        """Hand the caller to a human via SIP REFER."""
-        if self._api is None:
-            logger.error("call %s: transfer requested with no API client", self.session.call_id)
+        """Hand the caller to a human, if the control plane allows it."""
+        return await self.transfer_with_approval(destination)
+
+    async def transfer_with_approval(self, label: str) -> bool:
+        """The only way to a SIP REFER (§6.6). No approval, no transfer.
+
+        The number comes back with the approval and goes to the carrier only:
+        not to the model, the events or the logs.
+        """
+        call_id = self.session.call_id
+        if self._api is None or self.approve_transfer is None or not self.participant_identity:
+            logger.error("call %s: transfer requested, but this call cannot be transferred", call_id)
             return False
-        if not self.participant_identity:
-            logger.error("call %s: no SIP participant to transfer", self.session.call_id)
+        try:
+            approval = await self.approve_transfer(label)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("call %s: transfer not approved: %s", call_id, exc)
+            return False
+        number = approval.get("destination_e164")
+        audit_id = approval.get("audit_id")
+        if approval.get("allowed") is not True or not number or audit_id is None:
+            logger.warning("call %s: transfer refused: %s", call_id, approval.get("reasons"))
             return False
 
-        target = _sip_uri(destination)
         try:
             await self._api.sip.transfer_sip_participant(
                 api.TransferSIPParticipantRequest(
                     room_name=self.room.name,
                     participant_identity=self.participant_identity,
-                    transfer_to=target,
+                    transfer_to=_sip_uri(number),
                     # Dialtone would play over the agent's "connecting you now".
                     play_dialtone=False,
                 )
             )
-            logger.info("call %s: transferred to %s", self.session.call_id, target)
-            return True
         except Exception as exc:  # noqa: BLE001
-            logger.error("call %s: transfer to %s failed: %s", self.session.call_id, target, exc)
+            logger.error("call %s: transfer %s failed: %s", call_id, audit_id, type(exc).__name__)
+            if self.transfer_failed is not None:
+                await self.transfer_failed(audit_id, type(exc).__name__)
             return False
+        logger.info("call %s: transferred (audit %s)", call_id, audit_id)
+        return True
 
     async def hangup(self) -> None:
         with contextlib.suppress(Exception):
@@ -253,6 +311,7 @@ class LiveKitTransport:
     def _on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity == self.participant_identity:
             logger.info("call %s: caller hung up", self.session.call_id)
+            self.session.mark_caller_gone()
             self._caller_left.set()
 
     async def wait_for_caller_hangup(self) -> None:

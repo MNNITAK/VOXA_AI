@@ -4,7 +4,10 @@
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim AS base
 
-ENV PYTHONUNBUFFERED=1 \
+# Production unless told otherwise, so a container started without an .env
+# refuses to serve instead of serving everyone.
+ENV ENVIRONMENT=production \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
@@ -23,9 +26,14 @@ RUN pip install -r requirements.txt
 COPY core/ ./core/
 COPY control_plane/ ./control_plane/
 COPY worker/ ./worker/
+COPY embedder/ ./embedder/
 COPY scripts/ ./scripts/
+# The control plane checks the schema revision at boot, and the `migrate` service
+# upgrades it, so both processes need the migration chain.
+COPY alembic.ini .
+COPY migrations/ ./migrations/
 
-# SQLite database and recordings live here; mounted as a volume in compose.
+# Recordings live here; mounted as a volume in compose.
 RUN mkdir -p /app/data/recordings
 
 EXPOSE 8000

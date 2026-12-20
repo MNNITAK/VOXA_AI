@@ -30,8 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
-from control_plane.db.models import Agent
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent
 from control_plane.db.session import init_db, session_scope
+from control_plane.tenancy import with_scope
 from core.config.enums import (
     CaptureType,
     LLMProviderId,
@@ -310,16 +311,22 @@ async def run(*, name: str, call: str | None) -> None:
         record = await call_service.launch(
             session, agent_id=agent_id, phone_number=call
         )
-    print(f"\ndialling {call} … call_id={record.id}")
+    print(f"\nqueued {call} for the running control plane to dial: call_id={record.id}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create the outbound seller test agent")
     parser.add_argument("--name", default=AGENT_NAME, help="agent name (idempotency key)")
     parser.add_argument("--call", metavar="E164", help="place an outbound call immediately")
+    parser.add_argument(
+        "--workspace",
+        default=DEFAULT_WORKSPACE_ID,
+        help="workspace id to work in (%(default)s is the one local development uses)",
+    )
     args = parser.parse_args()
 
-    asyncio.run(run(name=args.name, call=args.call))
+    with with_scope(args.workspace, is_admin=True):
+        asyncio.run(run(name=args.name, call=args.call))
 
 
 if __name__ == "__main__":

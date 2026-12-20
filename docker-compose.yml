@@ -5,47 +5,86 @@
 #
 #  Configure .env first (see .env.example). The worker needs LiveKit
 #  credentials; the control plane and dashboard run without them.
+#
+#  Needs Docker Compose 2.20.2+ (`depends_on.required`).
 # ---------------------------------------------------------------------------
 
+# One image for every Python service. `docker compose build` skips services
+# behind a profile, so with an image per service a deploy could run an old
+# `migrate` against the new code. Building any of these refreshes all of them.
+x-app-image: &app-image
+  image: voxa-ai-app:local
+  build: .
+
+# MIGRATE_DATABASE_URL carries the schema owner's credentials. Only `migrate`
+# may see it; blanking it here overrides the value env_file would pass on.
+x-no-owner-credentials: &no-owner-credentials
+  MIGRATE_DATABASE_URL: ""
+
+# `required: false`: an override may move postgres behind a profile (external
+# database). Without it Compose rejects the whole project in that case.
+x-needs-postgres: &needs-postgres
+  postgres:
+    condition: service_healthy
+    required: false
+
 services:
-  # Optional Postgres, behind a profile so the default `docker compose up`
-  # behaves exactly as it always has (SQLite on the shared volume).
-  #
-  #   docker compose --profile postgres up -d postgres
-  #   DATABASE_URL=postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos
-  #
-  # pgvector/pgvector rather than plain postgres: the image is identical for
-  # normal use and already carries the extension the knowledge base will need.
+  # Postgres 16 + pgvector is the only supported database (ARCHITECTURE A2).
+  # The control plane runs `alembic upgrade head` at startup outside
+  # production; production refuses to boot unless the schema is at head.
   postgres:
     image: pgvector/pgvector:pg16
-    profiles: [postgres]
     restart: unless-stopped
     environment:
       POSTGRES_USER: voiceos
       POSTGRES_PASSWORD: voiceos
       POSTGRES_DB: voiceos
+    # Loopback only: the default credentials are public.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - voiceos-pgdata:/var/lib/postgresql/data
+    # Over TCP: while a new volume is set up, a temporary server answers on the
+    # socket only.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U voiceos -d voiceos"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U voiceos -d voiceos"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  # One-shot schema upgrade; never started by `up`:
+  #
+  #   docker compose run --rm migrate
+  #
+  # Connects with MIGRATE_DATABASE_URL (voxa_owner) when set, else DATABASE_URL.
+  # The only service that receives it.
+  # A database that predates Alembic is refused: see docs/ARCHITECTURE.md §16.3.
+  migrate:
+    <<: *app-image
+    profiles: [migrate]
+    restart: "no"
+    env_file: [.env]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+    depends_on: *needs-postgres
+    healthcheck:
+      disable: true
+    command: ["alembic", "upgrade", "head"]
+
   control-plane:
-    build: .
+    <<: *app-image
     restart: unless-stopped
     env_file: [.env]
     environment:
-      # Inside the compose network the database lives on the shared volume.
-      # Override DATABASE_URL in .env to point at Postgres instead.
-      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/voiceos.db}
+      <<: *no-owner-credentials
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+      # The scheduler runs them.
+      BACKGROUND_LOOPS: "false"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - voiceos-data:/app/data
+    depends_on: *needs-postgres
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 30s
@@ -53,32 +92,80 @@ services:
       retries: 3
       start_period: 15s
 
-  worker:
-    build: .
+  # Places due calls, retries and recurring ones, analyses finished calls and
+  # ends those nobody reports on. Without it no call is dialled.
+  scheduler:
+    <<: *app-image
     restart: unless-stopped
     env_file: [.env]
     environment:
-      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/voiceos.db}
-      CONTROL_PLANE_URL: http://control-plane:8000
-    volumes:
-      - voiceos-data:/app/data
+      <<: *no-owner-credentials
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+    # Phones that ring when it stops may finish (30 s); its own limit is 40 s.
+    stop_grace_period: 60s
+    # The control plane brings the schema up to date in development.
     depends_on:
       control-plane:
         condition: service_healthy
+    # It serves nothing. It touches this file every minute while its loops work.
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/voxa-scheduler-alive -mmin -3 | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    command: ["python", "-m", "control_plane.scheduler"]
+
+  worker:
+    <<: *app-image
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      <<: *no-owner-credentials
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://voiceos:voiceos@postgres:5432/voiceos}
+      CONTROL_PLANE_URL: http://control-plane:8000
+    # Stopping lets running calls finish; Docker would kill them after 10 s.
+    # MAX_CALL_SECONDS is 900.
+    stop_grace_period: 16m
+    volumes:
+      - voiceos-data:/app/data
+      # Call reports the control plane could not store; they survive a redeploy.
+      # Mounted at the default WORKER_SPOOL_DIR, which production also uses.
+      - worker-spool:/app/data/spool
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    # The image's own check probes the control plane's port; the worker answers
+    # on livekit-agents' production port.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     command: ["python", "-m", "worker.agent", "start"]
 
+  # Needs the Clerk keys: this is a production build, which answers 500 without
+  # them. To work without a Clerk account, run `npm run dev` in dashboard/.
   dashboard:
-    build: ./dashboard
+    build:
+      context: ./dashboard
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
+        NEXT_PUBLIC_LIVEKIT_URL: ${NEXT_PUBLIC_LIVEKIT_URL:-}
+        NEXT_PUBLIC_API_WS_URL: ${NEXT_PUBLIC_API_WS_URL:-}
     restart: unless-stopped
     environment:
       CONTROL_PLANE_URL: http://control-plane:8000
-      CONTROL_PLANE_API_KEY: ${API_KEY:-}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      PROXY_SECRET: ${PROXY_SECRET:-}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       control-plane:
         condition: service_healthy
 
 volumes:
   voiceos-data:
+  worker-spool:
   voiceos-pgdata:

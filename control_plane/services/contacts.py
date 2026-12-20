@@ -25,8 +25,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import DEFAULT_WORKSPACE_ID, Call, Contact
+from control_plane.db.models import Call, Contact, Workspace
 from control_plane.services.telephony import TelephonyError, normalise_number
+from control_plane.tenancy.queries import get_scoped
 from core.config.enums import ContactStage
 
 logger = logging.getLogger(__name__)
@@ -40,11 +41,33 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def prompt_variables(contact: Contact) -> dict[str, Any]:
+    """What the CRM knows about this person, as (uncoerced) prompt variables."""
+    known: dict[str, Any] = {
+        key: value for key in _IDENTITY_KEYS if (value := getattr(contact, key))
+    }
+    if isinstance(contact.fields, dict):
+        known.update({k: v for k, v in contact.fields.items() if v not in (None, "")})
+    return known
+
+
+async def call_timezone(
+    session: AsyncSession, workspace_id: str, contact: Contact | None = None
+) -> dict[str, str]:
+    """``{"timezone": ...}`` for a call's metadata: the recipient's zone, else the
+    workspace's; empty when neither is known (the worker then uses its default)."""
+    zone = contact.timezone if contact else None
+    if not zone:
+        workspace = await session.get(Workspace, workspace_id)
+        zone = workspace.timezone if workspace else None
+    return {"timezone": zone} if zone else {}
+
+
 async def resolve(
     session: AsyncSession,
     phone_number: str,
     *,
-    workspace_id: str = DEFAULT_WORKSPACE_ID,
+    workspace_id: str,
     source: str = "",
     name: str | None = None,
 ) -> Contact:
@@ -82,12 +105,13 @@ async def resolve(
         stage=ContactStage.NEW,
         first_seen_at=_now(),
     )
-    session.add(contact)
     try:
-        await session.flush()
+        # A savepoint, so losing the race undoes this insert and not the rest of
+        # the caller's transaction.
+        async with session.begin_nested():
+            session.add(contact)
     except IntegrityError:
         # Another request created it between the select and the insert.
-        await session.rollback()
         return (
             await session.execute(
                 select(Contact).where(
@@ -107,14 +131,15 @@ async def attach_to_call(
     source: str = "",
     name: str | None = None,
 ) -> Contact | None:
-    """Link a call to its contact, creating the contact if needed."""
-    if not call.phone_number:
+    """Link a call to its contact, creating the contact if needed. A verification
+    call has none: the user only says that the number is theirs."""
+    if not call.phone_number or call.redacted:
         return None
 
     contact = await resolve(
         session,
         call.phone_number,
-        workspace_id=call.workspace_id or DEFAULT_WORKSPACE_ID,
+        workspace_id=call.workspace_id,
         source=source,
         name=name,
     )
@@ -130,23 +155,29 @@ async def record_call_result(
     follow_up: str = "",
     next_action_at: datetime | None = None,
     promote: dict[str, str] | None = None,
+    count: bool = True,
 ) -> Contact | None:
     """Fold a finished call into its contact.
 
-    Called once at finalise. This is what turns a pile of call records into a
+    Called at finalise, and again with ``count=False`` when a better record of
+    the same call arrives (a late report, the analysis). This is what turns a pile of call records into a
     CRM: the contact's stage, last-contacted time and captured fields all move
     here, so the timeline view needs no aggregation at read time.
     """
     if not call.contact_id:
         return None
 
-    contact = await session.get(Contact, call.contact_id)
+    # Locked: two calls to one person can end together.
+    contact = await get_scoped(session, Contact, call.contact_id, for_update=True)
     if contact is None:
         return None
 
-    contact.call_count += 1
-    contact.last_call_id = call.id
-    contact.last_contacted_at = call.ended_at or _now()
+    if count:
+        contact.call_count += 1
+        contact.last_call_id = call.id
+    ended_at = call.ended_at or _now()
+    if contact.last_contacted_at is None or ended_at > contact.last_contacted_at:
+        contact.last_contacted_at = ended_at
 
     if captures:
         apply_captures(contact, captures, promote=promote)
@@ -235,7 +266,7 @@ def _advance_stage(contact: Contact, call: Call) -> None:
 
 
 async def backfill_from_calls(
-    session: AsyncSession, *, workspace_id: str = DEFAULT_WORKSPACE_ID
+    session: AsyncSession, *, workspace_id: str
 ) -> int:
     """Create contacts for calls that predate the CRM.
 
@@ -292,7 +323,7 @@ async def _recount(session: AsyncSession, workspace_id: str) -> None:
     ).all()
 
     for contact_id, count, last_at in rows:
-        contact = await session.get(Contact, contact_id)
+        contact = await get_scoped(session, Contact, contact_id)
         if contact is not None:
             contact.call_count = int(count or 0)
             contact.last_contacted_at = last_at or contact.last_contacted_at

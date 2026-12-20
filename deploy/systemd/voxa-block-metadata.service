@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep containers away from the cloud metadata server
+# Docker creates the DOCKER-USER chain. Restarting Docker runs this again.
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A root-owned copy: root must not run a file that a user can edit, and the rule
+# must survive a checkout without it.
+ExecStart=/usr/local/sbin/voxa-block-metadata apply
+
+[Install]
+WantedBy=docker.service

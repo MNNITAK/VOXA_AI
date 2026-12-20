@@ -52,7 +52,7 @@ async def ingest_chunks(
     *,
     header: dict[str, Any],
     chunks: list[dict[str, Any]],
-    workspace_id: str = "default",
+    workspace_id: str,
 ) -> VadSession:
     """Persist a batch of chunks and refresh the call's rollup.
 
@@ -91,6 +91,7 @@ async def ingest_chunks(
             continue
         session.add(
             VadChunk(
+                workspace_id=row.workspace_id,
                 call_id=call_id,
                 seq=seq,
                 frame_count=int(chunk.get("frames", 0)),

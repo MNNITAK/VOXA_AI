@@ -9,6 +9,10 @@ The hub keeps an in-memory snapshot per active call plus a bounded event ring,
 so a dashboard that connects mid-call immediately sees the current state and
 recent history rather than an empty panel until the next event fires.
 
+Every call belongs to one workspace and every reader names theirs, so no method
+here can show one customer's live call to another. The workspace comes from the
+call's database row (``api/internal.py``), never from the worker's message.
+
 State here is deliberately ephemeral - it is a cache of what is happening *now*.
 Durable records are written to the database when the call ends.
 """
@@ -37,6 +41,7 @@ class LiveCall:
     """Current state of one in-progress call."""
 
     call_id: str
+    workspace_id: str
     snapshot: dict[str, Any] = field(default_factory=dict)
     events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=EVENT_HISTORY))
     updated_at: float = field(default_factory=time.time)
@@ -58,33 +63,40 @@ class MonitorHub:
     def __init__(self) -> None:
         self._calls: dict[str, LiveCall] = {}
         #: Dashboard subscriber queues. Each gets its own so a slow client
-        #: cannot block the others.
-        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        #: cannot block the others. Mapped to the workspace it may see.
+        self._subscribers: dict[asyncio.Queue[dict[str, Any]], str] = {}
         self._lock = asyncio.Lock()
 
     # -- ingest (from the worker) -----------------------------------------
 
-    async def publish_event(self, call_id: str, event: dict[str, Any]) -> None:
+    def _live(self, call_id: str, workspace_id: str) -> LiveCall:
         call = self._calls.get(call_id)
         if call is None:
-            call = LiveCall(call_id=call_id)
-            self._calls[call_id] = call
-
-        call.events.append(event)
+            call = self._calls[call_id] = LiveCall(call_id=call_id, workspace_id=workspace_id)
+        elif call.workspace_id != workspace_id:
+            raise ValueError(f"call {call_id} is live in another workspace")
         call.updated_at = time.time()
-        await self._broadcast({"type": "event", "call_id": call_id, "event": event})
+        return call
 
-    async def publish_snapshot(self, call_id: str, snapshot: dict[str, Any]) -> None:
-        call = self._calls.get(call_id)
-        if call is None:
-            call = LiveCall(call_id=call_id)
-            self._calls[call_id] = call
+    async def publish_event(
+        self, call_id: str, event: dict[str, Any], *, workspace_id: str
+    ) -> None:
+        self._live(call_id, workspace_id).events.append(event)
+        await self._broadcast(
+            workspace_id, {"type": "event", "call_id": call_id, "event": event}
+        )
 
-        call.snapshot = snapshot
-        call.updated_at = time.time()
-        await self._broadcast({"type": "snapshot", "call_id": call_id, "snapshot": snapshot})
+    async def publish_snapshot(
+        self, call_id: str, snapshot: dict[str, Any], *, workspace_id: str
+    ) -> None:
+        self._live(call_id, workspace_id).snapshot = snapshot
+        await self._broadcast(
+            workspace_id, {"type": "snapshot", "call_id": call_id, "snapshot": snapshot}
+        )
 
-    async def publish_vad(self, call_id: str, batch: dict[str, Any]) -> None:
+    async def publish_vad(
+        self, call_id: str, batch: dict[str, Any], *, workspace_id: str
+    ) -> None:
         """Per-frame VAD telemetry, batched by the worker.
 
         Deliberately *not* stored on the LiveCall: at 50 frames a second this
@@ -93,36 +105,47 @@ class MonitorHub:
         from the moment it connected, which is the correct behaviour for a
         live scope.
         """
-        call = self._calls.get(call_id)
-        if call is not None:
-            call.updated_at = time.time()
-        await self._broadcast({"type": "vad", "call_id": call_id, "vad": batch})
+        if call_id in self._calls:
+            self._live(call_id, workspace_id)
+        await self._broadcast(workspace_id, {"type": "vad", "call_id": call_id, "vad": batch})
 
-    async def end_call(self, call_id: str, summary: dict[str, Any] | None = None) -> None:
+    async def end_call(
+        self, call_id: str, summary: dict[str, Any] | None = None, *, workspace_id: str
+    ) -> None:
         self._calls.pop(call_id, None)
         await self._broadcast(
-            {"type": "call_ended", "call_id": call_id, "summary": summary or {}}
+            workspace_id, {"type": "call_ended", "call_id": call_id, "summary": summary or {}}
         )
+
+    async def publish(self, workspace_id: str, message: dict[str, Any]) -> None:
+        """Send something that is not about one live call, such as a workspace event."""
+        await self._broadcast(workspace_id, message)
+
+    def watches(self, workspace_id: str) -> bool:
+        """Whether any dashboard of this workspace is connected."""
+        return workspace_id in self._subscribers.values()
 
     # -- subscribe (dashboard clients) ------------------------------------
 
-    async def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+    async def subscribe(self, workspace_id: str) -> asyncio.Queue[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
         async with self._lock:
-            self._subscribers.add(queue)
+            self._subscribers[queue] = workspace_id
         # Seed with current state so the UI paints immediately.
-        await queue.put({"type": "bootstrap", "calls": self.active_calls()})
+        await queue.put({"type": "bootstrap", "calls": self.active_calls(workspace_id)})
         return queue
 
     async def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         async with self._lock:
-            self._subscribers.discard(queue)
+            self._subscribers.pop(queue, None)
 
-    async def _broadcast(self, message: dict[str, Any]) -> None:
+    async def _broadcast(self, workspace_id: str, message: dict[str, Any]) -> None:
         if not self._subscribers:
             return
         stale: list[asyncio.Queue[dict[str, Any]]] = []
-        for queue in list(self._subscribers):
+        for queue, theirs in list(self._subscribers.items()):
+            if theirs != workspace_id:
+                continue
             try:
                 queue.put_nowait(message)
             except asyncio.QueueFull:
@@ -133,22 +156,25 @@ class MonitorHub:
         if stale:
             async with self._lock:
                 for queue in stale:
-                    self._subscribers.discard(queue)
+                    self._subscribers.pop(queue, None)
 
     # -- reads -------------------------------------------------------------
 
-    def active_calls(self) -> list[dict[str, Any]]:
+    def active_calls(self, workspace_id: str) -> list[dict[str, Any]]:
         self.sweep()
-        return [c.to_payload() for c in self._calls.values()]
+        return [c.to_payload() for c in self._calls.values() if c.workspace_id == workspace_id]
 
-    def get(self, call_id: str) -> dict[str, Any] | None:
+    def get(self, call_id: str, workspace_id: str) -> dict[str, Any] | None:
         call = self._calls.get(call_id)
-        return call.to_payload() if call else None
+        return call.to_payload() if call and call.workspace_id == workspace_id else None
 
-    @property
-    def active_count(self) -> int:
-        self.sweep()
-        return len(self._calls)
+    def workspace_of(self, call_id: str) -> str | None:
+        """For the ingest side: the workspace of a call that is already live."""
+        call = self._calls.get(call_id)
+        return call.workspace_id if call else None
+
+    def active_count(self, workspace_id: str) -> int:
+        return len(self.active_calls(workspace_id))
 
     @property
     def subscriber_count(self) -> int:

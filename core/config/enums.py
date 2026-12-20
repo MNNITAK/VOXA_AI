@@ -136,6 +136,9 @@ class CallStatus(StrEnum):
     FAILED = "failed"
     NO_ANSWER = "no_answer"
     BUSY = "busy"
+    #: The callee pressed decline. Kept apart from ``failed`` so that nothing
+    #: redials somebody who said no.
+    DECLINED = "declined"
     CANCELED = "canceled"
     TRANSFERRED = "transferred"
 
@@ -149,6 +152,7 @@ _TERMINAL_STATUSES = frozenset(
         CallStatus.COMPLETED,
         CallStatus.FAILED,
         CallStatus.NO_ANSWER,
+        CallStatus.DECLINED,
         CallStatus.BUSY,
         CallStatus.CANCELED,
         CallStatus.TRANSFERRED,
@@ -228,3 +232,148 @@ class ProviderHealth(StrEnum):
     DEGRADED = "degraded"
     UNHEALTHY = "unhealthy"
     UNCONFIGURED = "unconfigured"
+
+
+# --------------------------------------------------------------------------- #
+#  Tenancy, trust and the call lifecycle (ARCHITECTURE §3, frozen in W0-1)
+# --------------------------------------------------------------------------- #
+
+
+class TrustLevel(StrEnum):
+    """Workspace trust (A3). Third-party dialing needs ``approved`` + a registered DID."""
+
+    SANDBOX = "sandbox"
+    APPROVED = "approved"
+    SUSPENDED = "suspended"
+
+
+class Principal(StrEnum):
+    """Who is on the other end of a call, for tool authorisation (§7.3)."""
+
+    USER = "user"
+    THIRD_PARTY = "third_party"
+    UNKNOWN = "unknown"
+
+
+class FinalSource(StrEnum):
+    """Which path finalised a call record. Upgrades one way only (§5.7)."""
+
+    NONE = "none"
+    RECONCILED = "reconciled"
+    REPORTED = "reported"
+
+
+class AnalysisStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class RoutingStrategy(StrEnum):
+    """How an inbound call to a DID picks its agent (§10)."""
+
+    FIXED_AGENT = "fixed_agent"
+    BY_CALLER_ID = "by_caller_id"
+
+
+class UnknownCallerPolicy(StrEnum):
+    REJECT = "reject"
+    INFO_AGENT = "info_agent"
+
+
+class LeadStage(StrEnum):
+    """Where a lead is in the pipeline. The owner's to change; calls only move it forward."""
+
+    NEW = "new"
+    CONTACTED = "contacted"
+    QUALIFIED = "qualified"
+    BOOKED = "booked"
+    WON = "won"
+    LOST = "lost"
+
+
+class LeadTemperature(StrEnum):
+    HOT = "hot"
+    WARM = "warm"
+    COLD = "cold"
+
+
+class FollowUpState(StrEnum):
+    """Whether a lead is called again without being asked."""
+
+    ACTIVE = "active"
+    #: By the owner, who can resume it.
+    PAUSED = "paused"
+    #: Nothing more to try, or cold.
+    PARKED = "parked"
+    #: Booked, declined, opted out or closed.
+    STOPPED = "stopped"
+
+
+class FollowUpStatus(StrEnum):
+    SCHEDULED = "scheduled"
+    DONE = "done"
+    SKIPPED = "skipped"
+    #: Something the owner did replaced it.
+    SUPERSEDED = "superseded"
+
+
+class KnowledgeStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class FactSheetStatus(StrEnum):
+    #: There is a draft the owner has not approved.
+    DRAFT = "draft"
+    APPROVED = "approved"
+
+
+class SimRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class CampaignKind(StrEnum):
+    CAMPAIGN = "campaign"
+    INTENT_BATCH = "intent_batch"
+
+
+class UsagePool(StrEnum):
+    """Global daily budget pools (§6.7)."""
+
+    SELF = "self"
+    SANDBOX = "sandbox"
+    APPROVED = "approved"
+    PLATFORM = "platform"
+
+
+class UsageSourceKind(StrEnum):
+    CALL = "call"
+    LLM = "llm"
+    SIM = "sim"
+    WEB_CALL = "web_call"
+    VERIFICATION = "verification"
+    #: A provider request an admin made to see whether it works.
+    PROBE = "probe"
+
+
+class UsageCategory(StrEnum):
+    CALLS = "calls"
+    SECONDS = "seconds"
+    USD = "usd"
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    DEAD = "dead"

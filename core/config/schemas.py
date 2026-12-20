@@ -7,6 +7,8 @@ engine consumes them - one definition, no drift.
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -24,9 +26,54 @@ from core.config.enums import (
     TTSProviderId,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid", use_enum_values=True, validate_assignment=True)
+
+
+def coerce_variables(values: Any) -> Any:
+    """Stringify prompt-variable values; drop ``None``.
+
+    Variables are substituted into prompt text, so they are strings - but they
+    are fed from JSON sources (captured contact fields, API payloads) that hold
+    ints, floats and booleans. Booleans render as JSON does (``true``) and
+    containers as JSON, so the model sees the value the operator saw.
+    Anything that is not a mapping is passed through for pydantic to reject.
+    """
+    if not isinstance(values, dict):
+        return values
+    out: dict[str, str] = {}
+    for key, value in values.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            out[str(key)] = "true" if value else "false"
+        elif isinstance(value, (dict, list, tuple)):
+            out[str(key)] = json.dumps(value, ensure_ascii=False, default=str)
+        else:
+            out[str(key)] = str(value)
+    return out
+
+
+def merge_variables(*sources: Any) -> dict[str, str]:
+    """Merge prompt-variable sources, later ones winning.
+
+    Each source is coerced on its own *before* merging: a ``None`` in a later
+    source does not erase an earlier value, and a source that is not a mapping
+    (a malformed contact record) is skipped instead of failing the call.
+    """
+    merged: dict[str, str] = {}
+    for source in sources:
+        if not source:
+            continue
+        coerced = coerce_variables(source)
+        if not isinstance(coerced, dict):
+            logger.warning("ignoring prompt variables of type %s", type(source).__name__)
+            continue
+        merged.update(coerced)
+    return merged
 
 
 # --------------------------------------------------------------------------- #
@@ -262,6 +309,13 @@ class BargeInConfig(_Base):
             "houdu", "ಹೌದು", "ಸರಿ",
             "athe", "sheri", "അതെ", "ശരി",
             "haa", "હા", "સારું",
+            # Other spellings of the same sounds, as STT writes them.
+            "yep", "yup", "mm hmm", "mhmm", "alright", "bilkul", "बिल्कुल", "बिलकुल",
+            "theek", "thik", "thik ache", "han", "haan jee",
+            "ठीक", "हां जी", "हाँजी", "हांजी", "हूँ", "हूं", "ठीक आहे",
+            "aama", "aamaam", "aamam", "seri", "ஆமாம்", "ஆம்", "ம்ம்", "சரிங்க",
+            "avunandi", "అవునండి", "ఆ", "howdu", "ಹೌದ್ರಿ", "athey", "ആ", "ഉം",
+            "hyan", "accha thik ache", "ঠিক", "barabar", "બરાબર", "ਠੀਕ", "ਅੱਛਾ",
             "ਹਾਂ", "ਹਾਂ ਜੀ", "ਠੀਕ ਹੈ",
         ]
     )
@@ -334,23 +388,56 @@ class ToolConfig(_Base):
     name: str
     description: str
     parameters: list[ToolParameter] = Field(default_factory=list)
-    #: ``builtin`` dispatches to ``core.engine.tools``; ``webhook`` POSTs to ``url``.
-    kind: Literal["builtin", "webhook"] = "builtin"
+    #: ``builtin`` dispatches to ``core.engine.tools``; ``webhook`` POSTs to ``url``;
+    #: ``connector`` goes through the control plane's executor (ARCHITECTURE §7.2).
+    kind: Literal["builtin", "webhook", "connector"] = "builtin"
     url: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     timeout_ms: int = Field(default=6_000, ge=250, le=30_000)
     #: Spoken while the tool runs so the line does not go dead.
     filler_phrase: str | None = "One moment while I check that."
     enabled: bool = True
+    #: Full JSON Schema of the arguments; takes precedence over ``parameters``,
+    #: which is flat and cannot express arrays or nested objects. Omitted from
+    #: dumps when unset, so a worker that predates the field still accepts them.
+    json_schema: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: Catalog name of the connector tool this runs (``calendar.create_event``).
+    #: Unset means ``name``. Omitted from dumps when unset, as above.
+    connector_tool: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @field_validator("json_schema")
+    @classmethod
+    def _schema_is_an_object(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is not None and v.get("type") != "object":
+            raise ValueError("a tool's json_schema must have type 'object'")
+        return v
 
     @model_validator(mode="after")
-    def _webhook_needs_url(self) -> "ToolConfig":
+    def _kind_matches_target(self) -> "ToolConfig":
         if self.kind == "webhook" and not self.url:
             raise ValueError(f"tool '{self.name}' is a webhook but has no url")
+        if self.connector_tool and self.kind != "connector":
+            raise ValueError(f"tool '{self.name}' names a connector tool but is a {self.kind}")
         return self
 
-    def to_json_schema(self) -> dict[str, Any]:
-        """Render as an OpenAI/Anthropic-style function schema."""
+    @property
+    def connector_target(self) -> str:
+        """The connector tool to execute, as the connector catalog spells it."""
+        return self.connector_tool or self.name
+
+    def to_json_schema(self, *, llm_name: str | None = None) -> dict[str, Any]:
+        """Render as an OpenAI/Anthropic-style function schema.
+
+        ``llm_name`` replaces ``name`` when that is not a valid function name
+        for the providers (see :class:`core.config.tool_names.ToolNameMap`).
+        """
+        if self.json_schema is not None:
+            return {
+                "name": llm_name or self.name,
+                "description": self.description,
+                "parameters": {"properties": {}, **self.json_schema},
+            }
+
         props: dict[str, Any] = {}
         required: list[str] = []
         for p in self.parameters:
@@ -361,7 +448,7 @@ class ToolConfig(_Base):
             if p.required:
                 required.append(p.name)
         return {
-            "name": self.name,
+            "name": llm_name or self.name,
             "description": self.description,
             "parameters": {"type": "object", "properties": props, "required": required},
         }
@@ -429,6 +516,25 @@ def indian_stt_chain() -> ProviderChain:
     )
 
 
+def with_stt_backup(config: AgentConfig) -> AgentConfig:
+    """``config`` with Deepgram behind its only STT provider.
+
+    Agents saved without a backup get one this way as soon as the platform has a
+    Deepgram key; without one the link is ignored (``registry.build_chain``). A
+    chain that already mentions Deepgram, even switched off, is left alone, and
+    so is a language it does not hear.
+    """
+    backup = indian_stt_chain().links[-1]
+    if len({link.provider for link in config.stt.enabled_links()}) != 1:
+        return config
+    if any(link.provider == backup.provider for link in config.stt.links):
+        return config
+    if backup.provider not in languages.get(config.language.input_language).provider_codes:
+        return config
+    stt = config.stt.model_copy(update={"links": [*config.stt.links, backup]})
+    return config.model_copy(update={"stt": stt})
+
+
 def default_llm_chain() -> ProviderChain:
     """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
 
@@ -460,6 +566,40 @@ def indian_tts_chain() -> ProviderChain:
             ProviderLink(provider=TTSProviderId.SARVAM, model="bulbul:v4-flash", timeout_ms=6_000),
         ]
     )
+
+
+class CallerActionsConfig(_Base):
+    """Limits on what an agent may do for callers (ARCHITECTURE §11.2, B7).
+
+    Which tools it may use at all is ``AgentConfig.third_party_tools``.
+    """
+
+    #: Days on which appointments may be booked: 0 is Monday.
+    booking_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5], min_length=1, max_length=7)
+    #: In the workspace's time zone.
+    booking_opens: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    booking_closes: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    booking_minutes: int = Field(default=30, ge=10, le=240)
+    #: Appointments this agent may book in a day, for all callers together.
+    bookings_per_day: int = Field(default=20, ge=1, le=200)
+    #: What a payment link says it is for. Callers have no say in it. Empty: a plain sentence.
+    payment_description: str = Field(default="", max_length=100)
+    #: The most one payment link may ask for. None: callers get no payment links.
+    payment_limit_rupees: int | None = Field(default=None, ge=1, le=100_000)
+
+    @field_validator("booking_days")
+    @classmethod
+    def _weekdays(cls, value: list[int]) -> list[int]:
+        if not set(value) <= set(range(7)):
+            raise ValueError("days are numbered 0 (Monday) to 6 (Sunday)")
+        return sorted(set(value))
+
+    @model_validator(mode="after")
+    def _open_long_enough(self) -> CallerActionsConfig:
+        opens, closes = (int(t[:2]) * 60 + int(t[3:]) for t in (self.booking_opens, self.booking_closes))
+        if closes - opens < self.booking_minutes:
+            raise ValueError("the closing time must leave room for at least one appointment after the opening time")
+        return self
 
 
 class AgentConfig(_Base):
@@ -513,12 +653,22 @@ class AgentConfig(_Base):
 
     # -- tools & limits ----------------------------------------------------
     tools: list[ToolConfig] = Field(default_factory=list)
+    #: Connector tools this agent may use while talking to somebody other than
+    #: the account's owner, for tools that need that permission
+    #: (``appointment.book``). Empty: none of them.
+    third_party_tools: list[str] = Field(default_factory=list, max_length=50)
+    caller_actions: CallerActionsConfig = Field(default_factory=CallerActionsConfig)
     max_call_duration_s: int = Field(default=600, ge=30, le=7_200)
     #: Number dialled by the ``transfer_call`` tool when none is specified.
     transfer_number: str | None = None
     record_call: bool = True
     #: Template variables substituted into prompts, e.g. ``{{customer_name}}``.
     variables: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("variables", mode="before")
+    @classmethod
+    def _stringify_variables(cls, value: Any) -> Any:
+        return coerce_variables(value)
 
     @property
     def effective_max_tokens(self) -> int:
@@ -542,6 +692,11 @@ class RuntimeOverrides(_Base):
     output_language: str | None = None
     voice_id: str | None = None
     variables: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("variables", mode="before")
+    @classmethod
+    def _stringify_variables(cls, value: Any) -> Any:
+        return coerce_variables(value)
 
     def apply(self, cfg: AgentConfig) -> AgentConfig:
         """Return a new config with overrides applied. Never mutates ``cfg``."""

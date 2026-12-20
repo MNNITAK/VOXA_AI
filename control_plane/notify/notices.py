@@ -1,0 +1,213 @@
+"""Which events the owner is told about, and in which words."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from control_plane.db.models import Event
+from control_plane.events.types import EventType
+from core.briefs.contract import PERSONAL_KINDS
+from core.config.settings import get_settings
+
+TELEGRAM, EMAIL, DASHBOARD = "telegram", "email", "dashboard"
+CHANNELS = (TELEGRAM, EMAIL, DASHBOARD)
+
+
+class NotifyPrefs(BaseModel):
+    """The contents of ``user_profile.notify_prefs``. Everything is on by default."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    telegram: bool = True
+    email: bool = True
+    dashboard: bool = True
+    #: Event types not to be told about, e.g. ``payment.received``.
+    muted: list[str] = []
+
+    @classmethod
+    def load(cls, stored: Any) -> NotifyPrefs:
+        try:
+            return cls.model_validate(stored or {})
+        except ValidationError:
+            return cls()  # a broken preference must not silence anything
+
+    def allow(self, channel: str, event_type: str) -> bool:
+        return event_type in SECURITY or (getattr(self, channel) and event_type not in self.muted)
+
+
+@dataclass(frozen=True)
+class Notice:
+    title: str
+    body: str
+    channels: tuple[str, ...] = CHANNELS
+
+    def as_dict(self) -> dict[str, str]:
+        return {"title": self.title, "body": self.body}
+
+
+#: Sent whatever the preferences say: silence is what an intruder would want.
+SECURITY = frozenset({EventType.PIN_LOCKED.value, EventType.PHONE_CLAIM_REQUESTED.value})
+
+
+def _when(value: Any, tz: str | None) -> str | None:
+    """``19 Dec, 14:05 IST`` in the reader's zone, from an ISO time."""
+    try:
+        at = datetime.fromisoformat(value)
+        local = at.astimezone(ZoneInfo(tz or get_settings().default_timezone))
+    except (TypeError, ValueError, KeyError, OSError, OverflowError):
+        return None
+    return f"{local.day} {local:%b, %H:%M %Z}"
+
+
+def _pin_locked(p: dict[str, Any], tz: str | None) -> Notice:
+    until = _when(p.get("retry_at"), tz)
+    who = "for every caller ID" if p.get("all_callers") else "for that caller"
+    return Notice(
+        "Your phone PIN is locked",
+        "A wrong PIN was entered several times on a call to your Voxa assistant. The PIN is now "
+        f"blocked {who}{f' until {until}' if until else ' for a while'}. Nobody got in with it. "
+        "If this was not you, choose a new PIN in your dashboard.",
+    )
+
+
+def _connector_error(p: dict[str, Any], _tz: str | None) -> Notice:
+    name = str(p.get("connector_id") or "A connection").replace("_", " ").capitalize()
+    return Notice(
+        f"{name} needs reconnecting",
+        "Access was refused or has expired, so your assistant cannot use it. "
+        "Reconnect it on the Connectors page.",
+    )
+
+
+def _payment(p: dict[str, Any], _tz: str | None) -> Notice:
+    paise = p.get("amount_paise")
+    known = type(paise) is int and 0 < paise < 10**15
+    amount = f"{p.get('currency') or 'INR'} {paise / 100:,.2f}" if known else "A payment"
+    test = " This was a test payment: no money moved." if p.get("test_mode") else ""
+    return Notice("Payment received", f"{amount} was paid through a payment link.{test}")
+
+
+def _webhook_disabled(p: dict[str, Any], _tz: str | None) -> Notice:
+    what = "took too long to answer" if p.get("reason") == "slow" else "failed"
+    return Notice(
+        "A webhook was switched off",
+        f"{p.get('host') or 'Your endpoint'} {what} {p.get('failures') or 'many'} times in a row. "
+        "Fix it, then switch it on again on the Webhooks page.",
+    )
+
+
+def _opt_out(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "Someone may not want more calls",
+        "A person seemed to ask for no more calls but did not confirm it. They are on your "
+        "do-not-call list until you review it.",
+    )
+
+
+def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice("Usage limit reached", "You have reached a usage limit. The Usage page shows which one.")
+
+
+def _report(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice("Your report is ready", "Your assistant has finished the tasks you left it. Open the dashboard.")
+
+
+def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
+    """Only alarms and reminders: a campaign would send one message per number."""
+    kind = str(p.get("kind"))
+    if kind not in PERSONAL_KINDS:
+        return None
+    what = "wake-up call" if kind == "wakeup" else "reminder call"
+    when = _when(p.get("run_at"), tz)
+    reason = str(p.get("failure_reason") or "unknown").replace("_", " ").lower()
+    return Notice(
+        f"Your {what} did not happen", f"Your {what}{f' of {when}' if when else ''} could not be made: {reason}."
+    )
+
+
+def _claim(p: dict[str, Any], tz: str | None) -> Notice:
+    until = _when(p.get("until"), tz)
+    return Notice(
+        "Someone is claiming your phone number",
+        f"Another Voxa account asked to use {p.get('label') or 'a number'} that is verified in yours. "
+        f"It becomes theirs {f'on {until}' if until else 'in a few days'} unless you block it in your "
+        "dashboard.",
+    )
+
+
+def _knowledge_failed(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "A document could not be read",
+        f"{p.get('title') or 'A document'} was not added to your agent's knowledge. "
+        f"{p.get('error') or 'Please try again.'}",
+    )
+
+
+def _callback(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "A caller is waiting for an answer",
+        f"Your agent could not answer this and promised a call back: {p.get('question') or 'see the call'}",
+    )
+
+
+def _appointment(p: dict[str, Any], tz: str | None) -> Notice:
+    when = _when(p.get("start"), tz)
+    phone = f", {p['phone_number']}" if p.get("phone_number") else ""
+    return Notice(
+        f"New appointment{f': {when}' if when else ''}",
+        f"{p.get('caller_name') or 'A caller'}{phone}. For: {p.get('purpose') or 'not said'}. "
+        "Your agent booked it on a call, and it is in your calendar.",
+    )
+
+
+def _quality_check(p: dict[str, Any], _tz: str | None) -> Notice:
+    return Notice(
+        "Your quality check is done",
+        f"{p.get('passed') or 0} of {p.get('total') or 0} simulated calls went well.",
+        (DASHBOARD,),
+    )
+
+
+def _custom(p: dict[str, Any], _tz: str | None) -> Notice:
+    wanted = p.get("channels")
+    if not isinstance(wanted, list | tuple) or not wanted:
+        wanted = (DASHBOARD,)
+    return Notice(
+        str(p.get("title") or "Voxa"), str(p.get("body") or ""), tuple(c for c in CHANNELS if c in wanted)
+    )
+
+
+_BUILDERS: dict[str, Callable[[dict[str, Any], str | None], Notice | None]] = {
+    EventType.PIN_LOCKED: _pin_locked,
+    EventType.CONNECTOR_ERROR: _connector_error,
+    EventType.PAYMENT_RECEIVED: _payment,
+    EventType.WEBHOOK_DISABLED: _webhook_disabled,
+    EventType.OPT_OUT_UNCONFIRMED: _opt_out,
+    EventType.USAGE_CAP_REACHED: _cap,
+    EventType.DEFERRED_REPORT_READY: _report,
+    EventType.BRIEF_FAILED: _brief_failed,
+    EventType.PHONE_CLAIM_REQUESTED: _claim,
+    EventType.KNOWLEDGE_FAILED: _knowledge_failed,
+    EventType.CALLBACK_REQUESTED: _callback,
+    EventType.APPOINTMENT_BOOKED: _appointment,
+    EventType.QUALITY_CHECK_COMPLETED: _quality_check,
+    EventType.NOTIFICATION_CREATED: _custom,
+}
+
+
+def notice_for(event: Event, tz: str | None = None) -> Notice | None:
+    """The message for an event, or None when it is not worth one."""
+    build = _BUILDERS.get(event.type)
+    return build(event.payload or {}, tz) if build else None
+
+
+def admin_notice(event: Event) -> Notice:
+    """``system.*`` events, for the platform's operators."""
+    facts = ", ".join(f"{k}: {v}" for k, v in sorted((event.payload or {}).items()) if v is not None)
+    return Notice(f"Voxa: {event.type}", facts)

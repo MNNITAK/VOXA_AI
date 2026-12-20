@@ -1,62 +1,86 @@
 /**
  * Server-side proxy to the FastAPI control plane.
  *
- * Everything the browser calls goes through here so the API key stays on the
- * server and never reaches the bundle. It also means the dashboard has no CORS
- * requirements and can be deployed on a different host from the API.
+ * Adds exactly two things the browser cannot be trusted to send: the signed-in
+ * user's Clerk JWT, and their IP address vouched for by `PROXY_SECRET`. It holds
+ * no key of its own, so a request without a session gets nothing.
  */
 
 import { auth } from "@clerk/nextjs/server";
 import { NextRequest, NextResponse } from "next/server";
 
+import { authRequired } from "@/lib/server/access";
+
 const API_URL = (process.env.CONTROL_PLANE_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
-const API_KEY = process.env.CONTROL_PLANE_API_KEY ?? "";
+const PROXY_SECRET = process.env.PROXY_SECRET ?? "";
 
-/** Hop-by-hop headers that must not be forwarded. */
-const STRIPPED = new Set([
-  "host",
-  "connection",
-  "keep-alive",
-  "transfer-encoding",
-  "upgrade",
-  "content-length",
-]);
+const PREFIX = "/api/proxy/";
 
-async function forward(request: NextRequest, path: string[]): Promise<NextResponse> {
-  const target = `${API_URL}/api/v1/${path.join("/")}${request.nextUrl.search}`;
+/**
+ * The only request headers passed on. An allowlist, so that a browser cannot
+ * send credentials or client-IP headers of its own, and its cookies stay here.
+ */
+const FORWARDED = ["accept", "accept-language", "content-type", "idempotency-key", "x-timezone"];
 
-  const headers = new Headers();
-  request.headers.forEach((value, key) => {
-    if (!STRIPPED.has(key.toLowerCase())) headers.set(key, value);
-  });
-  if (API_KEY) headers.set("X-API-Key", API_KEY);
+/** The only response headers passed back. */
+const RETURNED = ["content-type", "content-disposition", "cache-control", "retry-after"];
 
-  // Attach the signed-in customer's identity.
-  //
-  // This is what makes tenancy real. The control plane resolves scope in order
-  // of specificity — identity first, then a workspace key, then the global
-  // operator key — so without this header every request arrives as the
-  // operator and lands in the default workspace, no matter who is signed in.
-  //
-  // Minted server-side and never exposed to the bundle, same as the API key
-  // above. A signed-out visitor simply has no token, which is not an error:
-  // the public funnel pages are meant to work before anyone signs in.
-  try {
-    const { getToken } = await auth();
-    const jwt = await getToken();
-    if (jwt) headers.set("Authorization", `Bearer ${jwt}`);
-  } catch {
-    // Clerk not configured, or no session. Fall through to key auth.
+/**
+ * The one cookie of the API's own: it ties an OAuth connection to the browser
+ * that started it. No other cookie passes in either direction.
+ */
+const OAUTH_COOKIE = "voxa_oauth_nonce";
+const OAUTH_PATH = /^\/api\/v1\/connectors\/(oauth\/complete|[^/]+\/oauth\/start)$/;
+
+const fail = (status: number, detail: string) => NextResponse.json({ detail }, { status });
+
+/**
+ * The address the reverse proxy saw. The last entry is the one it added (Caddy
+ * overwrites the header); earlier entries could come from the client.
+ */
+function clientIp(request: NextRequest): string {
+  return request.headers.get("x-forwarded-for")?.split(",").pop()?.trim() ?? "";
+}
+
+async function forward(request: NextRequest): Promise<NextResponse> {
+  // The raw path, not the decoded params: re-joining those could turn an
+  // encoded slash or dot segment into a different route.
+  const base = new URL(`${API_URL}/api/v1/`);
+  const target = new URL(base.href + request.nextUrl.pathname.slice(PREFIX.length));
+  target.search = request.nextUrl.search;
+  if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) {
+    return fail(404, "Not found.");
   }
 
-  const init: RequestInit = { method: request.method, headers, cache: "no-store" };
+  const headers = new Headers();
+  for (const name of FORWARDED) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
 
+  const oauth = OAUTH_PATH.test(target.pathname);
+  const nonce = oauth ? request.cookies.get(OAUTH_COOKIE)?.value : undefined;
+  if (nonce && /^[\w-]+$/.test(nonce)) headers.set("Cookie", `${OAUTH_COOKIE}=${nonce}`);
+
+  if (authRequired) {
+    const { userId, getToken } = await auth();
+    const jwt = userId ? await getToken() : null;
+    if (!jwt) return fail(401, "Sign in to continue.");
+    headers.set("Authorization", `Bearer ${jwt}`);
+
+    // Without it every user shares this server's IP, and so one rate limit.
+    if (!PROXY_SECRET) return fail(500, "PROXY_SECRET is not set on the dashboard.");
+  }
+  if (PROXY_SECRET) {
+    headers.set("X-Proxy-Auth", PROXY_SECRET);
+    headers.set("X-Client-IP", clientIp(request));
+  }
+
+  const init: RequestInit = { method: request.method, headers, cache: "no-store", redirect: "manual" };
   if (!["GET", "HEAD"].includes(request.method)) {
     // Pass the body through untouched so multipart uploads (CSV import) keep
     // their boundary intact.
     init.body = await request.arrayBuffer();
-    // @ts-expect-error -- required by undici when a body is present
-    init.duplex = "half";
   }
 
   let response: Response;
@@ -65,44 +89,37 @@ async function forward(request: NextRequest, path: string[]): Promise<NextRespon
   } catch (error) {
     // The control plane being down is the single most likely setup problem, so
     // say so explicitly rather than surfacing a bare network error.
-    return NextResponse.json(
-      {
-        detail:
-          `Cannot reach the control plane at ${API_URL}. ` +
-          `Start it with: uvicorn control_plane.main:app --reload`,
-        cause: error instanceof Error ? error.message : String(error),
-      },
-      { status: 503 },
+    console.error(`control plane unreachable at ${API_URL}`, error);
+    return fail(
+      503,
+      authRequired
+        ? "The service is unavailable. Try again in a minute."
+        : `Cannot reach the control plane at ${API_URL}. ` +
+            "Start it with: uvicorn control_plane.main:app --reload",
     );
   }
 
-  if (response.status === 204) {
-    return new NextResponse(null, { status: 204 });
+  const returned = new Headers();
+  for (const name of RETURNED) {
+    const value = response.headers.get(name);
+    if (value) returned.set(name, value);
   }
-
-  const body = await response.arrayBuffer();
-  return new NextResponse(body, {
+  if (oauth) {
+    for (const cookie of response.headers.getSetCookie()) {
+      if (cookie.startsWith(`${OAUTH_COOKIE}=`)) returned.append("set-cookie", cookie);
+    }
+  }
+  const empty = response.status === 204 || response.status === 304;
+  return new NextResponse(empty ? null : await response.arrayBuffer(), {
     status: response.status,
-    headers: {
-      "content-type": response.headers.get("content-type") ?? "application/json",
-    },
+    headers: returned,
   });
 }
 
-type Ctx = { params: Promise<{ path: string[] }> };
-
-export async function GET(request: NextRequest, ctx: Ctx) {
-  return forward(request, (await ctx.params).path);
-}
-export async function POST(request: NextRequest, ctx: Ctx) {
-  return forward(request, (await ctx.params).path);
-}
-export async function PUT(request: NextRequest, ctx: Ctx) {
-  return forward(request, (await ctx.params).path);
-}
-export async function PATCH(request: NextRequest, ctx: Ctx) {
-  return forward(request, (await ctx.params).path);
-}
-export async function DELETE(request: NextRequest, ctx: Ctx) {
-  return forward(request, (await ctx.params).path);
-}
+export {
+  forward as GET,
+  forward as POST,
+  forward as PUT,
+  forward as PATCH,
+  forward as DELETE,
+};

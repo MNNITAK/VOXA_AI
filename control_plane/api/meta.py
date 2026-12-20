@@ -8,8 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.api.deps import Scope
+from control_plane.db.session import get_session
+from control_plane.services.credentials import platform_warnings
 from core.config import languages
 from core.config.enums import (
     AgentRole,
@@ -116,11 +120,13 @@ async def builtin_tools() -> list[dict[str, Any]]:
 
 
 @router.get("/health")
-async def system_health() -> dict[str, Any]:
-    """Configuration problems that would break a live call.
+async def system_health(
+    scope: Scope, session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    """Configuration problems that would break a live call, and warnings that could.
 
     Surfaced in the dashboard's Settings page so misconfiguration is visible
-    before a demo rather than during one.
+    before a demo rather than during one. What they are is for admins.
     """
     settings = get_settings()
     problems = settings.validate_for_runtime()
@@ -128,11 +134,12 @@ async def system_health() -> dict[str, Any]:
     return {
         "status": "degraded" if problems else "ok",
         "environment": settings.environment,
-        "problems": problems,
+        "problems": problems if scope.is_platform_admin else [],
+        "warnings": await platform_warnings(session) if scope.is_platform_admin else [],
         "livekit_configured": settings.livekit_configured,
         "sip_configured": bool(settings.sip_trunk_id),
         "master_key_set": bool(settings.master_key),
-        "api_key_set": bool(settings.api_key),
+        "auth_mode": settings.auth_mode,
         "providers_registered": {
             "stt": len(registry.catalogue(Modality.STT)),
             "tts": len(registry.catalogue(Modality.TTS)),

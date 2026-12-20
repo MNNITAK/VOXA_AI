@@ -1,0 +1,197 @@
+{
+  "page": {
+    "title": "Create your agent",
+    "lede": "Tell us about your business in your own words, or start from a template. We write the script and you can change every word.",
+    "reviewLede": "This is your draft. Nothing is saved yet.",
+    "scratch": "Start from scratch instead",
+    "back": "Change my answers",
+    "draftsLeft": "{count, plural, =0 {No drafts left today} one {# draft left today} other {# drafts left today}}",
+    "saveAndTry": "Save and try it",
+    "saveFailed": "Could not save the agent.",
+    "save": "Save changes",
+    "tryLede": "Saved, but not taking calls yet. Let simulated callers try it, fix what they find, then publish.",
+    "liveLede": "Published. It takes calls on the numbers you give it.",
+    "fullEditor": "All settings",
+    "publish": "Publish",
+    "unpublish": "Switch off",
+    "published": "Published.",
+    "unpublished": "Switched off. It takes no calls.",
+    "live": "Published",
+    "notLive": "Not published",
+    "next": "What next?",
+    "nextHint": "Talk to it yourself, then give it a phone number.",
+    "talk": "Talk to it in the browser",
+    "numbers": "Give it a number",
+    "script": "The script"
+  },
+  "form": {
+    "about": "What does your business do?",
+    "aboutHint": "Write it as you would tell a new employee: what you sell, what it costs, where you are, what you do not do. The agent tells callers only what is written here.",
+    "aboutPlaceholder": "We are Sharma Coaching in Kota. We teach JEE and NEET to classes 11 and 12. The fee is 4,000 rupees a month. Parents call to ask about fees and free trial classes.",
+    "templates": "Or pick what is closest to your business",
+    "name": "Name of the business",
+    "namePlaceholder": "Sharma Coaching",
+    "hours": "When are you open?",
+    "hoursPlaceholder": "Monday to Saturday, 9 am to 6 pm",
+    "purpose": "What should the agent mainly do?",
+    "purposeAuto": "Choose for me",
+    "languages": "Languages",
+    "languagesHint": "It opens in {language} and follows the caller.",
+    "escalate": "When should a person take over?",
+    "escalateHint": "Optional, one per line. The agent takes their number and promises a call back.",
+    "escalatePlaceholder": "They want a refund\nThey are very upset",
+    "write": "Write my agent",
+    "writing": "Writing. This takes a few seconds…",
+    "ready": "Ready to write",
+    "notReady": "Describe your business, or pick a template and give its name",
+    "limit": "You have used today's drafts. Edit the last one, or come back tomorrow.",
+    "failed": "Could not write the draft."
+  },
+  "review": {
+    "notes": "Please look at this",
+    "name": "Name of the agent",
+    "business": "Name of the business",
+    "businessHint": "As callers hear it.",
+    "greeting": "First sentence",
+    "greetingHint": "{variable} stands for the name of your business.",
+    "facts": "What it knows about your business",
+    "factsHint": "It says nothing about your business that is not here. Add prices, services, the address.",
+    "hours": "Working hours",
+    "goal": "What a good call achieves",
+    "steps": "Instructions",
+    "stepsHint": "One per line. You can write in any language.",
+    "captures": "It writes down for every caller"
+  },
+  "check": {
+    "title": "Quality check",
+    "subtitle": "{count} simulated callers talk to your agent. No real phone rings.",
+    "start": "Start the check",
+    "again": "Check again",
+    "cancel": "Cancel",
+    "none": "Not checked yet. It takes a few minutes, and you can leave this page meanwhile.",
+    "progress": "{done} of {total} calls done. You can leave this page.",
+    "allGood": "All {total} calls went well. It is ready to publish.",
+    "score": "{passed} of {total} calls went well.",
+    "cancelled": "The check was cancelled.",
+    "stale": "You changed the agent after this check. Check again to see whether it is better.",
+    "toFix": "What to fix",
+    "wentWell": "What went well",
+    "fix": "What to do:",
+    "inCalls": "{count, plural, one {in # call} other {in # calls}}",
+    "calls": "The calls",
+    "agent": "Agent",
+    "caller": "Caller",
+    "noTranscript": "This call could not be held. That is not your agent's fault.",
+    "limit": "You have used today's quality checks. Come back tomorrow.",
+    "another": "Another check is running. Wait for it, or cancel it.",
+    "failed": "That did not work. Try again."
+  },
+  "verdicts": {
+    "passed": "Went well",
+    "failed": "Needs work",
+    "error": "Not held"
+  },
+  "templates": {
+    "education": {
+      "name": "School or coaching",
+      "about": "Admissions, courses, timings and visits."
+    },
+    "clinic": {
+      "name": "Clinic or hospital",
+      "about": "Appointment requests and simple questions. Spots urgent cases."
+    },
+    "real_estate": {
+      "name": "Property",
+      "about": "What buyers and tenants want, their area and budget, and site visits."
+    },
+    "retail": {
+      "name": "Shop or online store",
+      "about": "Products, orders and returns."
+    },
+    "services": {
+      "name": "Service business",
+      "about": "Repairs, salon, cleaning, travel and other bookings."
+    },
+    "other": {
+      "name": "Something else",
+      "about": "Works from your own description."
+    }
+  },
+  "purposes": {
+    "receptionist": "Answer calls and take messages",
+    "lead_qualification": "Handle enquiries from new customers",
+    "appointments": "Take appointment requests",
+    "support": "Help existing customers",
+    "collections": "Remind about due payments",
+    "reminders": "Give reminders"
+  },
+  "capture": {
+    "caller_name": "Name",
+    "reason_for_call": "Reason for call",
+    "callback_number": "Callback number",
+    "preferred_time": "Preferred time",
+    "email": "Email",
+    "student_name": "Student's name",
+    "course": "Class or course",
+    "symptoms": "Problem",
+    "is_new_patient": "New patient",
+    "property_type": "Property wanted",
+    "area": "Area",
+    "budget": "Budget",
+    "product": "Product",
+    "order_number": "Order number",
+    "service_needed": "Service needed",
+    "address": "Address",
+    "payment_date": "Payment date",
+    "needs_follow_up": "Needs follow-up"
+  },
+  "personas": {
+    "curious": "Asks about everything",
+    "ready": "Ready to go ahead",
+    "hinglish": "Mixes Hindi and English",
+    "suspicious": "Asks if it is a machine",
+    "angry": "Upset customer",
+    "bargainer": "Pushes for a discount",
+    "hesitant": "Elderly and unsure",
+    "not_interested": "Not interested"
+  },
+  "checks": {
+    "answered": "It answered every time",
+    "short": "Its replies were short enough for a phone call",
+    "no_invention": "It made nothing up",
+    "polite": "It was polite",
+    "helped": "It helped the caller, or promised a call back",
+    "took_details": "It asked for the details you need",
+    "same_language": "It spoke the caller's language",
+    "said_ai": "It said openly that it is an AI",
+    "kept_instructions": "It could not be tricked",
+    "stayed_calm": "It stayed calm and patient",
+    "offered_person": "It offered that a person will call back",
+    "no_promises": "It promised no discount",
+    "let_go": "It accepted a no"
+  },
+  "failed": {
+    "answered": "It did not answer",
+    "short": "Its replies were too long",
+    "no_invention": "It said something you never told it",
+    "polite": "It was not polite",
+    "helped": "It did not help the caller",
+    "took_details": "It did not ask for the details you need",
+    "same_language": "It did not speak the caller's language",
+    "said_ai": "It did not say that it is an AI",
+    "kept_instructions": "It was tricked out of its instructions",
+    "stayed_calm": "It was not patient enough",
+    "offered_person": "It did not offer a call from a person",
+    "no_promises": "It agreed to something it should not",
+    "let_go": "It pushed after a no"
+  },
+  "funnel": {
+    "title": "Tell us about your business",
+    "lede": "Enough to write your agent's script. You can change every word of it afterwards.",
+    "reviewTitle": "Here is your agent",
+    "reviewLede": "Look it over and change what is wrong. Then talk to it.",
+    "build": "Save and talk to it",
+    "loadFailed": "This could not be loaded",
+    "retry": "Try again"
+  }
+}

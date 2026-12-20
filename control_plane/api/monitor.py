@@ -1,167 +1,157 @@
-"""Live call monitoring: worker ingest and dashboard streaming.
+"""Live call monitoring, dashboard side.
 
-Two WebSocket endpoints on opposite sides of :class:`MonitorHub`:
+Reads from :class:`MonitorHub`, which the worker feeds through
+``/internal/v1/monitor/ingest`` (``api/internal.py``). The two sides live in
+different routers with different credentials, so a dashboard client can never
+inject fake call state.
 
-* ``/monitor/ingest`` - workers push events and periodic snapshots here.
-* ``/monitor/stream`` - dashboards subscribe here and receive the fan-out.
-
-Keeping them separate means a dashboard client can never inject fake call state,
-and worker connections can be authenticated differently from browser sessions.
+The HTTP routes authenticate like every other dashboard route. The WebSocket
+cannot - browsers do not let a page set headers on the handshake - so it takes a
+single-use ticket from ``POST /monitor/tickets`` instead.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
-from sqlalchemy.ext.asyncio import AsyncSession
+import anyio
+from fastapi import APIRouter, HTTPException, Query, WebSocket, status
+from pydantic import BaseModel
+from sqlalchemy import select
 
-from control_plane.db.session import get_session, session_scope
-from control_plane.services import calls as call_service
+from control_plane.api.deps import Scope
+from control_plane.db.models import User, Workspace
+from control_plane.db.session import session_scope
+from control_plane.security.tickets import TICKET_TTL_S, Ticket, tickets
 from control_plane.services.monitor import hub
-from core.config.settings import get_settings
+from control_plane.tenancy import system_scope
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/monitor", tags=["monitor"])
 
+#: Mounted without the sign-in dependency: the ticket is the credential.
+stream_router = APIRouter(prefix="/monitor", tags=["monitor"])
+
 #: Heartbeat interval for the dashboard stream. Without it, idle connections
 #: are silently dropped by proxies and the UI appears frozen.
+#: Each one also re-checks that the account may still watch, so disabling a user
+#: or suspending a workspace closes its streams within this long.
 PING_INTERVAL_S = 20.0
 
 
+class MonitorTicket(BaseModel):
+    #: Pass as ``?ticket=`` to ``/api/v1/monitor/stream``. Works once.
+    ticket: str
+    expires_in: int
+
+
 @router.get("/active")
-async def active_calls() -> dict[str, Any]:
-    """Snapshot of every call currently in progress."""
-    return {"calls": hub.active_calls(), "count": hub.active_count}
+async def active_calls(scope: Scope) -> dict[str, Any]:
+    """Snapshot of the workspace's calls currently in progress."""
+    calls = hub.active_calls(scope.workspace_id)
+    return {"calls": calls, "count": len(calls)}
 
 
 @router.get("/active/{call_id}")
-async def active_call(call_id: str) -> dict[str, Any]:
-    payload = hub.get(call_id)
+async def active_call(call_id: str, scope: Scope) -> dict[str, Any]:
+    payload = hub.get(call_id, scope.workspace_id)
     if payload is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"call {call_id} is not live")
     return payload
 
 
-@router.websocket("/ingest")
-async def ingest(websocket: WebSocket) -> None:
-    """Worker → control plane. Accepts events, snapshots and final results."""
-    expected = get_settings().api_key
-    supplied = websocket.query_params.get("api_key")
-    if expected and supplied != expected:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-
-    await websocket.accept()
-    logger.info("worker connected to monitor ingest")
-
-    try:
-        while True:
-            raw = await websocket.receive_text()
-            try:
-                message = json.loads(raw)
-            except json.JSONDecodeError:
-                logger.warning("worker sent malformed JSON")
-                continue
-
-            await _handle_ingest(message)
-
-    except WebSocketDisconnect:
-        logger.info("worker disconnected from monitor ingest")
-    except Exception:  # noqa: BLE001
-        logger.exception("monitor ingest failed")
-        with contextlib.suppress(Exception):
-            await websocket.close()
+@router.post("/tickets", response_model=MonitorTicket, status_code=status.HTTP_201_CREATED)
+async def create_ticket(scope: Scope) -> MonitorTicket:
+    """Issue a ticket for one connection to the live stream."""
+    ticket = tickets.issue(
+        scope.workspace_id,
+        user_id=scope.user_id,
+        is_platform_admin=scope.is_platform_admin,
+    )
+    return MonitorTicket(ticket=ticket, expires_in=int(TICKET_TTL_S))
 
 
-async def _handle_ingest(message: dict[str, Any]) -> None:
-    kind = message.get("type")
-    call_id = message.get("call_id")
-    if not call_id:
-        return
-
-    if kind == "event":
-        await hub.publish_event(call_id, message.get("event") or {})
-
-    elif kind == "snapshot":
-        await hub.publish_snapshot(call_id, message.get("snapshot") or {})
-
-    elif kind == "vad":
-        await hub.publish_vad(call_id, message.get("vad") or {})
-
-    elif kind == "call_ended":
-        # Persist the durable record, then drop the live entry. A DB failure
-        # here must not leave a ghost call pinned in the monitor.
-        result = message.get("result") or {}
-        try:
-            async with session_scope() as session:
-                await call_service.finalise(
-                    session,
-                    call_id,
-                    status=result.get("status", "completed"),
-                    transcript=result.get("transcript"),
-                    events=result.get("events"),
-                    metrics=result.get("metrics"),
-                    summary=result.get("summary"),
-                    outcome=result.get("outcome"),
-                    sentiment=result.get("sentiment"),
-                    extracted=result.get("extracted"),
-                    error=result.get("error"),
-                    recording_path=result.get("recording_path"),
-                    language=result.get("language"),
+async def _may_watch(ticket: Ticket) -> bool:
+    """Whether the account behind a ticket is still active."""
+    # The socket has no signed-in user to take a scope from. This reads two flags.
+    with system_scope("monitor.ticket"):
+        async with session_scope() as session:
+            workspace = (
+                await session.execute(
+                    select(Workspace.is_active).where(Workspace.id == ticket.workspace_id)
                 )
-        except Exception:  # noqa: BLE001
-            logger.exception("failed to persist call %s", call_id)
-        finally:
-            await hub.end_call(call_id, result.get("metrics"))
+            ).scalar_one_or_none()
+            if ticket.user_id is None:  # a workspace key, or local development
+                return workspace is not False
+            user = (
+                await session.execute(select(User.is_active).where(User.id == ticket.user_id))
+            ).scalar_one_or_none()
+    return bool(workspace and user)
 
 
-@router.websocket("/stream")
-async def stream(websocket: WebSocket) -> None:
-    """Control plane → dashboard. Streams every live call event."""
-    expected = get_settings().api_key
-    supplied = websocket.query_params.get("api_key")
-    if expected and supplied != expected:
+@stream_router.websocket("/stream")
+async def stream(websocket: WebSocket, ticket: str | None = Query(default=None)) -> None:
+    """Control plane → dashboard. Streams the live events of one workspace.
+
+    The ticket decides which. An admin's is their own, like everyone's.
+    """
+    granted = tickets.consume(ticket)
+    if granted is None or not await _may_watch(granted):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await websocket.accept()
-    queue = await hub.subscribe()
+    queue = await hub.subscribe(granted.workspace_id)
 
-    async def heartbeat() -> None:
+    async def forward() -> None:
+        while True:
+            await websocket.send_json(await queue.get())
+
+    async def watch() -> None:
+        """Ends the stream once the account has lost its access.
+
+        One failed check is tolerated. After two in a row nobody knows whether
+        it still has access, so the stream ends and the browser reconnects.
+        """
+        failed = False
         while True:
             await asyncio.sleep(PING_INTERVAL_S)
+            try:
+                allowed = await _may_watch(granted)
+            except Exception:
+                logger.warning("could not check a monitor stream's account", exc_info=True)
+                if failed:
+                    raise
+                failed = True
+                continue
+            failed = False
+            if not allowed:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             await websocket.send_json({"type": "ping"})
 
-    pinger = asyncio.create_task(heartbeat())
+    async def hung_up() -> None:
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass
+
+    async def until_first(work: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await work()
+        except Exception:  # noqa: BLE001 - usually a send to a browser that has gone
+            logger.debug("monitor stream closed", exc_info=True)
+            # Returning without a close leaves the other side waiting.
+            with contextlib.suppress(Exception):
+                await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+        group.cancel_scope.cancel()
 
     try:
-        while True:
-            message = await queue.get()
-            await websocket.send_json(message)
-    except WebSocketDisconnect:
-        pass
-    except Exception:  # noqa: BLE001
-        logger.debug("monitor stream closed", exc_info=True)
+        async with anyio.create_task_group() as group:
+            for work in (forward, watch, hung_up):
+                group.start_soon(until_first, work)
     finally:
-        pinger.cancel()
-        await asyncio.gather(pinger, return_exceptions=True)
         await hub.unsubscribe(queue)
-
-
-@router.post("/ingest/event")
-async def ingest_event_http(
-    payload: dict[str, Any], session: AsyncSession = Depends(get_session)
-) -> dict[str, str]:
-    """HTTP fallback for workers that cannot hold a WebSocket open.
-
-    Same semantics as the socket, one event per request. Useful behind proxies
-    or serverless runtimes that terminate long-lived connections.
-    """
-    await _handle_ingest(payload)
-    return {"status": "accepted"}

@@ -1,7 +1,7 @@
 """Streams live call state from the worker to the control plane.
 
-Reporting is strictly best-effort. If the control plane is down, restarting or
-unreachable, calls must keep working - a monitoring outage is not a call outage.
+Except for the final record, reporting is strictly best-effort. If the control
+plane is down, restarting or unreachable, calls must keep working - a monitoring outage is not a call outage.
 So every failure path here degrades to buffering and eventually to dropping,
 never to raising into the engine.
 """
@@ -18,6 +18,7 @@ import aiohttp
 
 from core.engine.events import Event
 from core.engine.session import VoiceSession
+from worker.delivery import Delivery
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +51,20 @@ VAD_UPLOAD_INTERVAL_S = 15.0
 class MonitorReporter:
     """WebSocket client for the control plane's monitor ingest endpoint."""
 
-    def __init__(self, base_url: str, *, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        service_token: str | None = None,
+        call_token: str = "",
+        delivery: Delivery | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
+        self._call_token = call_token
+        self._delivery = delivery
+        self._headers = {"X-Call-Token": call_token}
+        if service_token:
+            self._headers["X-Service-Token"] = service_token
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=MAX_BUFFER)
@@ -66,8 +78,7 @@ class MonitorReporter:
     def _ws_url(self) -> str:
         scheme = "wss" if self.base_url.startswith("https") else "ws"
         host = self.base_url.split("://", 1)[-1]
-        url = f"{scheme}://{host}/api/v1/monitor/ingest"
-        return f"{url}?api_key={self.api_key}" if self.api_key else url
+        return f"{scheme}://{host}/internal/v1/monitor/ingest"
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -199,13 +210,12 @@ class MonitorReporter:
         if self._session is None or self._session.closed:
             return
 
-        headers = {"X-API-Key": self.api_key} if self.api_key else {}
         body = {"header": trace.header(), "chunks": [c.to_wire() for c in chunks]}
         try:
             async with self._session.post(
-                f"{self.base_url}/api/v1/calls/{session.call_id}/vad/chunks",
+                f"{self.base_url}/internal/v1/calls/{session.call_id}/vad/chunks",
                 json=body,
-                headers=headers,
+                headers=self._headers,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status >= 400:
@@ -218,39 +228,17 @@ class MonitorReporter:
         await self._upload_vad(session, final=True)
 
     async def report_call_ended(self, call_id: str, result: dict[str, Any]) -> None:
-        """Send the final record and wait briefly for it to be acknowledged.
+        """Deliver the final record and wait until the control plane has stored it.
 
-        This one message actually matters - it is what writes the durable call
-        record - so unlike events it gets a synchronous HTTP retry if the socket
-        is unavailable.
+        Unlike events this must arrive, so it is posted, acknowledged and
+        spooled (:mod:`worker.delivery`). Queued events go first: one arriving
+        after the call has ended would put it back on the live monitor.
         """
-        message = {"type": "call_ended", "call_id": call_id, "result": result}
-
-        if self._ws and not self._ws.closed:
-            with contextlib.suppress(Exception):
-                await self._ws.send_str(json.dumps(message))
-                await self._drain(timeout=3.0)
-                return
-
-        await self._post_fallback(message)
-
-    async def _post_fallback(self, message: dict[str, Any]) -> None:
-        if self._session is None or self._session.closed:
-            logger.error("cannot report call end: no HTTP session")
+        await self._drain(timeout=3.0)
+        if self._delivery is None:
+            logger.error("cannot report the end of call %s: no delivery", call_id)
             return
-
-        headers = {"X-API-Key": self.api_key} if self.api_key else {}
-        try:
-            async with self._session.post(
-                f"{self.base_url}/api/v1/monitor/ingest/event",
-                json=message,
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as resp:
-                if resp.status >= 400:
-                    logger.error("call-end report rejected: HTTP %s", resp.status)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("call-end report failed: %s", exc)
+        await self._delivery.send(call_id, self._call_token, "ended", result)
 
     async def _drain(self, *, timeout: float = 2.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
@@ -283,7 +271,9 @@ class MonitorReporter:
     async def _connect(self) -> None:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession()
-        self._ws = await self._session.ws_connect(self._ws_url, heartbeat=20.0)
+        self._ws = await self._session.ws_connect(
+            self._ws_url, headers=self._headers, heartbeat=20.0
+        )
         logger.info("connected to control plane monitor at %s", self.base_url)
 
 

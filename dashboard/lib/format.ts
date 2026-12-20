@@ -86,6 +86,7 @@ export function statusTone(status: string): Tone {
       return "danger";
     case "no_answer":
     case "busy":
+    case "declined":
     case "canceled":
       return "warn";
     case "queued":

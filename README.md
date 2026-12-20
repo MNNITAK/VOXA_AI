@@ -429,12 +429,21 @@ docker compose up --build
 ```
 
 Runs the control plane, the worker and the dashboard together. Configure `.env`
-first — the compose file reads from it.
+first — the compose file reads from it. All ports are published on this machine
+only.
 
-For production:
+**On a server, follow [docs/DEPLOY.md](docs/DEPLOY.md).** It uses
+`docker-compose.prod.yml`: Caddy with HTTPS as the only public entry, resource
+limits, migrations, backups and rollback. In short, production needs:
 
 - Set `MASTER_KEY` and back it up.
-- Set `API_KEY` — the control plane is unauthenticated without it.
+- Set `ENVIRONMENT=production`. The control plane then refuses to start until
+  `AUTH_PROVIDER=clerk`, `AUTH_ISSUER`, `AUTH_AUTHORIZED_PARTIES`,
+  `SERVICE_TOKEN` and `PROXY_SECRET` are set, and lists what is missing.
+- Give the dashboard `CLERK_SECRET_KEY`, `PROXY_SECRET` and, when building its
+  image, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`.
+- Deploy the control plane and the worker together, with no calls in progress.
+  `SERVICE_TOKEN` must be the same for both.
 - Point `DATABASE_URL` at Postgres (`postgresql+asyncpg://…`); no code change.
 - Set `LOG_JSON=true` for structured logs.
 - Run several workers against one control plane. Circuit-breaker state is
@@ -443,12 +452,9 @@ For production:
 
 ### Schema changes
 
-There is no migration tool. `create_all` builds new tables on boot, and
-`_ensure_schema()` adds any new columns and indexes to tables that already
-exist — additively and idempotently. That covers the changes this product
-actually makes. The first genuinely destructive change (a rename, a type
-narrowing, a backfill that cannot be expressed as a default) is the point to
-introduce Alembic.
+Alembic owns the schema (`migrations/`). Outside production the API upgrades the
+database when it starts; in production the `migrate` service does, and the API
+refuses to start until the schema is current.
 
 ---
 
@@ -483,9 +489,8 @@ Stated plainly so nobody discovers it in a demo:
 - **Calendar booking.** No `check_availability` / `book_appointment` tool. The
   agent can agree a time and record it, but nothing writes to a calendar.
 - **SMS.** No missed-call text-back, booking confirmation or owner alert.
-- **Scheduler process.** Scheduled calls and campaign retries are stored
-  correctly and `due_scheduled_calls()` selects them, but nothing polls it — a
-  human still clicks **Start**. `calling_window` is stored and not enforced.
+- **Hands-free campaigns.** Scheduled calls are placed by the `scheduler` process,
+  but a human still clicks **Start** for a campaign's next batch and its retries.
 - **Self-serve signup and billing.** Workspaces are created by hand and invoiced
   manually. There is no auth principal per workspace yet, so scoping is
   structural rather than enforced at the door.
@@ -495,7 +500,7 @@ Stated plainly so nobody discovers it in a demo:
 
 ## Documentation
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — design decisions behind the
+- [`docs/ENGINE_DESIGN.md`](docs/ENGINE_DESIGN.md) — design decisions behind the
   engine, the failover model, and the deliberate limitations.
 - [`docs/TELEPHONY.md`](docs/TELEPHONY.md) — SIP trunk setup for Twilio,
   Telnyx, Plivo, Exotel and self-hosted carriers, plus troubleshooting.

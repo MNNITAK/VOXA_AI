@@ -8,17 +8,23 @@ an encrypted database row.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.crypto import decrypt, encrypt, mask
 from control_plane.db.models import Credential
+from control_plane.metering import probes
+from core.config import languages
+from core.config.enums import Modality, STTProviderId
+from core.config.schemas import AgentConfig, with_stt_backup
 from core.providers import registry
-from core.providers.base import ProviderError
 
 logger = logging.getLogger(__name__)
 
@@ -145,41 +151,12 @@ async def verify(session: AsyncSession, provider: str) -> tuple[bool, str | None
         row.last_verify_error = str(exc)
         return False, str(exc)
 
-    ok, error = await _probe(provider, secret, row.settings or {})
+    ok, error = await probes.check_credential(provider, secret, row.settings or {})
 
     row.last_verified_at = datetime.now(timezone.utc)
     row.last_verify_ok = ok
     row.last_verify_error = error
     return ok, error
-
-
-async def _probe(provider: str, secret: str, options: dict[str, Any]) -> tuple[bool, str | None]:
-    """Try every modality this provider serves; one success is enough."""
-    from core.config.enums import Modality
-
-    attempted = False
-    last_error: str | None = None
-
-    for modality in (Modality.STT, Modality.TTS, Modality.LLM):
-        if not registry.is_registered(modality, provider):
-            continue
-        attempted = True
-        cls = registry.get_class(modality, provider)
-        instance = cls(credential=secret, **options)
-        try:
-            if await instance.health_check():
-                return True, None
-            last_error = "provider rejected the credential"
-        except ProviderError as exc:
-            last_error = str(exc)
-        except Exception as exc:  # noqa: BLE001
-            last_error = repr(exc)
-        finally:
-            await instance.aclose()
-
-    if not attempted:
-        return False, f"'{provider}' is not a registered provider"
-    return False, last_error
 
 
 async def status(session: AsyncSession) -> list[dict[str, Any]]:
@@ -236,14 +213,10 @@ async def agent_readiness(
     can never serve, and a call using it connects to silence. Surfacing this in
     the API lets the dashboard warn before an operator dials.
     """
-    from sqlalchemy import select as _select
-
-    configured = {
-        row.provider
-        for row in (
-            await session.execute(_select(Credential).where(Credential.is_active))
-        ).scalars().all()
-    }
+    rows = (
+        await session.execute(select(Credential).where(Credential.is_active))
+    ).scalars().all()
+    configured = {row.provider for row in rows}
 
     missing: dict[str, list[str]] = {}
     for modality in ("stt", "tts", "llm"):
@@ -252,4 +225,54 @@ async def agent_readiness(
         if providers and not any(p in configured for p in providers):
             missing[modality] = providers
 
-    return {"ready": not missing, "missing_credentials": missing}
+    warning = None
+    if "stt" not in missing:
+        with contextlib.suppress(ValidationError):
+            warning = stt_backup_warning(AgentConfig.model_validate(config), _usable(rows))
+    return {
+        "ready": not missing,
+        "missing_credentials": missing,
+        "warnings": [warning] if warning else [],
+    }
+
+
+def _usable(rows: Iterable[Credential]) -> set[str]:
+    """STT providers the worker would find a key for that is not known to be bad."""
+    vault = {row.provider: row.last_verify_ok is not False for row in rows}
+    env = registry.EnvCredentialResolver()
+    return {
+        info.id
+        for info in registry.catalogue(Modality.STT)
+        # The vault wins, as in the worker, even if its key is the bad one.
+        if vault.get(info.id, bool(env.get(info.id, str(Modality.STT))))
+    }
+
+
+def stt_backup_warning(config: AgentConfig, usable: set[str]) -> dict[str, str] | None:
+    """Why a failing STT provider would end this agent's calls, or ``None``.
+
+    The dashboard words it: ``warnings.<code>`` in ``dashboard/messages``.
+    """
+    chain = [link.provider for link in with_stt_backup(config).stt.enabled_links()]
+    serving = [provider for provider in dict.fromkeys(chain) if provider in usable]
+    if len(serving) > 1:
+        return None
+    spoken = languages.get(config.language.input_language)
+    if not serving:
+        code, name = "stt_no_key", ""
+    else:
+        name = next(info.name for info in registry.catalogue(Modality.STT) if info.id == serving[0])
+        if STTProviderId.DEEPGRAM not in usable:
+            code = "stt_backup_needs_key"
+        elif STTProviderId.DEEPGRAM not in spoken.provider_codes:
+            code = "stt_backup_not_for_language"
+        else:
+            code = "stt_backup_off"
+    return {"code": code, "provider": name, "language": spoken.name}
+
+
+async def platform_warnings(session: AsyncSession) -> list[dict[str, str]]:
+    """What an admin should know about the keys every agent shares."""
+    rows = (await session.execute(select(Credential).where(Credential.is_active))).scalars().all()
+    warning = stt_backup_warning(AgentConfig(name="default"), _usable(rows))
+    return [warning] if warning else []

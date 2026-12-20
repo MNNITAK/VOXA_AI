@@ -3,19 +3,23 @@
 /** System status and setup checklist. */
 
 import { AlertTriangle, CheckCircle2, Server, Settings as SettingsIcon } from "lucide-react";
-import Link from "next/link";
+import { useTranslations } from "next-intl";
 
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Button, Card, CardHeader, Dot, Skeleton } from "@/components/ui";
+import { Badge, ButtonLink, Card, CardHeader, Dot, ErrorState, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { warningTexts } from "@/lib/warnings";
 
 export default function SettingsPage() {
+  const t = useTranslations("pages.settings");
+  const warn = useTranslations("warnings");
   const health = useAsync(() => api.meta.health(), [], { pollMs: 30_000 });
   const languages = useAsync(() => api.meta.languages(), []);
   const credentials = useAsync(() => api.credentials.list(), []);
 
   const data = health.data;
+  const warnings = warningTexts(warn, data?.warnings);
   const configured = (credentials.data ?? []).filter((c) => c.configured);
   const verified = configured.filter((c) => c.verified === true);
 
@@ -42,11 +46,12 @@ export default function SettingsPage() {
         : "Set SIP_TRUNK_ID to dial real phone numbers. Browser test calls work without it.",
     },
     {
-      label: "API authentication",
-      ok: data?.api_key_set ?? false,
-      detail: data?.api_key_set
-        ? "The control-plane API requires an X-API-Key header."
-        : "API_KEY is unset — fine for local development, required before exposing the API.",
+      label: "Sign-in",
+      ok: data?.auth_mode === "clerk",
+      detail:
+        data?.auth_mode === "clerk"
+          ? "Every API request needs a signed-in user."
+          : "AUTH_PROVIDER is not clerk, so the API is open. Local development only.",
       optional: true,
     },
     {
@@ -62,8 +67,8 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader
-        title="Settings"
-        description="Deployment status and the configuration this platform needs to place calls."
+        title={t("title")}
+        description={t("description")}
         actions={
           data && (
             <Badge tone={data.status === "ok" ? "ok" : "warn"}>
@@ -83,6 +88,8 @@ export default function SettingsPage() {
           />
           {health.loading && !data ? (
             <Skeleton className="h-64" />
+          ) : !data ? (
+            <ErrorState message={health.error ?? ""} onRetry={health.reload} />
           ) : (
             <div className="space-y-3">
               {checks.map((check) => (
@@ -127,6 +134,22 @@ export default function SettingsPage() {
               </ul>
             </div>
           )}
+
+          {warnings.length > 0 && (
+            <div
+              role="status"
+              className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3"
+            >
+              <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
+                {warn("title")}
+              </p>
+              <ul className="space-y-1 text-xs text-[var(--warn)] leading-relaxed">
+                {warnings.map((warning) => (
+                  <li key={warning}>· {warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </Card>
 
         <div className="space-y-4">
@@ -145,21 +168,15 @@ export default function SettingsPage() {
           <Card>
             <CardHeader title="Quick links" />
             <div className="space-y-2">
-              <Link href="/credentials" className="block">
-                <Button size="sm" className="w-full">
-                  Manage credentials
-                </Button>
-              </Link>
-              <Link href="/providers" className="block">
-                <Button size="sm" className="w-full">
-                  Provider health
-                </Button>
-              </Link>
-              <Link href="/agents" className="block">
-                <Button size="sm" className="w-full">
-                  Configure agents
-                </Button>
-              </Link>
+              <ButtonLink href="/credentials" size="sm" className="w-full">
+                Manage credentials
+              </ButtonLink>
+              <ButtonLink href="/providers" size="sm" className="w-full">
+                Provider health
+              </ButtonLink>
+              <ButtonLink href="/agents" size="sm" className="w-full">
+                Configure agents
+              </ButtonLink>
             </div>
           </Card>
 
@@ -167,10 +184,11 @@ export default function SettingsPage() {
             <CardHeader title="Configuration reference" />
             <div className="space-y-2 font-mono text-[11px] text-[var(--text-dim)] leading-relaxed">
               <p>MASTER_KEY — credential encryption</p>
-              <p>DATABASE_URL — SQLite by default</p>
+              <p>DATABASE_URL — Postgres (with pgvector)</p>
               <p>LIVEKIT_URL / _API_KEY / _API_SECRET</p>
               <p>SIP_TRUNK_ID / SIP_DOMAIN</p>
-              <p>API_KEY — control-plane auth</p>
+              <p>AUTH_PROVIDER / AUTH_ISSUER / AUTH_AUTHORIZED_PARTIES</p>
+              <p>SERVICE_TOKEN / PROXY_SECRET</p>
               <p>LOG_LEVEL / LOG_JSON</p>
             </div>
             <p className="mt-3 text-xs text-[var(--text-muted)] leading-relaxed">

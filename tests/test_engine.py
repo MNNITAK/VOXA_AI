@@ -899,3 +899,86 @@ async def test_the_caller_is_still_heard_while_the_agent_is_speaking():
     finally:
         pump.cancel()
         await session.aclose()
+
+
+# --------------------------------------------------------------------------- #
+#  Silence re-prompt ("Are you still there?")
+# --------------------------------------------------------------------------- #
+
+#: ~3.5s of fake TTS audio at 60ms/char - longer than the silence window below.
+LONG_GREETING = "Hello, thanks for picking up, this is a test call for you."
+
+
+def _silence_prompt_times(session: VoiceSession) -> list[float]:
+    times: list[float] = []
+
+    def record(event) -> None:
+        if event.data.get("action") == "prompt":
+            times.append(time.monotonic())
+
+    session.events.subscribe(EventType.SILENCE_TIMEOUT, record)
+    return times
+
+
+async def _start_and_wait_for_greeting(session: VoiceSession) -> float:
+    """Start the session, let the greeting play out, return when it ended."""
+    await session.start()
+    assert await wait_for(lambda: session.playback.played_ms > 0)
+    assert await wait_for(
+        lambda: not session.playback.is_draining and session.state is SessionState.LISTENING,
+        timeout=8.0,
+    ), "greeting never finished playing"
+    return time.monotonic()
+
+
+@pytest.mark.asyncio
+async def test_no_reprompt_right_after_a_long_greeting_on_an_outbound_call():
+    """The silence clock must not count ring time or the agent's own speech.
+
+    Outbound sessions are created while the phone rings, and the greeting
+    itself can outlast the silence window. Counting either as caller silence
+    fired "Are you still there?" the moment the greeting finished.
+    """
+    config = build_config(first_message=LONG_GREETING)
+    config.turn_detection.silence_timeout_ms = 1_000
+    session = VoiceSession("call-silence-1", config, CREDENTIALS)
+    prompts = _silence_prompt_times(session)
+    # The phone rang for half a minute before the callee picked up.
+    session.turn_detector._last_speech_at -= 30.0
+    session._media_ready = True
+    pump = start_transport(session)
+    try:
+        greeting_done = await _start_and_wait_for_greeting(session)
+        assert not prompts, "re-prompt fired while the greeting was still playing"
+
+        await asyncio.sleep(0.6)
+        assert not prompts, (
+            f"re-prompt fired {prompts[0] - greeting_done:.2f}s after the greeting ended"
+        )
+    finally:
+        pump.cancel()
+        await session.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reprompt_still_fires_after_real_caller_silence():
+    """Genuine silence after the agent finished still gets a re-prompt."""
+    config = build_config(first_message=LONG_GREETING)
+    config.turn_detection.silence_timeout_ms = 1_000
+    session = VoiceSession("call-silence-2", config, CREDENTIALS)
+    prompts = _silence_prompt_times(session)
+    session._media_ready = True
+    pump = start_transport(session)
+    try:
+        greeting_done = await _start_and_wait_for_greeting(session)
+
+        assert await wait_for(lambda: bool(prompts), timeout=4.0), "re-prompt never fired"
+        waited = prompts[0] - greeting_done
+        # One silence window, give or take the monitor's 0.5s tick.
+        assert 0.9 <= waited <= 2.0, f"re-prompt fired {waited:.2f}s after the agent finished"
+        # The event is emitted before the line is synthesised, so the prompt
+        # reaching TTS is a separate condition to wait for.
+        assert await wait_for(lambda: "Are you still there?" in fakes.FakeTTS.spoken)
+    finally:
+        pump.cancel()
+        await session.aclose()

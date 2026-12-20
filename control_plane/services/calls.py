@@ -1,38 +1,52 @@
-"""Call orchestration: create records, dispatch, record results.
+"""Launching calls: the single, batch, CSV and retry surfaces.
 
-The launcher surfaces (single call, batch, CSV, scheduled, retry) all funnel
-through :func:`launch`, so retry semantics and cost accounting are defined once.
+Nothing here dials. :func:`launch` writes the call and its brief, which is due
+now or at ``scheduled_at``; ``scheduler/dialer.py`` does the rest. How
+a call ends is in ``briefs/lifecycle.py``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import Agent, Call, Campaign, CampaignContact, Contact
+from control_plane.briefs.cancel import cancel_and_hang_up
+from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
+from control_plane.compliance import costguard
+from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
+from control_plane.services.plans import attach_plan, without_plan
 from control_plane.services.telephony import (
     TelephonyError,
+    build_room_name,
     new_call_id,
     normalise_number,
     telephony,
 )
-from core.config.enums import CallDirection, CallStatus
-from core.config.schemas import AgentConfig, RuntimeOverrides
+from control_plane.tenancy import require_tenant_scope
+from control_plane.tenancy.queries import get_scoped, require_scoped
+from core.briefs.contract import (
+    LAUNCHED,
+    BriefCreate,
+    BriefSchedule,
+    BriefStatus,
+    BriefTarget,
+    RetryPolicy,
+    derive_purpose,
+)
+from core.config.enums import CallDirection, CallStatus, FinalSource, Principal
+from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
-#: Statuses worth retrying. A completed or explicitly-cancelled call is not.
-RETRYABLE_STATUSES = frozenset(
-    {CallStatus.NO_ANSWER, CallStatus.BUSY, CallStatus.FAILED}
-)
+#: ``call_briefs.priority``: a call somebody just asked for goes before a batch.
+PRIORITY_SINGLE, PRIORITY_BULK = 50, 100
 
 
 async def launch(
@@ -46,11 +60,16 @@ async def launch(
     campaign_id: str | None = None,
     scheduled_at: datetime | None = None,
     attempt: int = 1,
+    priority: int = PRIORITY_SINGLE,
+    idempotency_key: str | None = None,
 ) -> Call:
-    """Create a call record and dispatch it (or queue it, if scheduled)."""
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise ValueError(f"agent {agent_id} not found")
+    """Create a call and queue it to be dialled once the caller commits, or at
+    ``scheduled_at``.
+
+    The call is ``queued`` until the dialer takes it, usually within a second.
+    What the gate or the phone network says ends up on its row.
+    """
+    agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
         raise ValueError(f"agent '{agent.name}' is disabled")
 
@@ -83,15 +102,12 @@ async def launch(
     config = AgentConfig.model_validate(agent.config)
     # A contact's known details are available to the prompt as {{name}} etc.,
     # so a returning caller is greeted by name without the operator wiring
-    # anything up. Explicit per-call variables still win.
-    merged_variables = {
-        **config.variables,
-        **_contact_variables(contact),
-        **(variables or {}),
-    }
+    # anything up. Precedence: agent, contact, per-call, override.
+    config.variables = merge_variables(
+        config.variables, contact_service.prompt_variables(contact), variables
+    )
     if overrides:
         config = RuntimeOverrides.model_validate(overrides).apply(config)
-    config.variables = merged_variables
 
     call = Call(
         id=call_id,
@@ -101,8 +117,11 @@ async def launch(
         contact_id=contact.id,
         direction=CallDirection.OUTBOUND,
         phone_number=number,
-        variables=merged_variables,
-        call_metadata=metadata or {},
+        variables=dict(config.variables),
+        call_metadata={
+            **await contact_service.call_timezone(session, agent.workspace_id, contact),
+            **(metadata or {}),
+        },
         attempt=attempt,
         scheduled_at=scheduled_at,
         status=CallStatus.SCHEDULED if scheduled_at else CallStatus.QUEUED,
@@ -110,12 +129,70 @@ async def launch(
     session.add(call)
     await session.flush()
 
-    if scheduled_at:
-        logger.info("call %s scheduled for %s", call_id, scheduled_at.isoformat())
-        return call
-
-    await _dispatch(session, call, config)
+    # The stored plan has no token yet: the dialer mints one when it dials.
+    await attach_plan(session, call, config)
+    brief = await _brief_for(session, call, agent, contact, config, idempotency_key, priority)
+    call.brief_id = brief.id
+    call.call_metadata = {
+        **call.call_metadata,
+        "plan": {**call.call_metadata["plan"], "brief_id": brief.id},
+    }
+    await session.flush()
     return call
+
+
+async def _brief_for(
+    session: AsyncSession,
+    call: Call,
+    agent: Agent,
+    contact: Contact,
+    config: AgentConfig,
+    idempotency_key: str | None,
+    priority: int,
+) -> CallBrief:
+    """Every dial is an attempt of a brief (A6), so a launch gets one.
+
+    It stands for this one call and is never retried (:data:`LAUNCHED`):
+    campaigns still do their own.
+    """
+    workspace = (
+        await session.execute(select(Workspace).where(Workspace.id == call.workspace_id))
+    ).scalar_one()
+    kind = "campaign" if call.campaign_id else "scheduled_intent"
+    tz = contact.timezone or workspace.timezone or get_settings().default_timezone
+    spec = BriefCreate(
+        kind=kind,
+        target=BriefTarget(phone=call.phone_number, contact_id=contact.id, name=contact.name, timezone=tz),
+        agent_id=agent.id,
+        objective=(config.goal or f"Call placed with agent {agent.name}")[:2000],
+        schedule=BriefSchedule(
+            run_at=call.scheduled_at, timezone=tz, retries=RetryPolicy(max=0)
+        ),
+        campaign_id=call.campaign_id,
+    )
+    brief = CallBrief(
+        workspace_id=call.workspace_id,
+        created_by=LAUNCHED,
+        kind=kind,
+        status=BriefStatus.SCHEDULED,
+        priority=priority,
+        run_at=call.scheduled_at,
+        next_attempt_at=call.scheduled_at or datetime.now(timezone.utc),
+        requested_purpose=derive_purpose(kind, preset=None, target_is_own_verified_phone=False),
+        campaign_id=call.campaign_id,
+        agent_id=agent.id,
+        contact_id=contact.id,
+        target_phone=call.phone_number,
+        target_name=contact.name,
+        target_timezone=contact.timezone,
+        tz=tz,
+        spec=spec.model_dump(mode="json"),
+        retry_max=0,
+        idempotency_key=idempotency_key,
+    )
+    session.add(brief)
+    await session.flush()
+    return brief
 
 
 async def _require_ready(session: AsyncSession, agent: Agent) -> None:
@@ -129,6 +206,12 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
     if readiness["ready"]:
         return
 
+    if not require_tenant_scope().is_admin:
+        # Which keys the platform holds is the admin's business (§2.2).
+        raise ValueError(
+            f"Agent '{agent.name}' is not ready: its speech or language providers are "
+            "not available. Choose other providers for this agent."
+        )
     detail = "; ".join(
         f"{modality.upper()} needs a credential for one of: {', '.join(providers)}"
         for modality, providers in readiness["missing_credentials"].items()
@@ -156,28 +239,45 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
 # reason - see `telephony.dispatch_agent`.
 
 
+ALL_BUSY = "every line is busy, or calls are paused; try again in a few minutes"
+
+
 async def start_web_call(
     session: AsyncSession,
     *,
     agent_id: str,
     variables: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
+    signed_in_user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Provision a room and a join token. The agent is not dispatched yet."""
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        raise ValueError(f"agent {agent_id} not found")
+    """Provision a room and a join token. The agent is not dispatched yet.
+
+    ``signed_in_user_id`` is who the verified session belongs to, never anything
+    from the request. With their own personal assistant they are its user, so it
+    gets its personal tools; every other browser call is with somebody unknown.
+    """
+    agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
         raise ValueError(f"agent '{agent.name}' is disabled")
 
     await _require_ready(session, agent)
 
     call_id = new_call_id()
+    room_name = build_room_name(call_id)
     config = AgentConfig.model_validate(agent.config)
-    merged_variables = {**config.variables, **(variables or {})}
+    merged_variables = merge_variables(config.variables, variables)
 
-    result = await telephony.create_web_room(call_id)
-    token = await telephony.access_token(result.room_name, f"web-{call_id[:8]}")
+    admission = await costguard.admit(
+        session,
+        call_id=call_id,
+        direction=CallDirection.WEB,
+        seconds=min(config.max_call_duration_s, get_settings().max_call_seconds),
+        now=datetime.now(timezone.utc),
+    )
+    if not admission:
+        await session.commit()  # the refusal is on record
+        busy = admission.reason == "CONCURRENCY"
+        raise ValueError(ALL_BUSY if busy else f"No browser call right now ({admission.reason}).")
 
     call = Call(
         id=call_id,
@@ -187,28 +287,57 @@ async def start_web_call(
         # No phone number and no contact: nobody was dialled, and inventing a
         # contact for an anonymous browser visitor would pollute the CRM.
         phone_number=None,
-        room_name=result.room_name,
+        room_name=room_name,
         variables=merged_variables,
-        call_metadata={**(metadata or {}), "channel": "web"},
+        call_metadata={
+            **await contact_service.call_timezone(session, agent.workspace_id),
+            **(metadata or {}),
+            "channel": "web",
+        },
         status=CallStatus.QUEUED,
     )
+    if signed_in_user_id and await _is_own_assistant(session, agent, signed_in_user_id):
+        call.principal, call.principal_user_id = Principal.USER, signed_in_user_id
     session.add(call)
-    await session.flush()
+    # Before LiveKit is asked: admission holds the lock every other call waits for.
+    await session.commit()
 
-    logger.info("web call %s: room %s ready, awaiting browser", call_id, result.room_name)
+    try:
+        await telephony.create_web_room(call_id)
+        token = await telephony.access_token(room_name, f"web-{call_id[:8]}")
+    except Exception as exc:
+        await finalise(
+            session, call_id, source=FinalSource.RECONCILED, status=CallStatus.FAILED,
+            ended_reason="room_failed", error=str(exc),
+        )
+        await session.commit()
+        raise
+
+    logger.info("web call %s: room %s ready, awaiting browser", call_id, room_name)
     return {
         "call_id": call_id,
-        "room_name": result.room_name,
+        "room_name": room_name,
         "token": token,
         "livekit_url": get_settings().livekit_url,
     }
 
 
+async def _is_own_assistant(session: AsyncSession, agent: Agent, user_id: str) -> bool:
+    found = await session.execute(
+        select(UserProfile.user_id).where(
+            UserProfile.workspace_id == agent.workspace_id,
+            UserProfile.user_id == user_id,
+            UserProfile.personal_agent_id == agent.id,
+        )
+    )
+    return found.scalar_one_or_none() is not None
+
+
 async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
     """Bring the agent into a web room the browser has already joined."""
-    call = await session.get(Call, call_id)
-    if call is None:
-        raise ValueError(f"call {call_id} not found")
+    may_connect = await costguard.may_connect(session)  # before the row, like every dial lock
+    # Locked so that two clicks cannot both see a queued call.
+    call = await require_scoped(session, Call, call_id, for_update=True)
     if call.direction != CallDirection.WEB:
         raise ValueError("not a browser call")
     if call.status != CallStatus.QUEUED:
@@ -216,66 +345,43 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
         # in the room talking over each other.
         raise ValueError("this call has already started")
 
-    agent = await session.get(Agent, call.agent_id) if call.agent_id else None
+    if not may_connect:
+        raise ValueError(ALL_BUSY)
+
+    agent = await get_scoped(session, Agent, call.agent_id) if call.agent_id else None
     if agent is None:
         raise ValueError("the agent for this call no longer exists")
 
     config = AgentConfig.model_validate(agent.config)
-    config.variables = {**config.variables, **(call.variables or {})}
-    resolver = await credential_service.load_resolver(session)
+    config.variables = merge_variables(config.variables, call.variables)
 
-    try:
-        await telephony.dispatch_agent(
-            room_name=call.room_name or "",
-            call_id=call.id,
-            agent_config=config.model_dump(mode="json"),
-            variables=call.variables,
-            metadata=call.call_metadata,
-            credentials=resolver.as_dict(),
-        )
-    except TelephonyError as exc:
-        call.status = CallStatus.FAILED
-        call.error = str(exc)
-        call.ended_at = datetime.now(timezone.utc)
-        logger.error("web call %s: dispatch failed: %s", call.id, exc)
-        return call
+    granted = await costguard.granted_seconds(session, call.id)
+    if granted < 30:
+        raise ValueError("this call was never admitted; start a new one")
+    config.max_call_duration_s = min(config.max_call_duration_s, granted)
 
+    token = await attach_plan(session, call, config)
     call.status = CallStatus.IN_PROGRESS
     call.started_at = datetime.now(timezone.utc)
     call.answered_at = call.started_at
-    return call
-
-
-async def _dispatch(session: AsyncSession, call: Call, config: AgentConfig) -> None:
-    """Hand the call to the telephony layer."""
-    resolver = await credential_service.load_resolver(session)
+    # Before dispatch: the worker asks for the plan the moment it is assigned.
+    await session.commit()
 
     try:
-        result = await telephony.place_call(
-            phone_number=call.phone_number or "",
-            call_id=call.id,
-            agent_config=config.model_dump(mode="json"),
-            variables=call.variables,
-            metadata=call.call_metadata,
-            # Passed to the worker so it does not need database access on the
-            # call's critical path.
-            credentials=resolver.as_dict(),
+        await telephony.dispatch_agent(
+            room_name=call.room_name or "", call_id=call.id, call_token=token
         )
     except TelephonyError as exc:
-        call.status = CallStatus.FAILED
-        call.error = str(exc)
-        call.ended_at = datetime.now(timezone.utc)
-        logger.error("call %s dispatch failed: %s", call.id, exc)
-        return
-
-    call.status = CallStatus.DIALING
-    call.room_name = result.room_name
-    call.started_at = datetime.now(timezone.utc)
-    call.call_metadata = {
-        **call.call_metadata,
-        "sip_call_id": result.sip_call_id,
-        "dispatch_id": result.dispatch_id,
-    }
+        logger.error("web call %s: dispatch failed: %s", call.id, exc)
+        await finalise(
+            session,
+            call.id,
+            source=FinalSource.RECONCILED,
+            status=CallStatus.FAILED,
+            ended_reason="dispatch_failed",
+            error=str(exc),
+        )
+    return call
 
 
 async def launch_batch(
@@ -283,48 +389,40 @@ async def launch_batch(
     *,
     agent_id: str,
     contacts: list[dict[str, Any]],
-    concurrency: int = 3,
     metadata: dict[str, Any] | None = None,
     overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Dispatch many calls, bounded by ``concurrency``.
+    """Queue many calls. One bad contact does not stop the rest.
 
-    Bounded rather than sequential-with-sleep: a fixed delay either wastes time
-    or still floods the trunk, whereas a semaphore keeps exactly N calls live.
+    How many ring at once is the dialer's limit, not the batch's.
     """
-    semaphore = asyncio.Semaphore(max(1, concurrency))
+    # Once for the batch: a wrong agent is a 404, not one failure per contact.
+    await require_scoped(session, Agent, agent_id)
     results: list[dict[str, Any]] = []
-
-    async def one(contact: dict[str, Any]) -> None:
-        async with semaphore:
-            number = contact.get("phone_number") or contact.get("phone") or ""
-            try:
-                call = await launch(
-                    session,
-                    agent_id=agent_id,
-                    phone_number=number,
-                    variables=contact.get("variables") or _implicit_variables(contact),
-                    metadata=metadata,
-                    overrides=overrides,
-                )
-                results.append(
-                    {
-                        "phone_number": call.phone_number,
-                        "call_id": call.id,
-                        "status": call.status,
-                        "error": call.error,
-                    }
-                )
-            except (ValueError, TelephonyError) as exc:
-                results.append(
-                    {"phone_number": number, "call_id": None, "status": "failed", "error": str(exc)}
-                )
-
-    # Dispatch is I/O-bound but shares one DB session, so run sequentially
-    # against the session while letting the telephony calls overlap.
     for contact in contacts:
-        await one(contact)
-
+        number = contact.get("phone_number") or contact.get("phone") or ""
+        try:
+            call = await launch(
+                session,
+                agent_id=agent_id,
+                phone_number=number,
+                variables=contact.get("variables") or _implicit_variables(contact),
+                metadata=metadata,
+                overrides=overrides,
+                priority=PRIORITY_BULK,
+            )
+            results.append(
+                {
+                    "phone_number": call.phone_number,
+                    "call_id": call.id,
+                    "status": call.status,
+                    "error": call.error,
+                }
+            )
+        except (ValueError, TelephonyError) as exc:
+            results.append(
+                {"phone_number": number, "call_id": None, "status": "failed", "error": str(exc)}
+            )
     return results
 
 
@@ -337,194 +435,99 @@ def _implicit_variables(contact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _contact_variables(contact: Contact) -> dict[str, Any]:
-    """What the CRM knows about this person, as prompt variables."""
-    known: dict[str, Any] = {
-        key: value
-        for key, value in (
-            ("name", contact.name),
-            ("email", contact.email),
-            ("company", contact.company),
+OPERATOR_HANGUP = "operator_hangup"
+
+
+async def hang_up(session: AsyncSession, call_id: str) -> Call:
+    """Stop a call on request, whatever it is doing. Commits.
+
+    The cancel is stored before the room is deleted. A dialer between two steps
+    sees it and stops, and a ringing one hangs up, so this also works on a call
+    that has no room yet. The worker's report, or the dialer, completes the
+    record; the status stays ``canceled``.
+    """
+    call = await require_scoped(session, Call, call_id, for_update=True)
+    if call.ended_at is not None or call.final_source != FinalSource.NONE:
+        raise ValueError("this call has already ended")
+    if call.brief_id:
+        now = datetime.now(timezone.utc)
+        await cancel_and_hang_up(session, call.brief_id, now=now, reason=OPERATOR_HANGUP)
+        call = await require_scoped(session, Call, call_id, for_update=True)
+        await session.refresh(call)
+        if call.status == CallStatus.CANCELED:
+            return call
+    # No brief, or one that was over before its call.
+    never_dialled = call.status in (CallStatus.QUEUED, CallStatus.SCHEDULED)
+    call.status, call.ended_reason = CallStatus.CANCELED, OPERATOR_HANGUP
+    if never_dialled:
+        await finalise(
+            session,
+            call.id,
+            source=FinalSource.RECONCILED,
+            status=CallStatus.CANCELED,
+            ended_reason=OPERATOR_HANGUP,
         )
-        if value
-    }
-    known.update({k: v for k, v in (contact.fields or {}).items() if v not in (None, "")})
-    return known
-
-
-async def finalise(
-    session: AsyncSession,
-    call_id: str,
-    *,
-    status: str,
-    transcript: list[dict[str, Any]] | None = None,
-    events: list[dict[str, Any]] | None = None,
-    metrics: dict[str, Any] | None = None,
-    summary: str | None = None,
-    outcome: str | None = None,
-    sentiment: str | None = None,
-    extracted: dict[str, Any] | None = None,
-    error: str | None = None,
-    recording_path: str | None = None,
-    language: str | None = None,
-) -> Call | None:
-    """Write the durable record when a call ends."""
-    call = await session.get(Call, call_id)
-    if call is None:
-        logger.warning("finalise: no call record for %s", call_id)
-        return None
-
-    call.status = status
-    call.ended_at = datetime.now(timezone.utc)
-    if transcript is not None:
-        call.transcript = transcript
-    if events is not None:
-        # Cap stored events - a long call can generate thousands, and the
-        # detail view only ever renders a window of them.
-        call.events = events[-1_000:]
-    if summary is not None:
-        call.summary = summary
-    if outcome is not None:
-        call.outcome = outcome
-    if sentiment is not None:
-        call.sentiment = sentiment
-    if extracted is not None:
-        call.extracted = extracted
-    if error is not None:
-        call.error = error
-    if recording_path is not None:
-        call.recording_path = recording_path
-    # The language actually spoken, which may differ from the agent's configured
-    # output language when auto-detection switched mid-call.
-    if language:
-        call.language = language
-
-    if metrics:
-        call.metrics = metrics
-        call.duration_s = float(metrics.get("duration_s", 0.0))
-        call.turns = int(metrics.get("turns", 0))
-        call.interruptions = int(metrics.get("interruptions", 0))
-        cost = metrics.get("cost") or {}
-        call.cost_total = float(cost.get("total", 0.0))
-        call.cost_breakdown = cost
-        call.avg_latency_ms = float((metrics.get("latency") or {}).get("avg_response_ms", 0.0))
-        call.providers_used = metrics.get("providers", {}) or call.providers_used
-
-    if call.started_at and not call.duration_s:
-        call.duration_s = (call.ended_at - call.started_at).total_seconds()
-
-    await _update_contact(session, call)
-    await _advance_campaign(session, call)
+    await session.commit()
+    if call.direction == CallDirection.WEB or not never_dialled:
+        await telephony.hangup(call.room_name or build_room_name(call.id))
     return call
 
 
-async def _update_contact(session: AsyncSession, call: Call) -> None:
-    """Fold the finished call into the CRM record.
-
-    Inbound calls are linked here rather than at dispatch, because the caller's
-    number is not known until the SIP participant joins.
-    """
-    if not call.contact_id:
-        await contact_service.attach_to_call(session, call, source="inbound")
-        if not call.contact_id:
-            return
-
-    # The worker merges the post-call follow-up into `extracted`; it is an
-    # instruction for us, not a fact about the caller, so it is split back out
-    # rather than being written to the contact as a captured field.
-    captured = dict(call.extracted or {})
-    follow_up = str(captured.pop("follow_up", "") or "")
-
-    await contact_service.record_call_result(
-        session,
-        call,
-        captures=captured,
-        follow_up=follow_up,
-        promote=await _capture_promotions(session, call.agent_id),
-    )
-
-
-async def _capture_promotions(session: AsyncSession, agent_id: str | None) -> dict[str, str]:
-    """Which captured keys this agent promotes to contact attributes."""
-    if not agent_id:
-        return {}
-    agent = await session.get(Agent, agent_id)
-    if agent is None:
-        return {}
-    return {
-        field["name"]: field["maps_to"]
-        for field in (agent.config or {}).get("capture_fields") or []
-        if field.get("maps_to")
-    }
-
-
-async def _advance_campaign(session: AsyncSession, call: Call) -> None:
-    """Update the contact row and schedule a retry if warranted."""
-    if not call.campaign_id:
-        return
-
-    contact = (
+async def latest_retry(session: AsyncSession, call_id: str) -> tuple[int, Call | None]:
+    """How often a call was retried, and the last retry."""
+    briefs = (
         await session.execute(
-            select(CampaignContact).where(
-                CampaignContact.campaign_id == call.campaign_id,
-                CampaignContact.phone_number == call.phone_number,
-            )
+            select(CallBrief.id)
+            .where(CallBrief.idempotency_key.like(f"retry:{call_id}:%"))
+            .order_by(CallBrief.created_at.desc())
         )
+    ).scalars().all()
+    if not briefs:
+        return 0, None
+    call = (
+        await session.execute(select(Call).where(Call.brief_id == briefs[0]))
     ).scalar_one_or_none()
-    if contact is None:
-        return
-
-    contact.last_call_id = call.id
-    contact.attempts += 1
-    contact.status = call.status
-
-    campaign = await session.get(Campaign, call.campaign_id)
-    if campaign is None:
-        return
-
-    if call.status in RETRYABLE_STATUSES and contact.attempts < campaign.max_attempts:
-        contact.status = CallStatus.QUEUED
-        contact.next_attempt_at = datetime.now(timezone.utc) + timedelta(
-            minutes=campaign.retry_delay_minutes
-        )
-        logger.info(
-            "campaign %s: retrying %s at %s (attempt %d/%d)",
-            campaign.id,
-            contact.phone_number,
-            contact.next_attempt_at.isoformat(),
-            contact.attempts + 1,
-            campaign.max_attempts,
-        )
-    else:
-        campaign.completed_contacts += 1
+    return len(briefs), call
 
 
-async def retry_failed(session: AsyncSession, call_id: str) -> Call:
-    """Re-dial a specific failed call as a new attempt."""
-    original = await session.get(Call, call_id)
-    if original is None:
-        raise ValueError(f"call {call_id} not found")
+async def retry_failed(
+    session: AsyncSession, call_id: str, *, priority: int = PRIORITY_SINGLE
+) -> Call:
+    """Re-dial a specific failed call as a new attempt.
+
+    A retry that has not ended yet is returned instead of starting another, so a
+    second click does not ring the person twice.
+    """
+    original = await require_scoped(session, Call, call_id, for_update=True)
     if not original.agent_id:
         raise ValueError("original call has no agent to retry with")
+    if original.ended_at is None:
+        raise ValueError("this call has not ended yet")
+    count, retry = await latest_retry(session, call_id)
+    if retry is not None and retry.ended_at is None:
+        return retry
 
     return await launch(
         session,
         agent_id=original.agent_id,
         phone_number=original.phone_number or "",
         variables=original.variables,
-        metadata=original.call_metadata,
+        metadata=without_plan(original.call_metadata),
         campaign_id=original.campaign_id,
         attempt=original.attempt + 1,
+        priority=priority,
+        idempotency_key=f"retry:{call_id}:{count + 1}",
     )
 
 
-async def due_scheduled_calls(session: AsyncSession, limit: int = 50) -> list[Call]:
-    """Scheduled calls whose time has arrived."""
-    now = datetime.now(timezone.utc)
-    rows = await session.execute(
-        select(Call)
-        .where(Call.status == CallStatus.SCHEDULED, Call.scheduled_at <= now)
-        .order_by(Call.scheduled_at)
-        .limit(limit)
-    )
-    return list(rows.scalars().all())
+__all__ = [
+    "RETRYABLE_STATUSES",
+    "connect_web_call",
+    "finalise",
+    "hang_up",
+    "latest_retry",
+    "launch",
+    "launch_batch",
+    "retry_failed",
+    "start_web_call",
+]

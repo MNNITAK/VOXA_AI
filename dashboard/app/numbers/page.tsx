@@ -1,8 +1,10 @@
 "use client";
 
 import { Hash, Plus, Trash2 } from "lucide-react";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { BetaNumberNotice } from "@/components/BetaNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -10,6 +12,7 @@ import {
   Card,
   CardHeader,
   EmptyState,
+  ErrorState,
   Field,
   Input,
   Modal,
@@ -19,12 +22,18 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
 
 export default function NumbersPage() {
+  const t = useTranslations("pages.numbers");
   const toast = useToast();
-  const { data: numbers, loading, reload } = useAsync(() => api.numbers.list(), []);
+  const { data: numbers, loading, error, reload } = useAsync(() => api.numbers.list(), []);
   const { data: agents } = useAsync(() => api.agents.list(), []);
-  const { data: status } = useAsync(() => api.numbers.inboundStatus(), []);
+  const { isAdmin } = useSession();
+  const { data: status } = useAsync(
+    async () => (isAdmin ? api.numbers.inboundStatus() : null),
+    [isAdmin],
+  );
 
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ e164: "", label: "", agent_id: "" });
@@ -64,20 +73,26 @@ export default function NumbersPage() {
 
   const remove = async (id: string, e164: string) => {
     if (!confirm(`Remove ${e164}? Inbound calls to it will stop being answered.`)) return;
-    await api.numbers.remove(id);
-    toast("Number removed.", "ok");
-    reload();
+    try {
+      await api.numbers.remove(id);
+      toast("Number removed.", "ok");
+      reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not remove the number", "danger");
+    }
   };
 
   return (
     <>
       <PageHeader
-        title="Numbers"
-        description="The phone numbers customers call, and which agent picks up."
+        title={t("title")}
+        description={t("description")}
         actions={
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            <Plus className="h-3.5 w-3.5" /> Add number
-          </Button>
+          isAdmin && (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              <Plus className="h-3.5 w-3.5" /> Add number
+            </Button>
+          )
         }
       />
 
@@ -93,7 +108,7 @@ export default function NumbersPage() {
           <p className="text-xs text-[var(--text-muted)]">
             {status.problem ?? "No inbound trunk found."} Run:{" "}
             <code className="rounded bg-[var(--surface-2)] px-1 py-0.5">
-              python -m scripts.sip_trunk inbound --numbers +14155550111
+              python -m scripts.sip_trunk inbound --numbers +918012345678
             </code>
           </p>
         </Card>
@@ -111,16 +126,26 @@ export default function NumbersPage() {
 
       {loading ? (
         <Skeleton className="h-40" />
+      ) : error && !numbers ? (
+        <Card>
+          <ErrorState message={error} onRetry={reload} />
+        </Card>
       ) : !numbers?.length ? (
         <Card>
           <EmptyState
             icon={<Hash className="h-8 w-8" />}
             title="No numbers yet"
-            description="Add the number your customers already call, then point it at an agent."
+            description={
+              isAdmin
+                ? "Add the number your customers already call, then point it at an agent."
+                : "We add numbers for you. Yours will show up here."
+            }
             action={
-              <Button variant="primary" onClick={() => setAdding(true)}>
-                <Plus className="h-3.5 w-3.5" /> Add number
-              </Button>
+              isAdmin && (
+                <Button variant="primary" onClick={() => setAdding(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Add number
+                </Button>
+              )
             }
           />
         </Card>
@@ -148,6 +173,7 @@ export default function NumbersPage() {
 
                 <div className="flex items-center gap-2">
                   <Select
+                    label={`Agent for ${number.e164}`}
                     value={number.agent_id ?? ""}
                     onChange={(v) => assign(number.id, v)}
                     placeholder="Nobody answers"
@@ -155,14 +181,16 @@ export default function NumbersPage() {
                       .filter((a) => a.is_active)
                       .map((a) => ({ value: a.id, label: a.name }))}
                   />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title="Remove"
-                    onClick={() => remove(number.id, number.e164)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="Remove"
+                      onClick={() => remove(number.id, number.e164)}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -178,14 +206,15 @@ export default function NumbersPage() {
 
       <Modal open={adding} onClose={() => setAdding(false)} title="Add a phone number">
         <div className="space-y-3">
+          <BetaNumberNotice />
           <Field
             label="Number"
-            hint="Include the country code, e.g. +14155550111"
+            hint="Include the country code, e.g. +918012345678"
           >
             <Input
               value={draft.e164}
               onChange={(v) => setDraft({ ...draft, e164: v })}
-              placeholder="+14155550111"
+              placeholder="+918012345678"
             />
           </Field>
           <Field label="Label" hint="Only for your reference">

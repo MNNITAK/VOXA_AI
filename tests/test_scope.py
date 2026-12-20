@@ -20,10 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ.setdefault(
-    "DATABASE_URL",
-    f"sqlite+aiosqlite:///{Path(tempfile.gettempdir()) / 'voiceos_test.db'}",
-)
+# DATABASE_URL points at the per-process Postgres database (tests/conftest.py).
 os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0=")
 
 import pytest  # noqa: E402
@@ -34,6 +31,8 @@ from control_plane.auth.base import AuthError, AuthIdentity, AuthProvider  # noq
 from control_plane.crypto import hash_api_key  # noqa: E402
 from control_plane.db.models import DEFAULT_WORKSPACE_ID, User, Workspace  # noqa: E402
 from control_plane.db.session import SessionLocal, init_db  # noqa: E402
+from control_plane.services.users import PERSONAL_ORG_PREFIX, personal_org_id  # noqa: E402
+from control_plane.tenancy import SystemScope, current, system_scope  # noqa: E402
 from core.config.settings import Settings  # noqa: E402
 
 _db_ready = False
@@ -55,14 +54,32 @@ async def session():
         await s.rollback()
 
 
+@pytest.fixture(autouse=True)
+def _system():
+    """These tests arrange rows and call services directly, outside a request."""
+    with system_scope("test"):
+        yield
+
+
 def _settings(**kwargs) -> Settings:
-    base = {"api_key": None, "auth_provider": "none", "environment": "development"}
+    base = {"admin_api_key": None, "auth_provider": "none", "environment": "development"}
     return Settings(**{**base, **kwargs})
 
 
 def _use(monkeypatch, *, settings: Settings, provider: AuthProvider | None = None) -> None:
     monkeypatch.setattr(deps, "get_settings", lambda: settings)
     monkeypatch.setattr(deps, "get_auth_provider", lambda: provider)
+
+
+async def _resolve(**kwargs) -> deps.TenantScope:
+    """What a signed-in route's dependencies do, then back to the test's scope."""
+    token = current.set(None)
+    try:
+        scope = await deps.resolve_scope(await deps.identify(**kwargs))
+        assert current.get().workspace_id == scope.workspace_id
+        return scope
+    finally:
+        current.reset(token)
 
 
 class FakeProvider(AuthProvider):
@@ -93,44 +110,74 @@ async def _workspace(session, wid: str, *, raw_key=None, org=None, active=True) 
 
 
 # --------------------------------------------------------------------------- #
-#  Backwards compatibility — existing deployments must keep working
+#  No identity — the operator key and local development
 # --------------------------------------------------------------------------- #
 
 
-async def test_no_api_key_configured_stays_open(session, monkeypatch):
-    """With API_KEY unset the API is open, exactly as it is today.
+async def test_local_development_without_a_provider_is_open(session, monkeypatch):
+    """No Clerk account is needed to run the stack on a laptop."""
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
-    This is the documented local-development behaviour. Changing it here would
-    break every existing install the moment scoping landed.
-    """
-    _use(monkeypatch, settings=_settings(api_key=None))
-
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization=None)
+    scope = await _resolve(session=session, x_api_key=None, authorization=None)
 
     assert scope.workspace_id == DEFAULT_WORKSPACE_ID
     assert scope.source == deps.SOURCE_OPEN
     assert scope.is_platform_admin is True
 
 
-async def test_global_api_key_is_the_operator(session, monkeypatch):
-    """The single-tenant operator key keeps full reach, as it already grants."""
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"environment": "production"},
+        {"environment": "prodution"},  # a typo must not read as development
+        {"environment": "staging"},
+        {"auth_provider": "clerk"},  # chosen but not usable: provider is None
+        {"auth_provider": "clrek"},
+        {"admin_api_key": "operator-key"},
+    ],
+)
+async def test_nothing_else_is_open(session, monkeypatch, settings):
+    _use(monkeypatch, settings=_settings(**settings))
 
-    scope = await deps.resolve_scope(
-        session=session, x_api_key="operator-key", authorization=None
-    )
+    with pytest.raises(HTTPException) as exc:
+        await _resolve(session=session, x_api_key=None, authorization=None)
+    assert exc.value.status_code == 401
 
-    assert scope.workspace_id == DEFAULT_WORKSPACE_ID
-    assert scope.source == deps.SOURCE_GLOBAL_KEY
-    assert scope.is_platform_admin is True
+
+async def test_retired_api_key_is_worth_nothing(session, monkeypatch):
+    """The old dashboard handed API_KEY to browsers, so it is public by now."""
+    _use(monkeypatch, settings=_settings(api_key="old-key", environment="production"))
+
+    with pytest.raises(HTTPException) as exc:
+        await _resolve(session=session, x_api_key="old-key", authorization=None)
+    assert exc.value.status_code == 401
+
+
+async def test_admin_api_key_opens_admin_routes_and_no_workspace(session, monkeypatch):
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
+
+    scope = await deps.identify(session=session, x_api_key="operator-key", authorization=None)
+    assert scope.source == deps.SOURCE_ADMIN_KEY
+    assert scope.workspace_id == ""
+
+    token = current.set(None)
+    try:
+        await deps.require_platform_admin(scope=scope)
+        assert isinstance(current.get(), SystemScope)
+    finally:
+        current.reset(token)
+
+    with pytest.raises(HTTPException) as exc:
+        await deps.resolve_scope(scope)
+    assert exc.value.status_code == 403
 
 
 @pytest.mark.parametrize("presented", [None, "", "wrong-key"])
-async def test_wrong_global_api_key_is_rejected(session, monkeypatch, presented):
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+async def test_wrong_admin_api_key_is_rejected(session, monkeypatch, presented):
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=presented, authorization=None)
+        await _resolve(session=session, x_api_key=presented, authorization=None)
     assert exc.value.status_code == 401
 
 
@@ -141,9 +188,9 @@ async def test_wrong_global_api_key_is_rejected(session, monkeypatch, presented)
 
 async def test_workspace_key_scopes_to_its_own_workspace(session, monkeypatch):
     await _workspace(session, "ws_key_a", raw_key="tenant-a-secret")
-    _use(monkeypatch, settings=_settings(api_key="operator-key"))
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"))
 
-    scope = await deps.resolve_scope(
+    scope = await _resolve(
         session=session, x_api_key="tenant-a-secret", authorization=None
     )
 
@@ -158,9 +205,9 @@ async def test_workspace_key_is_not_platform_admin(session, monkeypatch):
     customer - the exact failure the scoping work exists to prevent.
     """
     await _workspace(session, "ws_key_b", raw_key="tenant-b-secret")
-    _use(monkeypatch, settings=_settings(api_key=None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
-    scope = await deps.resolve_scope(
+    scope = await _resolve(
         session=session, x_api_key="tenant-b-secret", authorization=None
     )
 
@@ -172,10 +219,10 @@ async def test_workspace_key_is_not_platform_admin(session, monkeypatch):
 
 async def test_suspended_workspace_is_refused(session, monkeypatch):
     await _workspace(session, "ws_key_dead", raw_key="dead-secret", active=False)
-    _use(monkeypatch, settings=_settings(api_key=None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None))
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key="dead-secret", authorization=None)
+        await _resolve(session=session, x_api_key="dead-secret", authorization=None)
     assert exc.value.status_code == 403
 
 
@@ -194,69 +241,63 @@ async def test_api_key_is_stored_hashed_not_recoverable(session):
 # --------------------------------------------------------------------------- #
 
 
-async def test_identity_resolves_org_to_its_workspace(session, monkeypatch):
+async def test_identity_resolves_to_the_users_own_workspace(session, monkeypatch):
+    """Only the verified subject decides. An organisation in the token is ignored:
+    this product has none, and members of one are strangers to each other here."""
     await _workspace(session, "ws_org_a", org="org_a")
+    await _workspace(session, "ws_user_a", org=personal_org_id("u_a"))
     identity = AuthIdentity(external_id="u_a", org_id="org_a", org_role="admin", email="a@x.com")
     _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
 
-    scope = await deps.resolve_scope(
-        session=session, x_api_key=None, authorization="Bearer anything"
-    )
+    scope = await _resolve(session=session, x_api_key=None, authorization="Bearer anything")
 
-    assert scope.workspace_id == "ws_org_a"
+    assert scope.workspace_id == "ws_user_a"
     assert scope.source == deps.SOURCE_IDENTITY
-    assert scope.role == "admin"
     assert scope.user_id is not None
     assert scope.is_platform_admin is False
 
 
-async def test_unmapped_org_is_refused_never_defaulted(session, monkeypatch):
+async def test_account_without_a_workspace_is_refused_never_defaulted(session, monkeypatch):
     """The most important assertion in this file.
 
-    A signed-in customer whose organisation has no workspace must be refused. If
-    this ever fell back to the default workspace, every new signup would land in
-    - and read - the workspace holding existing customer data.
+    If this ever fell back to the default workspace, every new signup would land
+    in - and read - the workspace holding existing customer data.
     """
     identity = AuthIdentity(external_id="u_orphan", org_id="org_nonexistent")
     _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+        await _resolve(session=session, x_api_key=None, authorization="Bearer t")
     assert exc.value.status_code == 403
 
 
-async def test_signed_in_with_no_org_selected_is_refused(session, monkeypatch):
-    """No organisation selected is a real onboarding state, not a free pass."""
-    identity = AuthIdentity(external_id="u_no_org", org_id=None)
-    _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
+async def test_platform_admin_gets_their_own_workspace_like_everyone(session, monkeypatch):
+    """Being staff opens /admin. It must not lead into anybody else's workspace."""
+    identity = AuthIdentity(external_id="u_staff", org_id="org_staff")
+    _use(
+        monkeypatch,
+        settings=_settings(auth_provider="stub", auto_provision_workspace=True),
+        provider=FakeProvider(identity),
+    )
 
-    with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
-    assert exc.value.status_code == 403
-
-
-async def test_platform_admin_without_an_org_is_allowed(session, monkeypatch):
-    """Staff have no organisation of their own but still need to sign in."""
-    identity = AuthIdentity(external_id="u_staff", org_id=None)
-    _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
-
-    # First call creates the row; grant staff and re-resolve.
     from control_plane.services.users import resolve_user
 
     user = await resolve_user(session, identity)
     user.is_platform_admin = True
     await session.flush()
 
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    scope = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert scope.is_platform_admin is True
-    assert scope.workspace_id == DEFAULT_WORKSPACE_ID
-    await deps.require_platform_admin(scope=scope)  # must not raise
+    assert scope.workspace_id != DEFAULT_WORKSPACE_ID
+    workspace = await session.get(Workspace, scope.workspace_id)
+    assert workspace.clerk_org_id == personal_org_id("u_staff")
+    assert workspace.owner_user_id == scope.user_id
 
 
 async def test_disabled_user_is_refused(session, monkeypatch):
     identity = AuthIdentity(external_id="u_disabled", org_id="org_disabled")
-    await _workspace(session, "ws_disabled", org="org_disabled")
+    await _workspace(session, "ws_disabled", org=personal_org_id("u_disabled"))
     _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
 
     from control_plane.services.users import resolve_user
@@ -266,7 +307,7 @@ async def test_disabled_user_is_refused(session, monkeypatch):
     await session.flush()
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+        await _resolve(session=session, x_api_key=None, authorization="Bearer t")
     assert exc.value.status_code == 403
 
 
@@ -281,7 +322,7 @@ async def test_provisioning_is_off_by_default(session, monkeypatch):
     _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+        await _resolve(session=session, x_api_key=None, authorization="Bearer t")
     assert exc.value.status_code == 403
 
 
@@ -293,18 +334,20 @@ async def test_first_sign_in_gets_its_own_workspace(session, monkeypatch):
         provider=FakeProvider(identity),
     )
 
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    scope = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert scope.workspace_id != DEFAULT_WORKSPACE_ID
     assert scope.source == deps.SOURCE_IDENTITY
     workspace = await session.get(Workspace, scope.workspace_id)
-    assert workspace.clerk_org_id == "org_new"
+    assert workspace.clerk_org_id == personal_org_id("u_new")
+    assert workspace.owner_user_id == scope.user_id
+    assert workspace.trust_level == "sandbox"
 
 
 async def test_provisioned_workspace_is_empty_not_someone_elses(session, monkeypatch):
     """The whole safety argument for provisioning.
 
-    A3 refuses an unmapped org so nobody is handed a workspace holding another
+    An account without a workspace is refused so nobody is handed a workspace holding another
     customer's data. Creating a *new* one is only safe while it is genuinely
     new - so assert it is neither the default workspace nor a pre-existing one.
     """
@@ -316,7 +359,7 @@ async def test_provisioned_workspace_is_empty_not_someone_elses(session, monkeyp
         provider=FakeProvider(identity),
     )
 
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    scope = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert scope.workspace_id not in {DEFAULT_WORKSPACE_ID, "ws_incumbent"}
 
@@ -330,8 +373,8 @@ async def test_second_sign_in_returns_the_same_workspace(session, monkeypatch):
         provider=FakeProvider(identity),
     )
 
-    first = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
-    again = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    first = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
+    again = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert first.workspace_id == again.workspace_id
 
@@ -339,11 +382,8 @@ async def test_second_sign_in_returns_the_same_workspace(session, monkeypatch):
 async def test_one_tap_signup_with_no_org_still_gets_a_workspace(session, monkeypatch):
     """The public funnel's actual case: one-tap Google creates no organisation.
 
-    Clerk reports ``org_id=None``, which A3 refuses. A personal workspace keyed
-    to the verified subject is what makes signup → configure work at all.
+    Clerk reports ``org_id=None``. The workspace is keyed to the verified subject.
     """
-    from control_plane.services.users import personal_org_id
-
     identity = AuthIdentity(external_id="u_solo", org_id=None, email="solo@x.com")
     _use(
         monkeypatch,
@@ -351,8 +391,8 @@ async def test_one_tap_signup_with_no_org_still_gets_a_workspace(session, monkey
         provider=FakeProvider(identity),
     )
 
-    first = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
-    again = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    first = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
+    again = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert first.workspace_id == again.workspace_id
     workspace = await session.get(Workspace, first.workspace_id)
@@ -365,39 +405,16 @@ async def test_two_signups_never_share_a_workspace(session, monkeypatch):
     settings = _settings(auth_provider="stub", auto_provision_workspace=True)
 
     _use(monkeypatch, settings=settings, provider=FakeProvider(AuthIdentity(external_id="u_one")))
-    one = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    one = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     _use(monkeypatch, settings=settings, provider=FakeProvider(AuthIdentity(external_id="u_two")))
-    two = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
+    two = await _resolve(session=session, x_api_key=None, authorization="Bearer t")
 
     assert one.workspace_id != two.workspace_id
 
 
-async def test_platform_admin_is_not_given_a_personal_workspace(session, monkeypatch):
-    """Staff reach comes from the admin dependency, not from owning a tenant."""
-    identity = AuthIdentity(external_id="u_staff_prov", org_id=None)
-    _use(
-        monkeypatch,
-        settings=_settings(auth_provider="stub", auto_provision_workspace=True),
-        provider=FakeProvider(identity),
-    )
-
-    from control_plane.services.users import resolve_user
-
-    user = await resolve_user(session, identity)
-    user.is_platform_admin = True
-    await session.flush()
-
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer t")
-
-    assert scope.workspace_id == DEFAULT_WORKSPACE_ID
-    assert scope.is_platform_admin is True
-
-
 async def test_personal_org_id_cannot_collide_with_a_real_one(session):
     """Clerk organisations are ``org_…``; the synthetic key is namespaced."""
-    from control_plane.services.users import PERSONAL_ORG_PREFIX, personal_org_id
-
     assert personal_org_id("user_123").startswith(PERSONAL_ORG_PREFIX)
     assert not personal_org_id("user_123").startswith("org_")
 
@@ -407,7 +424,7 @@ async def test_bad_token_is_401_without_leaking_why(session, monkeypatch):
     _use(monkeypatch, settings=_settings(auth_provider="stub"), provider=FakeProvider(identity))
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(session=session, x_api_key=None, authorization="Bearer bad")
+        await _resolve(session=session, x_api_key=None, authorization="Bearer bad")
 
     assert exc.value.status_code == 401
     # "expired" vs "bad signature" helps an attacker probe the setup and helps a
@@ -421,15 +438,15 @@ async def test_identity_outranks_a_stray_global_key(session, monkeypatch):
     Once a customer signs in, a global API key sitting in an environment
     variable must not widen their scope to the operator's workspace.
     """
-    await _workspace(session, "ws_precedence", org="org_precedence")
+    await _workspace(session, "ws_precedence", org=personal_org_id("u_p"))
     identity = AuthIdentity(external_id="u_p", org_id="org_precedence")
     _use(
         monkeypatch,
-        settings=_settings(api_key="operator-key", auth_provider="stub"),
+        settings=_settings(admin_api_key="operator-key", auth_provider="stub"),
         provider=FakeProvider(identity),
     )
 
-    scope = await deps.resolve_scope(
+    scope = await _resolve(
         session=session, x_api_key="operator-key", authorization="Bearer good"
     )
 
@@ -442,10 +459,10 @@ async def test_bearer_token_ignored_when_identity_is_disabled(session, monkeypat
 
     It must fall through to key authentication rather than being trusted.
     """
-    _use(monkeypatch, settings=_settings(api_key="operator-key"), provider=None)
+    _use(monkeypatch, settings=_settings(admin_api_key="operator-key"), provider=None)
 
     with pytest.raises(HTTPException) as exc:
-        await deps.resolve_scope(
+        await _resolve(
             session=session, x_api_key=None, authorization="Bearer whatever"
         )
     assert exc.value.status_code == 401
@@ -453,9 +470,9 @@ async def test_bearer_token_ignored_when_identity_is_disabled(session, monkeypat
 
 @pytest.mark.parametrize("header", ["Basic abc", "Bearer", "Bearer   ", "token abc", ""])
 async def test_malformed_authorization_headers_fall_through(session, monkeypatch, header):
-    _use(monkeypatch, settings=_settings(api_key=None), provider=FakeProvider(None))
+    _use(monkeypatch, settings=_settings(admin_api_key=None), provider=FakeProvider(None))
 
-    scope = await deps.resolve_scope(session=session, x_api_key=None, authorization=header)
+    scope = await _resolve(session=session, x_api_key=None, authorization=header)
 
     assert scope.source == deps.SOURCE_OPEN
 
@@ -503,33 +520,31 @@ async def test_token_cannot_grant_itself_platform_admin(session):
     assert again.is_platform_admin is False
 
 
-async def test_service_token_falls_back_to_api_key(monkeypatch):
-    """The worker sends X-API-Key today; A3 must not break it."""
-    monkeypatch.setattr(deps, "get_settings", lambda: _settings(api_key="operator-key"))
-
-    await deps.require_service_token(x_service_token=None, x_api_key="operator-key")
-
-    with pytest.raises(HTTPException):
-        await deps.require_service_token(x_service_token=None, x_api_key="nope")
-
-
-async def test_dedicated_service_token_takes_precedence(monkeypatch):
+async def test_service_routes_accept_only_the_service_token(monkeypatch):
     monkeypatch.setattr(
         deps,
         "get_settings",
-        lambda: _settings(api_key="operator-key", service_token="svc-secret"),
+        lambda: _settings(admin_api_key="operator-key", service_token="svc-secret"),
     )
+    await deps.require_service_token(x_service_token="svc-secret")
 
-    await deps.require_service_token(x_service_token="svc-secret", x_api_key=None)
+    for wrong in (None, "", "operator-key", "svc-secret\u00e9"):
+        with pytest.raises(HTTPException) as exc:
+            await deps.require_service_token(x_service_token=wrong)
+        assert exc.value.status_code == 401
 
-    # Once a dedicated token exists, the tenant-facing key is no longer accepted
-    # for internal routes.
-    with pytest.raises(HTTPException):
-        await deps.require_service_token(x_service_token=None, x_api_key="operator-key")
+
+async def test_service_routes_stay_closed_without_a_configured_token(monkeypatch):
+    """They return provider keys, so local development is no exception."""
+    monkeypatch.setattr(deps, "get_settings", lambda: _settings(service_token=None))
+    for presented in (None, "", "anything"):
+        with pytest.raises(HTTPException) as exc:
+            await deps.require_service_token(x_service_token=presented)
+        assert exc.value.status_code == 401
 
 
 async def test_user_model_is_shared_across_workspaces(session):
-    """One person, one row - workspace membership lives in the token, not here."""
+    """One person, one row - and whatever organisation the token names changes nothing."""
     from control_plane.services.users import resolve_user
 
     user = await resolve_user(session, AuthIdentity(external_id="u_shared", org_id="org_1"))

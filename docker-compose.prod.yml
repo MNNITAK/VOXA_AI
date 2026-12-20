@@ -1,0 +1,233 @@
+# ---------------------------------------------------------------------------
+#  Production overlay (ARCHITECTURE §9.1, §16.1). Runbook: docs/DEPLOY.md
+#
+#    docker compose -f docker-compose.yml -f docker-compose.prod.yml ...
+#
+#  On the server put COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml in
+#  .env, so that a plain `docker compose` uses it too. Either way Compose then
+#  ignores docker-compose.override.yml, which this file replaces.
+#
+#  Caddy is the only service with a published port. Required settings use
+#  ${VAR:?...}: Compose refuses to do anything while one is missing.
+#
+#  cpu_shares decides who wins when the CPU is full: the worker, always. `cpus`
+#  caps everyone else. Memory limits add up to 7 of the VM's 8 GB.
+# ---------------------------------------------------------------------------
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: "20m", max-file: "5"}
+
+# One image for control-plane, scheduler, worker, migrate and embedder, tagged with the
+# git commit: the previous one stays on disk, which is what rollback needs.
+x-release-image: &release-image voxa-ai-app:${VOXA_RELEASE:-unreleased}
+
+x-access: &access
+  # Pinned, so that a copied .env.example (ENVIRONMENT=development,
+  # AUTH_PROVIDER=none) cannot open the API.
+  ENVIRONMENT: production
+  AUTH_PROVIDER: clerk
+  AUTH_AUTHORIZED_PARTIES: https://${DOMAIN}
+  PUBLIC_BASE_URL: https://${DOMAIN}
+  CORS_ORIGINS: https://${DOMAIN}
+  LOG_JSON: "true"
+
+services:
+  # The only way in. TLS certificates are issued and renewed by Caddy.
+  caddy:
+    <<: *hardening
+    image: caddy:2.11.9-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. app.example.in (docs/DEPLOY.md)}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env (docs/DEPLOY.md)}
+    ports:
+      # IPv4 only. Docker passes IPv6 through a userland proxy, which would
+      # replace every visitor's address with the bridge's.
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    volumes:
+      # The directory, not the file: git replaces files, and a mounted file
+      # would keep showing the old one.
+      - ./deploy/caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: 172.30.10.2  # = TRUSTED_PROXIES below
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    cpus: 0.5
+    cpu_shares: 512
+    mem_limit: 256m
+
+  postgres:
+    <<: *hardening
+    # Pinned to the Debian release: indexes on text depend on its glibc, so a
+    # silent base change could corrupt them. See docs/DEPLOY.md before changing.
+    image: pgvector/pgvector:1.0.0-pg16-trixie
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (docs/DEPLOY.md)}
+    ports: !reset []
+    volumes:
+      # Not voiceos-pgdata: that volume belongs to the first deployment and is
+      # its rollback.
+      - voxa-pgdata:/var/lib/postgresql/data
+    networks: [db]
+    cpus: 1.0
+    cpu_shares: 1024
+    mem_limit: 1g
+    shm_size: 256m
+    # Every service needs it, so it is the last one to be killed.
+    oom_score_adj: -600
+    stop_grace_period: 60s
+
+  migrate:
+    <<: *hardening
+    restart: "no"
+    image: *release-image
+    environment:
+      <<: *access
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (voxa_app) in .env (docs/DEPLOY.md)}
+      MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?set MIGRATE_DATABASE_URL (voxa_owner) in .env (docs/DEPLOY.md)}
+    networks: [db]
+    cpus: 0.5
+    cpu_shares: 256
+    mem_limit: 512m
+
+  control-plane:
+    <<: *hardening
+    image: *release-image
+    environment:
+      <<: *access
+      DATABASE_URL: ${DATABASE_URL}
+      # Caddy's fixed address. Nothing else may say who the visitor is.
+      TRUSTED_PROXIES: 172.30.10.2
+      # Not this service's business, but env_file would pass them on.
+      MIGRATE_DATABASE_URL: ""
+      POSTGRES_PASSWORD: ""
+      CLERK_SECRET_KEY: ""
+    ports: !reset []
+    networks: [edge, backend, db]
+    cpus: 1.0
+    cpu_shares: 1024
+    mem_limit: 1g
+
+  scheduler:
+    <<: *hardening
+    image: *release-image
+    environment:
+      <<: *access
+      DATABASE_URL: ${DATABASE_URL}
+      # It answers no requests, so it needs none of the keys to the API.
+      SERVICE_TOKEN: ""
+      ADMIN_API_KEY: ""
+      PROXY_SECRET: ""
+      MIGRATE_DATABASE_URL: ""
+      POSTGRES_PASSWORD: ""
+      CLERK_SECRET_KEY: ""
+    networks: [backend, db]
+    cpus: 0.75
+    cpu_shares: 512
+    mem_limit: 512m
+
+  worker:
+    <<: *hardening
+    image: *release-image
+    environment:
+      <<: *access
+      # The worker has no database access and decrypts nothing (§16.1): it asks
+      # the control plane with SERVICE_TOKEN.
+      DATABASE_URL: ""
+      MIGRATE_DATABASE_URL: ""
+      POSTGRES_PASSWORD: ""
+      MASTER_KEY: ""
+      ADMIN_API_KEY: ""
+      PROXY_SECRET: ""
+      CLERK_SECRET_KEY: ""
+    volumes: !override
+      - worker-spool:/app/data
+    networks: [backend]
+    # No `cpus` cap: during a call it may use everything that is idle.
+    cpu_shares: 2048
+    mem_limit: 3g
+    oom_score_adj: -500
+    # Stopping lets running calls finish (livekit-agents drains on SIGTERM).
+    # MAX_CALL_SECONDS is 900.
+    stop_grace_period: 16m
+
+  dashboard:
+    <<: *hardening
+    image: voxa-ai-dashboard:${VOXA_RELEASE:-unreleased}
+    build:
+      args:
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:?set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY in .env (docs/DEPLOY.md)}
+        # Caddy serves the API on the same origin.
+        NEXT_PUBLIC_API_WS_URL: ""
+    environment:
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?set CLERK_SECRET_KEY in .env (docs/DEPLOY.md)}
+      PROXY_SECRET: ${PROXY_SECRET:?set PROXY_SECRET in .env (docs/DEPLOY.md)}
+      # Docker sets HOSTNAME to the container id, and Next would listen on that
+      # one address only.
+      HOSTNAME: 0.0.0.0
+    ports: !reset []
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/favicon.ico"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    cpus: 0.75
+    cpu_shares: 512
+    mem_limit: 512m
+
+  # Finds passages by meaning. Optional: without it they are found by their words.
+  # Start it with COMPOSE_PROFILES=embedder in .env. The first start downloads
+  # the model (123 MB, pinned by hash) into its volume.
+  embedder:
+    <<: *hardening
+    image: *release-image
+    profiles: [embedder]
+    command: ["uvicorn", "embedder.app:app", "--host", "0.0.0.0", "--port", "8100"]
+    environment:
+      ORT_NUM_THREADS: "1"
+      EMBEDDER_MODEL_DIR: /models
+    volumes: ["embedder-model:/models"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8100/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    cpus: 1.0
+    cpu_shares: 256
+    mem_limit: 768m
+
+networks:
+  edge:
+    ipam:
+      config:
+        # Automatic addresses come from the upper half, so no other container
+        # can take Caddy's while it is down.
+        - subnet: 172.30.10.0/24
+          ip_range: 172.30.10.128/25
+  backend:
+  db:
+    internal: true
+
+volumes:
+  voxa-pgdata:
+  worker-spool:
+  embedder-model:
+  caddy-data:
+  caddy-config:

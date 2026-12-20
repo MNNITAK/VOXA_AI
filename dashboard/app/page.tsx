@@ -1,278 +1,258 @@
 "use client";
 
-/** Dashboard home: the "is everything healthy right now" view. */
+/**
+ * Home: what Voxa is, what to do first, then the last week once there are calls.
+ *
+ * The steps are ticked from real data. A step that cannot be done yet is listed
+ * apart and labelled, never offered as a button.
+ */
 
-import {
-  Activity,
-  ArrowRight,
-  Clock,
-  DollarSign,
-  Gauge,
-  PhoneCall,
-  Radio,
-  TrendingUp,
-  Users,
-} from "lucide-react";
-import Link from "next/link";
-import { useMemo } from "react";
+import { AlarmClock, ArrowRight, Check, Headset, PhoneCall } from "lucide-react";
+import { useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 
-import { BarList, LineChart, StatTile } from "@/components/charts";
+import { BetaNumberNotice } from "@/components/BetaNumberNotice";
+import { Overview } from "@/components/home/Overview";
 import { PageHeader } from "@/components/layout/Shell";
-import { Badge, Button, Card, CardHeader, Dot, EmptyState, Skeleton } from "@/components/ui";
-import { api } from "@/lib/api";
 import {
-  compact,
-  duration,
-  latency,
-  latencyTone,
-  money,
-  percent,
-  relativeTime,
-  statusTone,
-  titleCase,
-} from "@/lib/format";
+  Badge,
+  Button,
+  ButtonLink,
+  Card,
+  ErrorState,
+  Skeleton,
+  cx,
+} from "@/components/ui";
+import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
+import { useSession } from "@/lib/session";
+import { useStored } from "@/lib/storage";
+import type { Agent, Call } from "@/lib/types";
 
-export default function DashboardPage() {
-  const overview = useAsync(() => api.analytics.overview(7), [], { pollMs: 20_000 });
-  const series = useAsync(() => api.analytics.timeseries(14), []);
-  const recent = useAsync(() => api.calls.list({ limit: 8 }), [], { pollMs: 20_000 });
-  const live = useAsync(() => api.monitor.active(), [], { pollMs: 5_000 });
-  const breakdown = useAsync(() => api.analytics.breakdown(30), []);
+/** A browser call the agent joined. Phone calls do not count as trying it here. */
+const isBrowserCall = (call: Call) =>
+  call.direction === "web" && call.started_at !== null && call.status !== "failed";
 
-  const data = overview.data;
-  const points = useMemo(() => series.data ?? [], [series.data]);
+export default function HomePage() {
+  const t = useTranslations("home");
+  const { me, settled, error: sessionError, reload: reloadSession } = useSession();
+  const workspace = useAsync(async () => {
+    const [agents, calls] = await Promise.all([api.agents.list(), api.calls.list({ limit: 50 })]);
+    let talked = calls.items.some(isBrowserCall);
+    if (!talked && calls.total > calls.items.length) {
+      talked = (await api.calls.list({ limit: 500 })).items.some(isBrowserCall);
+    }
+    return { agents, calls: calls.total, talked };
+  }, []);
+  const [hidden, setHidden] = useStored("voxa:home:start-hidden");
 
-  const spark = (key: "calls" | "cost" | "avg_latency_ms") => points.map((p) => p[key]);
+  const firstName = me?.user?.name?.trim().split(/\s+/)[0];
+  const data = me ? workspace.data : null;
+  // Everyone starts with a personal assistant, which is not set up yet.
+  const agents = (data?.agents ?? []).filter((agent) => agent.id !== me?.personal_agent_id);
+  const started = Boolean(data?.talked && agents.length > 0);
 
   return (
     <>
       <PageHeader
-        title="Dashboard"
-        description="Live platform status and the last seven days of calling activity."
-        actions={
-          <>
-            <Link href="/calls?launch=1">
-              <Button variant="primary">
-                <PhoneCall className="h-3.5 w-3.5" /> Launch a call
-              </Button>
-            </Link>
-            <Link href="/agents">
-              <Button>Manage agents</Button>
-            </Link>
-          </>
-        }
+        title={firstName ? t("titleNamed", { name: firstName }) : t("title")}
+        description={t("description")}
       />
 
-      {/* Live calls take the top slot: on a demo this is the thing being
-          watched, and it must be impossible to miss. */}
-      {live.data && live.data.count > 0 && (
-        <Card className="mb-5 border-[rgba(52,211,153,0.28)] bg-[var(--ok-soft)]">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <Dot tone="ok" pulse />
-              <div>
-                <p className="text-sm font-medium">
-                  {live.data.count} call{live.data.count === 1 ? "" : "s"} in progress
-                </p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  {live.data.calls
-                    .slice(0, 3)
-                    .map((c) => c.snapshot.agent ?? c.call_id.slice(0, 8))
-                    .join(", ")}
-                  {live.data.count > 3 && ` +${live.data.count - 3} more`}
-                </p>
-              </div>
-            </div>
-            <Link href="/monitor">
-              <Button variant="success" size="sm">
-                <Radio className="h-3.5 w-3.5" /> Open live monitor
-              </Button>
-            </Link>
-          </div>
-        </Card>
-      )}
-
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {overview.loading && !data ? (
-          Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-28" />)
+      <div className="space-y-5">
+        {(workspace.loading && !workspace.data) || !settled ? (
+          <Skeleton className="h-56" />
+        ) : !data ? (
+          <Card>
+            <ErrorState
+              message={sessionError ?? workspace.error ?? ""}
+              onRetry={() => {
+                reloadSession();
+                workspace.reload();
+              }}
+            />
+          </Card>
         ) : (
-          <>
-            <StatTile
-              label="Calls today"
-              value={compact(data?.calls_today ?? 0)}
-              sub={`${compact(data?.calls_total ?? 0)} in the last 7 days`}
-              icon={<PhoneCall className="h-4 w-4" />}
-              spark={spark("calls")}
+          !(started && hidden) && (
+            <GettingStarted
+              agents={agents}
+              talked={data.talked}
+              onHide={started ? () => setHidden("1") : undefined}
             />
-            <StatTile
-              label="Success rate"
-              value={percent(data?.success_rate ?? 0, 1)}
-              sub={`${percent(data?.connect_rate ?? 0)} of dials connected`}
-              icon={<TrendingUp className="h-4 w-4" />}
-              tone={(data?.success_rate ?? 0) >= 0.4 ? "var(--ok)" : "var(--warn)"}
-            />
-            <StatTile
-              label="Avg response latency"
-              value={latency(data?.avg_latency_ms ?? 0)}
-              sub="Caller stops speaking → first audio"
-              icon={<Gauge className="h-4 w-4" />}
-              tone={
-                latencyTone(data?.avg_latency_ms ?? 0) === "ok"
-                  ? "var(--ok)"
-                  : latencyTone(data?.avg_latency_ms ?? 0) === "warn"
-                    ? "var(--warn)"
-                    : "var(--danger)"
-              }
-            />
-            <StatTile
-              label="Spend (7d)"
-              value={money(data?.total_cost ?? 0)}
-              sub={`${money(data?.cost_per_call ?? 0, 3)} per call · ${compact(data?.total_minutes ?? 0)} min`}
-              icon={<DollarSign className="h-4 w-4" />}
-              spark={spark("cost")}
-            />
-          </>
+          )
         )}
-      </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader
-            title="Call volume"
-            subtitle="Daily dials and how many connected, over the last 14 days"
-            icon={<Activity className="h-4 w-4" />}
+        {data && data.calls > 0 && <Overview />}
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Product
+            icon={<Headset aria-hidden className="h-5 w-5" />}
+            title={t("products.businessTitle")}
+            body={t("products.businessBody")}
+            points={(["a", "b", "c"] as const).map((k) => t(`products.businessPoints.${k}`))}
+            status={<Badge tone="ok">{t("products.ready")}</Badge>}
+            action={<ButtonLink href="/agents">{t("products.businessCta")}</ButtonLink>}
           />
-          {series.loading ? (
-            <Skeleton className="h-52" />
-          ) : (
-            <LineChart
-              labels={points.map((p) => p.date.slice(5))}
-              series={[
-                { label: "Dialed", values: points.map((p) => p.calls), slot: 0 },
-                { label: "Connected", values: points.map((p) => p.connected), slot: 2 },
-              ]}
-              height={220}
-            />
-          )}
-        </Card>
-
-        <Card>
-          <CardHeader
-            title="Response latency"
-            subtitle="Daily average, in milliseconds"
-            icon={<Gauge className="h-4 w-4" />}
+          <Product
+            icon={<AlarmClock aria-hidden className="h-5 w-5" />}
+            title={t("products.personalTitle")}
+            body={t("products.personalBody")}
+            points={(["a", "b", "c"] as const).map((k) => t(`products.personalPoints.${k}`))}
+            status={<Badge tone="accent">{t("products.coming")}</Badge>}
           />
-          {series.loading ? (
-            <Skeleton className="h-52" />
-          ) : (
-            <LineChart
-              labels={points.map((p) => p.date.slice(5))}
-              series={[{ label: "Avg latency", values: points.map((p) => p.avg_latency_ms), slot: 3 }]}
-              height={220}
-              format={(v) => `${Math.round(v)}`}
-              yLabel="Under 800 ms feels conversational; past 1.5 s callers start repeating themselves."
-            />
-          )}
-        </Card>
-      </div>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader
-            title="Recent calls"
-            action={
-              <Link href="/calls">
-                <Button size="sm" variant="ghost">
-                  View all <ArrowRight className="h-3 w-3" />
-                </Button>
-              </Link>
-            }
-          />
-          {recent.loading ? (
-            <div className="space-y-2">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-11" />
-              ))}
-            </div>
-          ) : !recent.data?.items.length ? (
-            <EmptyState
-              icon={<PhoneCall className="h-7 w-7" />}
-              title="No calls yet"
-              description="Launch a call from the Calls page, or seed demo data with: python -m scripts.seed"
-            />
-          ) : (
-            <div className="-mx-2 divide-y">
-              {recent.data.items.map((call) => (
-                <Link
-                  key={call.id}
-                  href={`/calls/${call.id}`}
-                  className="flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-[var(--surface-2)]"
-                >
-                  <Badge tone={statusTone(call.status)}>{titleCase(call.status)}</Badge>
-                  <span className="font-mono text-xs text-[var(--text-muted)]">
-                    {call.phone_number ?? "—"}
-                  </span>
-                  <span className="ml-auto flex items-center gap-3 text-xs text-[var(--text-dim)]">
-                    <span className="hidden sm:inline">{titleCase(call.outcome)}</span>
-                    <span className="tabular-nums">{duration(call.duration_s)}</span>
-                    <span className="hidden tabular-nums md:inline">{money(call.cost_total, 3)}</span>
-                    <span className="w-16 text-right">{relativeTime(call.created_at)}</span>
-                  </span>
-                </Link>
-              ))}
-            </div>
-          )}
-        </Card>
-
-        <div className="space-y-4">
-          <Card>
-            <CardHeader title="Outcomes" subtitle="Last 30 days" />
-            <BarList
-              items={(breakdown.data?.outcomes ?? []).slice(0, 6).map((o) => ({
-                label: titleCase(o.outcome),
-                value: o.count,
-              }))}
-            />
-          </Card>
-
-          <Card>
-            <CardHeader title="Languages" subtitle="Calls by output language" />
-            <BarList
-              slot={2}
-              items={(breakdown.data?.languages ?? []).slice(0, 6).map((l) => ({
-                label: l.language,
-                value: l.count,
-                sub: duration(l.avg_duration_s),
-              }))}
-            />
-          </Card>
-
-          <Card>
-            <CardHeader title="Platform" icon={<Users className="h-4 w-4" />} />
-            <dl className="space-y-2 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-[var(--text-muted)]">Active agents</dt>
-                <dd className="tabular-nums">{data?.active_agents ?? 0}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-[var(--text-muted)]">Conversation turns</dt>
-                <dd className="tabular-nums">{compact(data?.total_turns ?? 0)}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-[var(--text-muted)]">Barge-ins handled</dt>
-                <dd className="tabular-nums">{compact(data?.interruptions ?? 0)}</dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="flex items-center gap-1.5 text-[var(--text-muted)]">
-                  <Clock className="h-3 w-3" /> Avg duration
-                </dt>
-                <dd className="tabular-nums">{duration(data?.avg_duration_s ?? 0)}</dd>
-              </div>
-            </dl>
-          </Card>
         </div>
+
+        <BetaNumberNotice />
       </div>
     </>
+  );
+}
+
+function GettingStarted({
+  agents,
+  talked,
+  onHide,
+}: {
+  agents: Agent[];
+  talked: boolean;
+  onHide?: () => void;
+}) {
+  const t = useTranslations("home.start");
+  // An agent without provider keys connects to silence, so it is not offered.
+  const agent = agents.find((a) => a.is_active && a.ready !== false);
+  const created = agents.length > 0;
+  const done = Number(created) + Number(talked);
+
+  return (
+    <Card padded={false} className="overflow-hidden">
+      <div className="flex items-start justify-between gap-4 p-5">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight">{t("title")}</h2>
+          <p className="mt-0.5 text-sm text-[var(--text-muted)]">{t("subtitle")}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge tone={done === 2 ? "ok" : "neutral"}>{t("progress", { done, total: 2 })}</Badge>
+          {onHide && (
+            <Button size="sm" variant="ghost" onClick={onHide}>
+              {t("hide")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <ol className="divide-y border-t">
+        <Step
+          n={1}
+          done={created}
+          title={t("agentTitle")}
+          body={t("agentBody")}
+          action={
+            <ButtonLink href="/start/build" variant={created ? "secondary" : "primary"}>
+              {t("agentCta")}
+            </ButtonLink>
+          }
+        />
+        <Step
+          n={2}
+          done={talked}
+          title={t("talkTitle")}
+          body={t("talkBody")}
+          action={
+            agent ? (
+              <ButtonLink href={`/try/${agent.id}`} variant={talked ? "secondary" : "primary"}>
+                {t("talkCta")} <ArrowRight aria-hidden className="h-3.5 w-3.5" />
+              </ButtonLink>
+            ) : (
+              <span className="text-xs text-[var(--text-dim)]">{t(created ? "talkNotReady" : "talkWait")}</span>
+            )
+          }
+        />
+      </ol>
+
+      <div className="border-t bg-[var(--surface-2)] px-5 py-4">
+        <h3 className="text-xs font-medium text-[var(--text-muted)]">{t("soonTitle")}</h3>
+        <ul className="mt-2 grid gap-x-8 gap-y-3 sm:grid-cols-2">
+          <li className="text-sm">
+            {t("phoneTitle")}
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">{t("phoneBody")}</p>
+          </li>
+          <li className="text-sm">
+            {t("demoTitle")}
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">{t("demoBody")}</p>
+          </li>
+        </ul>
+      </div>
+    </Card>
+  );
+}
+
+function Step({
+  n,
+  done,
+  title,
+  body,
+  action,
+}: {
+  n: number;
+  done: boolean;
+  title: string;
+  body: string;
+  action: ReactNode;
+}) {
+  const t = useTranslations("home.start");
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
+      <span
+        className={cx(
+          "grid h-7 w-7 shrink-0 place-items-center rounded-full border text-xs font-medium tabular-nums",
+          done
+            ? "border-transparent bg-[var(--ok-soft)] text-[var(--ok)]"
+            : "border-[var(--border-strong)] text-[var(--text-muted)]",
+        )}
+      >
+        {done ? <Check aria-label={t("done")} className="h-3.5 w-3.5" /> : n}
+      </span>
+      <div className="min-w-48 flex-1">
+        <p className="text-sm font-medium">{title}</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">{body}</p>
+      </div>
+      {action}
+    </li>
+  );
+}
+
+function Product({
+  icon,
+  title,
+  body,
+  points,
+  status,
+  action,
+}: {
+  icon: ReactNode;
+  title: string;
+  body: string;
+  points: string[];
+  status: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <Card className="flex flex-col">
+      <div className="flex items-center gap-2.5">
+        <span className="text-[var(--accent)]">{icon}</span>
+        <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+        <span className="ml-auto">{status}</span>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">{body}</p>
+      <ul className="mb-5 mt-4 space-y-2 text-sm">
+        {points.map((point) => (
+          <li key={point} className="flex items-start gap-2.5">
+            <PhoneCall aria-hidden className="mt-1 h-3 w-3 shrink-0 text-[var(--text-dim)]" />
+            {point}
+          </li>
+        ))}
+      </ul>
+      {action && <div className="mt-auto">{action}</div>}
+    </Card>
   );
 }

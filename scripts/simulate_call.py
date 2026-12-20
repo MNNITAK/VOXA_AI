@@ -23,14 +23,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import DEFAULT_WORKSPACE_ID, Agent, Call
 from control_plane.db.session import init_db, session_scope
+from control_plane.security.calltoken import mint_call_token
+from control_plane.tenancy import with_scope
+from control_plane.tenancy.queries import require_scoped
 from core.config.schemas import AgentConfig, ProviderChain, ProviderLink
 from core.config.settings import get_settings
 from core.engine.session import VoiceSession
 from core.providers.registry import DictCredentialResolver
 from core.utils.logging import configure_logging
 from tests import fakes
+from worker.delivery import Delivery
 from worker.reporter import MonitorReporter
 
 CREDENTIALS = DictCredentialResolver(
@@ -85,7 +89,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
 
     async with session_scope() as session:
         agent = (
-            await session.get(Agent, agent_id)
+            await require_scoped(session, Agent, agent_id)
             if agent_id
             else (await session.execute(select(Agent).limit(1))).scalar_one_or_none()
         )
@@ -95,6 +99,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
 
     config = demo_config(name)
     call_id = str(uuid.uuid4())
+    call_token, call_token_hash = mint_call_token()
 
     # Create the call row up front, exactly as the launcher does. Without it
     # the worker's end-of-call report has nothing to write to, and the call
@@ -112,6 +117,7 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
                     __import__("datetime").timezone.utc
                 ),
                 call_metadata={"simulated": True},
+                call_token_hash=call_token_hash,
             )
         )
 
@@ -120,7 +126,10 @@ async def run(agent_id: str | None, turns: int, force_failover: bool) -> None:
     fakes.FakeTTS.chunk_delay_s = 0.03  # stretch playback so it looks live
 
     reporter = MonitorReporter(
-        f"http://127.0.0.1:{settings.api_port}", api_key=settings.api_key
+        url := f"http://127.0.0.1:{settings.api_port}",
+        service_token=settings.service_token,
+        call_token=call_token,
+        delivery=Delivery(url, settings.service_token, settings.worker_spool_dir),
     )
     await reporter.start()
 
@@ -221,11 +230,17 @@ def main() -> None:
     parser.add_argument("--agent-id", help="Use this agent's name")
     parser.add_argument("--turns", type=int, default=5)
     parser.add_argument(
+        "--workspace",
+        default=DEFAULT_WORKSPACE_ID,
+        help="workspace id to work in (%(default)s is the one local development uses)",
+    )
+    parser.add_argument(
         "--no-failover", action="store_true", help="Do not simulate a provider outage"
     )
     args = parser.parse_args()
 
-    asyncio.run(run(args.agent_id, args.turns, not args.no_failover))
+    with with_scope(args.workspace):
+        asyncio.run(run(args.agent_id, args.turns, not args.no_failover))
 
 
 if __name__ == "__main__":
