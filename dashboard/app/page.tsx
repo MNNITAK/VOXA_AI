@@ -10,6 +10,7 @@ import { AlarmClock, Headset, PhoneCall } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
+import { LimitNotice } from "@/components/calls/Limits";
 import { IndianNumberNotice } from "@/components/IndianNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, ButtonLink, Card, ErrorState, Skeleton } from "@/components/ui";
@@ -36,6 +37,7 @@ export default function HomePage() {
       />
 
       <div className="space-y-5">
+        <LimitNotice />
         {(steps.loading && !steps.data) || !settled ? (
           <Skeleton className="h-56" />
         ) : !data ? (

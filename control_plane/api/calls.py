@@ -16,11 +16,13 @@ from control_plane.api.schemas import (
     BatchCallCreate,
     CallCreate,
     CallDetail,
+    CallLaunched,
     CallOut,
     Paginated,
     WebCallCreate,
 )
 from control_plane.briefs.lifecycle import retryable_calls
+from control_plane.briefs.why import explain_call
 from control_plane.db.models import Call
 from control_plane.db.session import get_session
 from control_plane.services import calls as service
@@ -28,6 +30,7 @@ from control_plane.services.monitor import hub
 from control_plane.services.telephony import TelephonyError
 from control_plane.tenancy.queries import NotFound, require_scoped
 from core.config.enums import CallDirection
+from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +40,13 @@ router = APIRouter(prefix="/calls", tags=["calls"])
 _PHONE_COLUMNS = ("phone_number", "phone", "number", "mobile", "to", "tel")
 
 
-@router.post("", response_model=CallOut, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=CallLaunched, status_code=status.HTTP_201_CREATED)
 async def create_call(
     payload: CallCreate, session: AsyncSession = Depends(get_session)
-) -> Call:
-    """Place (or schedule) a single call."""
+) -> CallLaunched:
+    """Place (or schedule) a single call. ``why`` says what will stop it."""
     try:
-        return await service.launch(
+        call = await service.launch(
             session,
             agent_id=payload.agent_id,
             phone_number=payload.phone_number,
@@ -54,6 +57,8 @@ async def create_call(
         )
     except (ValueError, TelephonyError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    why = await explain_call(session, call, now=system_clock.now())
+    return CallLaunched.model_validate(call).model_copy(update={"why": why})
 
 
 @router.post("/web", status_code=status.HTTP_201_CREATED)
@@ -212,8 +217,10 @@ async def list_calls(
 
 
 @router.get("/{call_id}", response_model=CallDetail)
-async def get_call(call_id: str, session: AsyncSession = Depends(get_session)) -> Call:
-    return await require_scoped(session, Call, call_id)
+async def get_call(call_id: str, session: AsyncSession = Depends(get_session)) -> CallDetail:
+    call = await require_scoped(session, Call, call_id)
+    why = await explain_call(session, call, now=system_clock.now())
+    return CallDetail.model_validate(call).model_copy(update={"why": why})
 
 
 @router.post("/{call_id}/retry", response_model=CallOut, status_code=status.HTTP_201_CREATED)

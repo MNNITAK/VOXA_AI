@@ -22,9 +22,9 @@ import { ArrowRight, TriangleAlert } from "lucide-react";
 import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { FunnelPage } from "@/components/funnel/Steps";
 import { Button, ButtonLink, Spinner } from "@/components/ui";
-import { builder, useSaveDraft, type Draft } from "@/features/b2.api";
+import { builder, useSaveDraft, type Draft, type WizardAnswers } from "@/features/b2.api";
 import { BuilderForm } from "@/features/b2.form";
-import { AgentReview, DraftNotes } from "@/features/b2.review";
+import { AgentReview, DraftNotes, FallbackNotice } from "@/features/b2.review";
 import { useAsync } from "@/lib/hooks";
 import { SessionProvider, useSession } from "@/lib/session";
 import type { Agent } from "@/lib/types";
@@ -35,6 +35,7 @@ export default function BuildPage() {
   const { data: templates, loading, error: loadError, code, reload } = useAsync(() => builder.templates(), []);
 
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [answers, setAnswers] = useState<WizardAnswers | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [building, setBuilding] = useState(false);
   const saveDraft = useSaveDraft(true);
@@ -94,7 +95,8 @@ export default function BuildPage() {
       <div hidden={reviewing}>
         <BuilderForm
           templates={templates}
-          onDraft={(next) => {
+          onDraft={(next, given) => {
+            setAnswers(given);
             setDraft(next);
             setReviewing(true);
           }}
@@ -102,7 +104,8 @@ export default function BuildPage() {
       </div>
       {reviewing && draft && (
         <div className="space-y-6">
-          <DraftNotes notes={draft.notes} />
+          <FallbackNotice draft={draft} answers={answers} onDraft={setDraft} />
+          <DraftNotes notes={draft.fallback ? draft.notes.slice(1) : draft.notes} />
           <AgentReview config={draft.config} onChange={(config) => setDraft({ ...draft, config })} />
           {error && (
             <p role="alert" className="text-sm text-[var(--danger)]">

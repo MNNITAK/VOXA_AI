@@ -14,6 +14,27 @@ Newest first.
 - The last step of the guided first agent calls the user's verified phone, not a typed number.
 - `tests/test_new_user.py` walks a new, unapproved account through all of it with the default limits.
 
+### Added (call my agent, B8)
+- "When I call the Voxa number, who answers?": the personal assistant, or one of your business agents
+  (agent page, assistant settings, `GET/PUT /personal/inbound`). The agent treats you like a customer:
+  no PIN, no personal tools or data, AI disclosure, demo lead, `self` budget. If it cannot answer,
+  the assistant does.
+- `*` during such a call brings the assistant, PIN first (`POST /internal/v1/calls/{id}/assistant`).
+- Admins: "Anyone may call this agent" (`/admin/open-line`), off by default. Unknown callers reach one
+  agent of an approved workspace, with daily limits on calls, minutes and money, until it ends by itself.
+- Migration 0043: `user_profile.inbound_agent_id`.
+
+### Fixed (calls over a daily limit)
+- A call stopped by a daily limit no longer rings at midnight. It ends as "not called: daily limit
+  reached" and its owner is told; only a call with calling hours moves, into those of the next day.
+- `why` on calls and briefs: what stops a call, with used, limit and reset time. Shown when you launch
+  it, on its page and, once a limit is reached, on the dashboard. Used today and limits are next to
+  the call buttons (`GET /usage` has `reached`).
+- The personal assistant cannot be deleted (409), and deactivating it asks first.
+- An agent that is switched off can call its owner's own verified phone, to be tried. Elsewhere there
+  is an Activate button.
+- `POST /builder/draft` has `fallback`: why no AI wrote the draft. The page says so and can try again.
+
 ### Fixed (first spoken reminder)
 - The time of a reminder, wake-up call or task comes from what the caller said, not from
   what the model wrote. If they said none, or another one, the assistant asks "What time?".

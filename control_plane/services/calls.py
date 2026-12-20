@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.compliance import costguard
-from control_plane.compliance.words import why_not
+from control_plane.compliance.gate import own_phones
+from control_plane.compliance.words import OTHER, why_not
 from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
@@ -71,13 +72,16 @@ async def launch(
     What the gate or the phone network says ends up on its row.
     """
     agent = await require_scoped(session, Agent, agent_id)
-    if not agent.is_active:
-        raise ValueError(f"agent '{agent.name}' is disabled")
 
     # Validate the request before the configuration: a malformed number is a
     # bad request whatever state the agent is in, and reporting the agent's
     # missing credentials instead just sends the operator down the wrong path.
     number = normalise_number(phone_number)
+    if not agent.is_active and not await _is_owners(session, number):
+        raise ValueError(
+            f"Agent '{agent.name}' is switched off, so it can only call your own verified phone. "
+            "Activate it to call others."
+        )
 
     # Refuse up front rather than connecting a call that would sit in silence.
     await _require_ready(session, agent)
@@ -196,6 +200,12 @@ async def _brief_for(
     return brief
 
 
+async def _is_owners(session: AsyncSession, number: str) -> bool:
+    workspace = (await session.execute(select(Workspace))).scalar_one_or_none()
+    phones = await own_phones(session, workspace, datetime.now(timezone.utc)) if workspace else []
+    return any(phone.e164 == number for phone in phones)
+
+
 async def _require_ready(session: AsyncSession, agent: Agent) -> None:
     """Refuse an agent whose providers have no usable credentials.
 
@@ -259,7 +269,7 @@ async def start_web_call(
     """
     agent = await require_scoped(session, Agent, agent_id)
     if not agent.is_active:
-        raise ValueError(f"agent '{agent.name}' is disabled")
+        raise ValueError(f"Agent '{agent.name}' is switched off. Activate it first.")
 
     await _require_ready(session, agent)
 
@@ -306,10 +316,11 @@ async def start_web_call(
     try:
         await telephony.create_web_room(call_id)
         token = await telephony.access_token(room_name, f"web-{call_id[:8]}")
-    except Exception as exc:
+    except Exception:
+        logger.exception("web call %s: no room", call_id)
         await finalise(
             session, call_id, source=FinalSource.RECONCILED, status=CallStatus.FAILED,
-            ended_reason="room_failed", error=str(exc),
+            ended_reason="room_failed", error=OTHER,
         )
         await session.commit()
         raise
@@ -380,7 +391,7 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
             source=FinalSource.RECONCILED,
             status=CallStatus.FAILED,
             ended_reason="dispatch_failed",
-            error=str(exc),
+            error=OTHER,
         )
     return call
 

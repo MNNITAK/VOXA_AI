@@ -12,9 +12,9 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
-from control_plane.builder.schemas import Industry, OwnerLanguage, Purpose, WizardAnswers
+from control_plane.builder.schemas import DraftOut, Industry, OwnerLanguage, Purpose, WizardAnswers
 from control_plane.builder.templates import CAPTURE, JOBS, TEMPLATES
 from control_plane.builder.usage import ask, pool
 from control_plane.db.session import session_scope
@@ -32,6 +32,7 @@ from core.utils.clock import system_clock
 logger = logging.getLogger(__name__)
 
 LIMIT_KEY = "builder.draft"
+Fallback = Literal["platform_limit", "your_limit", "unavailable"]
 MAX_STEPS = 8
 #: Below ``metering.llm.TIMEOUT_MS``, so that a late answer is ours to account for.
 ANSWER_S = 25.0
@@ -63,6 +64,23 @@ NOTES: dict[str, dict[OwnerLanguage, str]] = {
     },
 }
 
+_USED_UP: dict[str, Fallback] = {"GLOBAL_POOL_EXHAUSTED": "platform_limit", "USER_CAP_USD": "your_limit"}
+#: Instead of ``no_model`` when the day's budget is used up.
+_LIMITS: dict[Fallback | None, dict[OwnerLanguage, str]] = {
+    "platform_limit": {
+        "en": "No AI wrote this: the platform's AI budget for today is used up. It is the standard script for your kind "
+        "of business. Have it written with AI tomorrow, or change what does not fit.",
+        "hi": "इसे AI ने नहीं लिखा: प्लेटफ़ॉर्म का आज का AI बजट ख़त्म हो गया है। यह आपके काम के लिए हमारी सामान्य स्क्रिप्ट है। "
+        "कल इसे AI से लिखवाएँ, या जो ठीक न लगे वह बदल लें।",
+    },
+    "your_limit": {
+        "en": "No AI wrote this: your AI budget for today is used up. It is the standard script for your kind of "
+        "business. Have it written with AI tomorrow, or change what does not fit.",
+        "hi": "इसे AI ने नहीं लिखा: आपका आज का AI बजट ख़त्म हो गया है। यह आपके काम के लिए हमारी सामान्य स्क्रिप्ट है। "
+        "कल इसे AI से लिखवाएँ, या जो ठीक न लगे वह बदल लें।",
+    },
+}
+
 GREETINGS = {
     ("hi", False): "नमस्ते, मैं {{business_name}} की AI असिस्टेंट बोल रही हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?",
     ("hi", True): "नमस्ते, मैं {{business_name}} की तरफ़ से AI असिस्टेंट बोल रही हूँ। क्या अभी बात हो सकती है?",
@@ -81,8 +99,8 @@ class DraftLimitReached(Exception):
     """The workspace used today's drafts."""
 
 
-async def write_draft(answers: WizardAnswers) -> tuple[AgentConfig, list[str], int]:
-    """The agent, what to look at, and how many drafts are left today. Saves no agent."""
+async def write_draft(answers: WizardAnswers) -> DraftOut:
+    """Saves no agent."""
     limit, now = get_settings().builder_daily_drafts, system_clock.now()
     key = tenant_key(LIMIT_KEY)
     async with session_scope() as session:
@@ -90,18 +108,25 @@ async def write_draft(answers: WizardAnswers) -> tuple[AgentConfig, list[str], i
     if not allowed:
         raise DraftLimitReached
     written: dict[str, Any] | None = None
+    fallback: Fallback | None = None
     if answers.about:
         try:
             written = await _ask_model(answers)
         except (llm.BudgetExceeded, ProviderError) as exc:
             # No answer came, so none was paid for. After anything else the draft counts.
+            fallback = _USED_UP.get(getattr(exc, "reason_code", ""), "unavailable")
             logger.warning("draft written without the model: %s", exc)
             async with session_scope() as session:
                 await ratelimit.give_back(session, key, window_s=ratelimit.DAY_S, now=now)
         except Exception as exc:  # noqa: BLE001 - the template is always there
+            fallback = "unavailable"
             logger.warning("draft written without the model: %s", exc)
     config, notes = compose(answers, written)
-    return config, notes, await _left(key, limit, now)
+    if fallback in _LIMITS:
+        notes[0] = _LIMITS[fallback][answers.owner_language]
+    return DraftOut(
+        config=config, notes=notes, drafts_left_today=await _left(key, limit, now), fallback=fallback
+    )
 
 
 async def _left(key: str, limit: int, now: datetime) -> int:

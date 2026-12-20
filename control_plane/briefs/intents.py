@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs import service
 from control_plane.briefs.evaluate import load_spec
 from control_plane.briefs.presets import AGREE_PRICE, PRESETS
+from control_plane.briefs.why import FINAL_REFUSALS, Why, pool_of, so_far, with_limits
 from control_plane.db.models import Agent, BriefAttempt, Call, CallBrief, Campaign, ComplianceAudit
 from control_plane.tenancy.queries import NotFound, require_scoped
 from control_plane.tenancy.scope import require_tenant_scope
@@ -47,8 +48,6 @@ MAX_ENTRIES = 500
 REPEAT_AFTER = timedelta(hours=24)
 #: Languages whose spoken prices the limit can be checked in (``core/nlp/numbers.py``).
 PRICE_LANGUAGES = ("en", "hi")
-#: Asking these again leads to the same answer.
-FINAL_REFUSALS = frozenset({"ON_DNC", "DND_REGISTERED", "INVALID_NUMBER", "COUNTRY_NOT_ALLOWED"})
 
 _PRESETS = {preset.id: preset for preset in PRESETS}
 _NAMESPACE = uuid.UUID("6f0b1c1e-5a53-4d0c-9c53-9d3a3a0b6b06")
@@ -203,15 +202,6 @@ class BatchResult(BaseModel):
     #: Null: no entry could be used, so there is no list.
     batch: BatchOut | None
     items: list[RowResult]
-
-
-class Why(BaseModel):
-    """Why somebody has not been called (yet)."""
-
-    #: ``put_off``: will be tried at ``retry_at``. ``refused`` and ``failed`` are over.
-    kind: Literal["put_off", "waiting", "refused", "failed"]
-    codes: list[str]
-    retry_at: datetime | None = None
 
 
 class Value(BaseModel):
@@ -659,6 +649,15 @@ async def entries_out(session: AsyncSession, briefs: Sequence[CallBrief], *, now
             .order_by(ComplianceAudit.occurred_at, ComplianceAudit.id)
         )
         refused = {audit.brief_id: audit for audit in audits.scalars()}
+    whys = {b.id: so_far(b, refused.get(b.id), now) for b in briefs}
+    await with_limits(
+        session,
+        [
+            (why, b.workspace_id, pool_of(audit.exempt), audit.occurred_at)
+            for b in briefs if (why := whys[b.id]) and (audit := refused.get(b.id))
+        ],
+        now=now,
+    )
     calls: dict[str, str] = {
         brief_id: call_id
         for brief_id, call_id in await session.execute(
@@ -671,36 +670,13 @@ async def entries_out(session: AsyncSession, briefs: Sequence[CallBrief], *, now
         EntryOut(
             id=b.id, version=b.version, status=b.status, entry=from_brief(b), phone=b.target_phone, name=b.target_name,
             preset=b.preset, run_at=b.run_at, next_attempt_at=b.next_attempt_at, attempts_made=b.attempts_made or 0,
-            completed_at=b.completed_at, why=_why(b, refused.get(b.id), now), result=_result(b),
+            completed_at=b.completed_at, why=whys[b.id], result=_result(b),
             call_id=(b.result or {}).get("call_id") or calls.get(b.id),
             repeats=b.parent_brief_id if (b.idempotency_key or "").startswith("rerun:") else None,
             repeated_by=repeated.get(b.id),
         )
         for b in briefs
     ]
-
-
-def _why(brief: CallBrief, audit: ComplianceAudit | None, now: datetime) -> Why | None:
-    if brief.status == BriefStatus.FAILED:
-        codes = [brief.failure_reason or "FAILED"]
-        refused = audit is not None and audit.verdict != "allow" and brief.failure_reason in audit.reason_codes
-        if refused:
-            codes = list(dict.fromkeys([*codes, *audit.reason_codes]))
-        return Why(kind="refused" if refused or codes[0] in FINAL_REFUSALS else "failed", codes=codes)
-    if brief.status != BriefStatus.SCHEDULED:
-        return None
-    if brief.deferred_since is not None:
-        # Without a decision of the gate it was the list's own calling hours.
-        known = audit is not None and audit.verdict == "defer" and audit.occurred_at >= brief.deferred_since
-        return Why(
-            kind="put_off", codes=list(audit.reason_codes) if known else ["OUTSIDE_WINDOW"],
-            retry_at=brief.next_attempt_at,
-        )
-    if brief.attempts_made:
-        return Why(kind="put_off", codes=["NOT_REACHED"], retry_at=brief.next_attempt_at)
-    if brief.next_attempt_at is not None and brief.next_attempt_at <= now:
-        return Why(kind="waiting", codes=["NO_FREE_LINE"], retry_at=None)
-    return None
 
 
 def _result(brief: CallBrief) -> EntryResult | None:

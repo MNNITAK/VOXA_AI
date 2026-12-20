@@ -14,10 +14,11 @@ import { useSession } from "@/lib/session";
 import { warningTexts } from "@/lib/warnings";
 
 export default function AgentsPage() {
+  const b8 = useTranslations("b8");
   const t = useTranslations("pages.agents");
   const warn = useTranslations("warnings");
   const toast = useToast();
-  const { isAdmin } = useSession();
+  const { me, isAdmin } = useSession();
   const { data, loading, error, reload } = useAsync(() => api.agents.list(), []);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -35,6 +36,10 @@ export default function AgentsPage() {
   };
 
   const remove = async (id: string, name: string) => {
+    if (id === me?.personal_agent_id) {
+      toast(b8("assistant.noDelete"), "warn");
+      return;
+    }
     if (!confirm(`Delete “${name}”? Agents with call history are deactivated instead.`)) return;
     setBusy(id);
     try {

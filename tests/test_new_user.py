@@ -148,7 +148,7 @@ async def test_a_new_user_from_sign_in_to_their_assistant(monkeypatch, tmp_path)
 
 def test_a_reminder_that_was_refused_says_why_in_words():
     notice = notice_for(Event(type="brief.failed", payload={"kind": "reminder", "failure_reason": "USER_CAP_USD"}))
-    assert "calls for today are used up" in notice.body and "cap" not in notice.body.lower()
+    assert "spending limit for today is reached" in notice.body and "cap" not in notice.body.lower()
 
 
 def test_every_refusal_of_the_gate_has_words():

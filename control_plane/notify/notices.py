@@ -115,8 +115,23 @@ def _opt_out(p: dict[str, Any], _tz: str | None) -> Notice:
     )
 
 
+#: Failure reasons that end with the day.
+_DAILY = {
+    "USER_CAP_CALLS": "your calls for today are used up",
+    "USER_CAP_MINUTES": "your call minutes for today are used up",
+    "USER_CAP_USD": "your spending limit for today is reached",
+    "USER_CAP_TARGETS": "you have called as many different people as allowed today",
+    "SELF_CAP": "the calls to your own phone are used up for today",
+    "GLOBAL_POOL_EXHAUSTED": "the platform's calls for today are used up",
+}
+_RESET = "The limits start again at midnight Indian time, and the Usage page shows them."
+
+
 def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
-    return Notice("Usage limit reached", "You have reached a usage limit. The Usage page shows which one.")
+    codes = p.get("reasons")
+    said = [_DAILY[code] for code in (codes if isinstance(codes, list) else []) if code in _DAILY]
+    which = "; ".join(said) or "a usage limit is reached"
+    return Notice("Usage limit reached", f"{which[0].upper()}{which[1:]}. {_RESET}")
 
 
 def _report(p: dict[str, Any], _tz: str | None) -> Notice:
@@ -135,10 +150,20 @@ def own_call(kind: str, preset: Any) -> str:
 
 
 def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
-    """Only alarms and reminders: a campaign would send one message per number."""
+    """Only alarms, reminders and single calls that a daily limit stopped: a campaign
+    would send one message per number."""
     kind = str(p.get("kind"))
+    limit = _DAILY.get(str(p.get("failure_reason")))
     if kind not in PERSONAL_KINDS:
-        return None
+        if not limit or p.get("campaign_id"):
+            return None
+        at = _when(p.get("run_at"), tz)
+        who = p.get("target_name") or p.get("target_phone")
+        return Notice(
+            "Not called: daily limit reached",
+            f"Your call{f' to {who}' if who else ''}{f' of {at}' if at else ''} was not made: {limit}. {_RESET} "
+            "Ask for the call again then.",
+        )
     what = own_call(kind, p.get("preset"))
     when = _when(p.get("run_at"), tz)
     code = str(p.get("failure_reason") or "unknown")
@@ -148,11 +173,9 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     if rang_late or code in ("MAX_ATTEMPTS", "NO_ANSWER", "BUSY", "DECLINED"):
         rang = f"rang {tries} times" if type(tries) is int and tries > 1 else "rang"
         return Notice(f"You missed your {what}", f"{of} {rang}, but nobody picked up.")
-    reason = (
-        "Our system was late, and it does not ring more than 15 minutes after its time."
-        if code == "MISSED" else why_not((code,))
-    )
-    return Notice(f"Your {what} did not happen", f"{of} could not be made. {reason}")
+    known = {"MISSED": "our system was late, and it does not ring more than 15 minutes after its time", **_DAILY}
+    reason = f": {known[code]}." if code in known else f". {why_not((code,))}"
+    return Notice(f"Your {what} did not happen", f"{of} could not be made{reason}")
 
 
 def _claim(p: dict[str, Any], tz: str | None) -> Notice:

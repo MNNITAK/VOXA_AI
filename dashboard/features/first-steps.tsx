@@ -146,14 +146,18 @@ export function FirstSteps({ state, onHide }: { state: FirstStepsState; onHide?:
         </Step>
         <Step n={4} done={called} title={t("callTitle")} body={t("callBody")}>
           {phone && agent ? (
-            <Button
-              variant={look(4)}
-              loading={call.busy}
-              disabled={call.calling}
-              onClick={() => call.start(agent.id, phone)}
-            >
-              <PhoneCall aria-hidden className="h-3.5 w-3.5" /> {t("callCta")}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant={look(4)}
+                loading={call.busy}
+                disabled={call.calling}
+                onClick={() => call.start(agent.id, phone)}
+              >
+                <PhoneCall aria-hidden className="h-3.5 w-3.5" /> {t("callCta")}
+              </Button>
+              {/* The agent's page is where it is chosen to answer. */}
+              <ButtonLink href={`/agents/${agent.id}`}>{t("callInCta")}</ButtonLink>
+            </div>
           ) : (
             missing && <span className="text-xs text-[var(--text-dim)]">{t(missing)}</span>
           )}

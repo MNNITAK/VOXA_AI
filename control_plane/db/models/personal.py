@@ -64,6 +64,9 @@ class UserProfile(Base, TimestampMixin, WorkspaceMixin):
     pin_hash: Mapped[str | None] = mapped_column(String(255))
     require_pin_inbound: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     personal_agent_id: Mapped[str | None] = mapped_column(String(36))
+    #: The business agent that answers the user's own calls to the shared number (§10).
+    #: Null, or one that is gone: their assistant.
+    inbound_agent_id: Mapped[str | None] = mapped_column(String(36))
     telegram_chat_id: Mapped[str | None] = mapped_column(String(64))
     telegram_link_code_hash: Mapped[str | None] = mapped_column(String(64))
     notify_email: Mapped[str | None] = mapped_column(String(320))

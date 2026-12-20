@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs import lifecycle, settle
 from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for, unreadable
 from control_plane.briefs.service import BRIEF_DUE
-from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can_dial
+from control_plane.compliance.gate import DAILY_LIMITS, Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.compliance.words import why_not
 from control_plane.db.listen import listen
@@ -278,6 +278,16 @@ async def _claim(
                 session, brief, call, reasons[0], why_not(reasons), now=now
             )
         until = decision.retry_at or now + timedelta(seconds=DEFER_S)
+        early = not due_only and brief.next_attempt_at is not None and brief.next_attempt_at > now
+        if (used_up := [str(r) for r in decision.reasons if r in DAILY_LIMITS]) and not early:
+            # The limits start again at midnight, which is no time to ring. A call with
+            # hours of its own waits for them; any other was meant for now.
+            if settle.schedule_of(brief).window is None:
+                return await _fail(
+                    session, brief, call, used_up[0], f"not called: daily limit reached ({', '.join(used_up)})",
+                    now=now,
+                )
+            until = settle.in_hours(brief, until)
         if personal and set(decision.reasons) == {ReasonCode.CONCURRENCY}:
             until = min(until, now + timedelta(seconds=DEFER_PERSONAL_S))
         return await _defer(session, brief, until, reasons, now=now, due_only=due_only, call=call)

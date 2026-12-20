@@ -140,11 +140,15 @@ async def own_zone(session: AsyncSession, call: Call) -> str | None:
     return (await session.execute(query)).scalar_one_or_none()
 
 
-async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *, pin_first: bool = False) -> str:
+async def attach_plan(
+    session: AsyncSession, call: Call, config: AgentConfig, *, pin_first: bool = False, opening: str | None = None
+) -> str:
     """Store the call's plan on its row and return a fresh call token.
 
     ``pin_first``: nothing of the user's is in it, not even which accounts they have
     connected, and the worker asks for the PIN at once.
+
+    ``opening``: what the call must begin with; it cannot be talked over.
 
     The caller must commit before handing the token to anyone: the worker
     looks the call up from another connection.
@@ -172,6 +176,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *,
         agent_config=config.model_dump(mode="json"),
         variables=coerce_variables(call.variables or {}),
         max_duration_s=min(config.max_call_duration_s, 900),
+        first_message=opening,
         extra_context=facts,
         guards=CallGuards(pin_required=pin_first),
         metadata=metadata,

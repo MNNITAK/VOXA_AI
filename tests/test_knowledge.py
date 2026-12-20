@@ -694,7 +694,7 @@ async def test_a_caller_asks_and_the_agent_has_the_answer(owner):
         "http://test", SERVICE["X-Service-Token"], transport=ASGITransport(app=app)
     )
     connector_tools.install(
-        live, Room(), client, SimpleNamespace(call_id=call_id, guards=SimpleNamespace(pin_required=False)), token,
+        live, Room(), client, SimpleNamespace(call_id=call_id, metadata={}, guards=SimpleNamespace(pin_required=False)), token,
         lambda: "caller",
     )
     fakes.FakeLLM.replies = ["One moment."]

@@ -3,9 +3,10 @@
 /** What the scheduled calls pages share: the form for one person, states and reasons. */
 
 import { Info } from "lucide-react";
-import { useFormatter, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useId, useState } from "react";
 
+import { WhyLines } from "@/components/calls/Limits";
 import { Badge, Field, Input, Select, Textarea, Toggle, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
@@ -188,28 +189,7 @@ export function EntryForm({ value, onChange }: { value: Entry; onChange: (entry:
 
 /** Why somebody was not called, in the reader's words. */
 export function WhyNot({ entry }: { entry: EntryOut }) {
-  const t = useTranslations("b6");
-  const format = useFormatter();
-  const { why } = entry;
-  if (!why) return null;
-  // A code without words here still gets a sentence.
-  const known = why.codes.filter((code) => t.has(`reasons.${code}` as "reasons.BUSY"));
-  return (
-    <div className="space-y-0.5 text-xs leading-relaxed">
-      <p className={why.kind === "refused" || why.kind === "failed" ? "text-[var(--danger)]" : "text-[var(--warn)]"}>
-        {t(`why.${why.kind}`)}
-      </p>
-      {known.map((code) => (
-        <p key={code} className="text-[var(--text-muted)]">{t(`reasons.${code}` as "reasons.BUSY")}</p>
-      ))}
-      {!known.length && <p className="text-[var(--text-muted)]">{t("reasons.other")}</p>}
-      {why.retry_at && (
-        <p className="text-[var(--text-dim)]">
-          {t("why.retryAt", { time: format.dateTime(new Date(why.retry_at), { dateStyle: "medium", timeStyle: "short" }) })}
-        </p>
-      )}
-    </div>
-  );
+  return entry.why && <WhyLines why={entry.why} />;
 }
 
 export function StatusBadge({ status }: { status: Status }) {

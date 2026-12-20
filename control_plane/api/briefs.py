@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.api.deps import Scope
 from control_plane.briefs import service
 from control_plane.briefs.presets import PRESETS, Preset
+from control_plane.briefs.why import Why, explain
 from control_plane.db.models import BriefAttempt, CallBrief
 from control_plane.db.session import get_session
 from control_plane.scheduler.dialer import fire_now
@@ -39,6 +40,7 @@ from core.briefs.contract import (
     SuccessCriteria,
 )
 from core.utils.jsonsafe import json_safe
+from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,8 @@ class BriefDetail(BriefOut):
     #: A ``BriefResult`` once the call has been analysed.
     result: dict[str, Any] | None
     idempotency_key: str | None
+    #: What stopped it, or will stop it as things are. Null: nothing does.
+    why: Why | None = None
 
 
 class BriefPage(BaseModel):
@@ -156,6 +160,11 @@ class BulkResult(BaseModel):
     items: list[BulkItem]
 
 
+async def _detail(session: AsyncSession, brief: CallBrief) -> BriefDetail:
+    why = await explain(session, brief, now=system_clock.now())
+    return BriefDetail.model_validate(brief).model_copy(update={"why": why})
+
+
 def _refused(exc: Exception) -> HTTPException:
     code = status.HTTP_409_CONFLICT if isinstance(exc, service.Conflict) else status.HTTP_400_BAD_REQUEST
     return HTTPException(code, str(exc))
@@ -178,7 +187,7 @@ async def create_brief(
     response: Response,
     schedule: bool = Query(False, description="Schedule it at once instead of leaving a draft"),
     session: AsyncSession = Depends(get_session),
-) -> CallBrief:
+) -> BriefDetail:
     """A draft, or with ``?schedule=true`` a scheduled brief. Never a call by itself."""
     try:
         brief, created = await service.create(session, payload, user_id=scope.user_id, schedule=schedule)
@@ -187,7 +196,7 @@ async def create_brief(
     if not created:
         response.status_code = status.HTTP_200_OK
     await session.refresh(brief)
-    return brief
+    return await _detail(session, brief)
 
 
 @router.post("/bulk", response_model=BulkResult)
@@ -258,14 +267,14 @@ async def list_briefs(
 
 
 @router.get("/{brief_id}", response_model=BriefDetail)
-async def get_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
-    return await require_scoped(session, CallBrief, brief_id)
+async def get_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
+    return await _detail(session, await require_scoped(session, CallBrief, brief_id))
 
 
 @router.patch("/{brief_id}", response_model=BriefDetail)
 async def update_brief(
     brief_id: str, payload: BriefUpdate, session: AsyncSession = Depends(get_session)
-) -> CallBrief:
+) -> BriefDetail:
     """Change a draft or a scheduled brief. 409 if someone changed it since ``version``."""
     changes = {
         name: getattr(payload, name)
@@ -279,7 +288,7 @@ async def update_brief(
     except _REFUSALS as exc:
         raise _refused(exc) from exc
     await session.refresh(brief)
-    return brief
+    return await _detail(session, brief)
 
 
 async def _steer(session: AsyncSession, work: Any) -> CallBrief:
@@ -293,41 +302,41 @@ async def _steer(session: AsyncSession, work: Any) -> CallBrief:
 
 
 @router.post("/{brief_id}/schedule", response_model=BriefDetail)
-async def schedule_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
-    return await _steer(session, service.schedule(session, brief_id))
+async def schedule_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
+    return await _detail(session, await _steer(session, service.schedule(session, brief_id)))
 
 
 @router.post("/{brief_id}/pause", response_model=BriefDetail)
-async def pause_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
-    return await _steer(session, service.pause(session, brief_id))
+async def pause_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
+    return await _detail(session, await _steer(session, service.pause(session, brief_id)))
 
 
 @router.post("/{brief_id}/resume", response_model=BriefDetail)
-async def resume_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
-    return await _steer(session, service.resume(session, brief_id))
+async def resume_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
+    return await _detail(session, await _steer(session, service.resume(session, brief_id)))
 
 
 @router.post("/{brief_id}/cancel", response_model=BriefDetail)
-async def cancel_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
+async def cancel_brief(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
     """Also hangs up a call that is ringing or in progress."""
-    return await _steer(session, service.cancel(session, brief_id))
+    return await _detail(session, await _steer(session, service.cancel(session, brief_id)))
 
 
 @router.post("/{brief_id}/run-now", response_model=BriefDetail)
-async def run_brief_now(brief_id: str, session: AsyncSession = Depends(get_session)) -> CallBrief:
+async def run_brief_now(brief_id: str, session: AsyncSession = Depends(get_session)) -> BriefDetail:
     """Dial it now, outside its own window too. The compliance gate still decides,
     and with every line busy it waits for the next free one."""
     brief = await _steer(session, service.run_now(session, brief_id))
     await session.commit()
     await fire_now(brief_id)
     await session.refresh(brief)
-    return brief
+    return await _detail(session, brief)
 
 
 @router.post("/{brief_id}/rerun", response_model=BriefDetail, status_code=status.HTTP_201_CREATED)
 async def rerun_brief(
     brief_id: str, scope: Scope, response: Response, session: AsyncSession = Depends(get_session)
-) -> CallBrief:
+) -> BriefDetail:
     """A new brief with the same content, due now. 200 if one is already under way."""
     try:
         brief, created = await service.rerun(session, brief_id, user_id=scope.user_id)
@@ -336,7 +345,7 @@ async def rerun_brief(
     if not created:
         response.status_code = status.HTTP_200_OK
     await session.refresh(brief)
-    return brief
+    return await _detail(session, brief)
 
 
 @router.get("/{brief_id}/attempts", response_model=list[AttemptOut])

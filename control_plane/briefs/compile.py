@@ -296,10 +296,13 @@ def compile_call_plan(
     )
 
 
-async def _agent(session: AsyncSession, brief: CallBrief, profile: UserProfile | None) -> Agent:
+async def _agent(
+    session: AsyncSession, brief: CallBrief, profile: UserProfile | None, *, may_be_off: bool
+) -> Agent:
+    """``may_be_off``: as in the gate, its owner may try it on their own phone."""
     agent_id = brief.agent_id or (profile.personal_agent_id if profile else None)
     agent = await get_scoped(session, Agent, agent_id) if agent_id else None
-    if agent is None or not agent.is_active:
+    if agent is None or not (agent.is_active or may_be_off):
         raise CannotCompile("AGENT_NOT_READY", "the agent of this call was deleted or switched off")
     return agent
 
@@ -339,7 +342,9 @@ async def plan_for(
         await session.execute(select(Workspace).where(Workspace.id == brief.workspace_id))
     ).scalar_one()
     profile = (await session.execute(select(UserProfile))).scalar_one_or_none()
-    agent = await _agent(session, brief, profile)
+    agent = await _agent(
+        session, brief, profile, may_be_off=purpose == "personal_self" and brief.kind == "scheduled_intent"
+    )
     stored = (call.call_metadata or {}).get("plan")
     try:
         if stored:

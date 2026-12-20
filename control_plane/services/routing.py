@@ -15,6 +15,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Agent, PhoneNumber, UserPhone, UserProfile
+from control_plane.services import open_line
 from control_plane.tenancy import system_scope
 from core.config.enums import RoutingStrategy, UnknownCallerPolicy
 from core.config.schemas import AgentConfig
@@ -37,22 +38,27 @@ class UnknownCaller(InboundRejected):
 @dataclass(frozen=True)
 class Route:
     """``agent``: the number's own agent. ``personal``: the caller's assistant, after
-    their PIN. ``info``: the platform's agent for people we do not know."""
+    their PIN. ``demo``: an agent of the caller's, who plays the customer. ``open``: an
+    admin's agent that anybody may call. ``info``: the platform's agent for people we
+    do not know."""
 
-    kind: Literal["agent", "personal", "info"]
+    kind: Literal["agent", "personal", "demo", "open", "info"]
     workspace_id: str
     agent_id: str | None = None
     #: The user the caller ID names. Their tools stay closed until the PIN.
     user_id: str | None = None
+    #: The limits of an ``open`` route.
+    line: open_line.OpenLine | None = None
 
     @property
     def on_platform(self) -> bool:
         """Nobody has proved anything yet, so it is short and the platform's cost."""
-        return self.kind != "agent"
+        return self.kind in ("personal", "info")
 
 
-async def choose(session: AsyncSession, number: PhoneNumber, caller: str | None, now: datetime) -> Route:
-    """The route for ``caller``, in E.164 or None when withheld or unreadable."""
+async def choose(session: AsyncSession, number: PhoneNumber, caller: str | None, now: datetime) -> list[Route]:
+    """The routes for ``caller``, in E.164 or None when withheld or unreadable. Best
+    first: the next one is for when the agent of the one before cannot answer."""
     await session.flush()
     # Whose phone this is, is not known before it is found.
     with system_scope("inbound.route"):
@@ -63,12 +69,23 @@ async def choose(session: AsyncSession, number: PhoneNumber, caller: str | None,
                     "answering with an arbitrary agent would be worse than not answering."
                 )
             user_id = await _owner(session, number.workspace_id, caller, now)
-            return Route("agent", number.workspace_id, number.agent_id, user_id)
-        if found := await _assistant_of(session, caller, now):
+            return [Route("agent", number.workspace_id, number.agent_id, user_id)]
+        if found := await _of_user(session, caller, now):
             return found
+        if (line := await open_line.current(session, now)) and await open_line.open_for(session, line, caller):
+            found.append(Route("open", line.workspace_id, line.agent_id, line=line))
     if number.unknown_caller_policy == UnknownCallerPolicy.INFO_AGENT:
-        return Route("info", number.workspace_id)
-    raise UnknownCaller(f"{number.e164} only answers people whose number is verified.")
+        found.append(Route("info", number.workspace_id))
+    if not found:
+        raise UnknownCaller(f"{number.e164} only answers people whose number is verified.")
+    return found
+
+
+async def assistant_of(session: AsyncSession, caller: str | None, now: datetime) -> Route | None:
+    """The ``personal`` route of the user with this verified phone."""
+    await session.flush()
+    with system_scope("inbound.route"):
+        return next((r for r in await _of_user(session, caller, now) if r.kind == "personal"), None)
 
 
 def _verified(caller: str, now: datetime) -> tuple:
@@ -80,24 +97,41 @@ def _verified(caller: str, now: datetime) -> tuple:
     )
 
 
-async def _assistant_of(session: AsyncSession, caller: str | None, now: datetime) -> Route | None:
+async def _of_user(session: AsyncSession, caller: str | None, now: datetime) -> list[Route]:
+    """The agent that the user with this phone chose for their calls, then their assistant."""
     if not caller:
-        return None
+        return []
     row = (
         await session.execute(
-            select(UserPhone.workspace_id, UserPhone.user_id, Agent.id)
+            select(
+                UserPhone.workspace_id, UserPhone.user_id, UserProfile.personal_agent_id, UserProfile.inbound_agent_id
+            )
             .join(
                 UserProfile,
                 (UserProfile.user_id == UserPhone.user_id) & (UserProfile.workspace_id == UserPhone.workspace_id),
             )
-            .join(
-                Agent,
-                (Agent.id == UserProfile.personal_agent_id) & (Agent.workspace_id == UserPhone.workspace_id),
-            )
-            .where(*_verified(caller, now), Agent.is_active)
+            .where(*_verified(caller, now))
         )
     ).one_or_none()
-    return Route("personal", row[0], row[2], row[1]) if row else None
+    if row is None:
+        return []
+    workspace_id, user_id, assistant, chosen = row
+    active = set(
+        (
+            await session.execute(
+                select(Agent.id).where(
+                    Agent.id.in_([i for i in (assistant, chosen) if i]), Agent.workspace_id == workspace_id, Agent.is_active
+                )
+            )
+        ).scalars()
+    )
+    routes = []
+    if chosen in active and chosen != assistant:
+        # No user: a caller ID may be forged, and to this agent they are a customer.
+        routes.append(Route("demo", workspace_id, chosen))
+    if assistant in active:
+        routes.append(Route("personal", workspace_id, assistant, user_id))
+    return routes
 
 
 async def _owner(session: AsyncSession, workspace_id: str, caller: str | None, now: datetime) -> str | None:
@@ -162,6 +196,11 @@ def before_pin(agent: AgentConfig) -> AgentConfig:
     )
 
 
+def sounding_like(running: AgentConfig, config: AgentConfig) -> AgentConfig:
+    """``config`` with the voice, the language and the providers of a call under way."""
+    return config.model_copy(update={name: getattr(running, name) for name in _SOUND})
+
+
 def info_agent() -> AgentConfig:
     """Answers people we do not know. It can look nothing up and promises nothing."""
     return AgentConfig(
@@ -186,6 +225,6 @@ def info_agent() -> AgentConfig:
 
 
 __all__ = [
-    "PIN_GREETING", "UNVERIFIED_PER_DAY", "UNVERIFIED_S", "InboundRejected", "Route", "UnknownCaller", "before_pin",
-    "choose", "info_agent",
+    "PIN_GREETING", "UNVERIFIED_PER_DAY", "UNVERIFIED_S", "InboundRejected", "Route", "UnknownCaller", "assistant_of",
+    "before_pin", "choose", "info_agent", "sounding_like",
 ]
