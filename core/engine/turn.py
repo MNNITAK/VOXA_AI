@@ -458,6 +458,11 @@ class TurnDetector:
         return " ".join(p for p in parts if p).strip()
 
     @property
+    def last_word_at(self) -> float:
+        """When the recogniser last sent something, on the monotonic clock."""
+        return self._last_word_at
+
+    @property
     def has_interim(self) -> bool:
         """Is the end of :attr:`current_text` still being recognised?"""
         return bool(self._interim)

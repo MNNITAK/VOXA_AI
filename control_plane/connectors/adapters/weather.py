@@ -32,7 +32,7 @@ class Forecast(ConnectorTool):
         "properties": {
             "place": {
                 "type": "string", "minLength": 2, "maxLength": 80,
-                "description": "City or town in English letters, optionally with the country: 'Pune, India'.",
+                "description": "City or town in English letters, with the country if they named it.",
             },
             "days_ahead": {
                 "type": "integer", "minimum": 0, "maximum": 6,

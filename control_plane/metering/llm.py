@@ -37,7 +37,7 @@ from control_plane.tenancy.scope import Scope, SystemScope
 from core.config.enums import Modality, UsageCategory, UsagePool, UsageSourceKind
 from core.config.schemas import ProviderChain, ProviderLink
 from core.config.settings import get_settings
-from core.providers.base import Message, ToolCall, Usage
+from core.providers.base import Message, ProviderError, ToolCall, Usage
 from core.providers.chain import ProviderChainRuntime
 from core.providers.registry import (
     ChainedCredentialResolver,
@@ -100,6 +100,22 @@ def _parse_json(text: str) -> Any:
         return json.loads(match.group(0)) if match else None
     except json.JSONDecodeError:
         return None
+
+
+async def _generate(
+    adapter: Any, response_format: dict[str, Any] | None, messages: list[Message], **options: Any
+) -> Any:
+    """In JSON mode if it was asked for and the provider has one."""
+    if not response_format or not getattr(adapter, "supports_json_mode", False):
+        return await adapter.generate(messages, **options)
+    try:
+        return await adapter.generate(messages, response_format=response_format, **options)
+    except ProviderError as exc:
+        if exc.status != 400:
+            raise
+        # Not every model has the mode, and Groq refuses its own answer if it is not valid JSON.
+        logger.info("%s refused JSON mode; asking without it", adapter.id)
+        return await adapter.generate(messages, **options)
 
 
 class MeteredLLM:
@@ -194,11 +210,9 @@ class MeteredLLM:
             raise
         try:
             result = await chain.execute(
-                lambda adapter, link: adapter.generate(
-                    [_message(m) for m in messages],
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
+                lambda adapter, link: _generate(
+                    adapter, response_format, [_message(m) for m in messages],
+                    temperature=temperature, max_tokens=max_tokens, tools=tools,
                 ),
                 budget_ms=TIMEOUT_MS,
             )

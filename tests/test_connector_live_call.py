@@ -156,6 +156,75 @@ async def test_a_yes_the_voice_detector_missed_is_asked_for_again(reply):
         await line.until(lambda: line.sends == 1)
 
 
+def _said(line, words):
+    return [e.text for e in line.session.context.transcript if words in e.text]
+
+
+async def test_the_platform_asks_once_and_no_model_asks_as_well():
+    """The first live reminder: three questions, the last of them lost with the line."""
+    async with Line() as line:
+        fakes.FakeLLM.replies = ["At twelve fifty-three. Is that okay?"]
+        asked = "Remind me after three minutes around twelve fifty three"
+        await line.say(asked, line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+        assert line.requests[0][1]["heard"] == [asked]
+        assert not _said(line, "Is that okay?")
+        fakes.FakeLLM.replies = ["It is set."]
+        await line.say("Yeah.")  # and the model does not call confirm_action
+        await line.until(lambda: line.sends == 1)
+        await line.until(lambda: _said(line, "It is set."))
+        assert line.delivered == 1
+
+
+async def test_nothing_the_model_says_replaces_an_answer():
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+        fakes.FakeLLM.replies = ["Great, all done!"]
+        await line.say("What was that about the weather?")
+        await line.until(lambda: line.delivered == 2)
+        assert line.sends == 0 and not _said(line, "all done")
+
+
+@pytest.mark.parametrize("last,sent", [("Yeah.", 1), ("Yeah, but", 0), ("No.", 0), (None, 0)])
+async def test_the_last_words_before_hanging_up_count(last, sent):
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+        if last:
+            sound = speech(600)
+            for at in range(0, len(sound), 640):
+                await line.session.push_audio(sound[at : at + 640])
+                await asyncio.sleep(0.02)
+            asyncio.get_running_loop().call_later(0.3, fakes.FakeSTT.last_stream.inject, last)
+        await connector_tools.finish(line.session)
+        assert line.sends == sent
+        if last:
+            assert _said(line, last)
+
+
+@pytest.mark.parametrize("pause,written_first", [(1200, False), (100, True)])
+async def test_a_yes_does_not_count_when_the_line_closed_on_more_speech(pause, written_first):
+    """"Yeah, but-": the rest was never written down."""
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+
+        async def push(sound):
+            for at in range(0, len(sound), 640):
+                await line.session.push_audio(sound[at : at + 640])
+                await asyncio.sleep(0.02)
+
+        await push(speech(400) + quiet(pause))
+        if written_first:
+            fakes.FakeSTT.last_stream.inject("Yeah.")
+        await push(speech(600))
+        if not written_first:
+            fakes.FakeSTT.last_stream.inject("Yeah.")
+        await connector_tools.finish(line.session)
+        assert line.sends == 0
+
+
 async def test_typing_a_pin_is_not_silence():
     """Item 7: the caller says nothing while looking for the keypad."""
     async with Line(

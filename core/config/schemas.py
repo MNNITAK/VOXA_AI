@@ -382,6 +382,17 @@ class ToolParameter(_Base):
     enum: list[str] | None = None
 
 
+def _without_lengths(schema: Any) -> Any:
+    """``schema`` as the model gets it. Whoever runs the tool checks the lengths;
+    here they only cost tokens, on every turn of the call."""
+    if isinstance(schema, dict):
+        return {
+            key: _without_lengths(value) for key, value in schema.items()
+            if not (key in ("minLength", "maxLength") and isinstance(value, int))
+        }
+    return [_without_lengths(item) for item in schema] if isinstance(schema, list) else schema
+
+
 class ToolConfig(_Base):
     """A function the agent may call mid-conversation."""
 
@@ -435,7 +446,7 @@ class ToolConfig(_Base):
             return {
                 "name": llm_name or self.name,
                 "description": self.description,
-                "parameters": {"properties": {}, **self.json_schema},
+                "parameters": {"properties": {}, **_without_lengths(self.json_schema)},
             }
 
         props: dict[str, Any] = {}

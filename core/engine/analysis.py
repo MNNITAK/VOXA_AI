@@ -20,7 +20,9 @@ from core.providers.chain import ProviderChainRuntime
 
 logger = logging.getLogger(__name__)
 
-_JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
+_KEYS = frozenset({"summary", "outcome", "sentiment", "extracted", "follow_up", "lead"})
+#: The model thinks first, and that counts: 500 can be gone before the answer begins.
+MAX_TOKENS = 1_500
 
 _PROMPT = """\
 You are analysing a completed phone call between an AI agent and a caller.
@@ -114,7 +116,7 @@ def transcript_text(transcript: list[dict[str, Any]]) -> str:
 
 
 def analysis_request(
-    config: AgentConfig, transcript: str, *, max_tokens: int = 500, lead: bool = False
+    config: AgentConfig, transcript: str, *, max_tokens: int = MAX_TOKENS, lead: bool = False
 ) -> tuple[list[dict[str, Any]], int]:
     """``(messages, max_tokens)`` for analysing one call. ``lead``: ask for lead signals too."""
     fields = list(config.capture_fields)
@@ -145,7 +147,7 @@ async def analyse_call(
     config: AgentConfig,
     transcript: str,
     *,
-    max_tokens: int = 500,
+    max_tokens: int = MAX_TOKENS,
 ) -> dict[str, Any]:
     """Summarise and classify a finished call on a given provider chain.
 
@@ -172,17 +174,26 @@ async def analyse_call(
     return parse_analysis(result.value.text, list(config.capture_fields))
 
 
+def _json_object(text: str) -> dict[str, Any] | None:
+    """The object with most of our keys. There may be braces in the text around it."""
+    decoder, best, at = json.JSONDecoder(strict=False), None, text.find("{")
+    while at >= 0:
+        try:
+            found, end = decoder.raw_decode(text, at)
+        except json.JSONDecodeError:
+            end = at + 1
+        else:
+            if len(_KEYS & found.keys()) > len(_KEYS & (best or {}).keys()):
+                best = found
+        at = text.find("{", end)
+    return best
+
+
 def parse_analysis(raw: str, fields: list[CaptureField] | None = None) -> dict[str, Any]:
     """Extract the JSON object, tolerating markdown fences and preamble."""
-    match = _JSON_BLOCK.search(raw or "")
-    if not match:
-        logger.warning("analysis returned no JSON object")
-        return _empty("could not parse analysis output")
-
-    try:
-        parsed = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        logger.warning("analysis returned malformed JSON")
+    parsed = _json_object(raw or "")
+    if parsed is None:
+        logger.warning("analysis returned no JSON object")  # no words of the call here
         return _empty("could not parse analysis output")
 
     raw_extracted = parsed.get("extracted")

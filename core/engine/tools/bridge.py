@@ -70,6 +70,24 @@ class ToolBackend(Protocol):
     async def submit_pin(self, digits: str) -> dict[str, Any]: ...
 
 
+class QuestionGate(Protocol):
+    """A question that the platform asks itself, as the engine sees it."""
+
+    #: Name of the tool that acts on the answer. Takes no arguments.
+    SETTLE: str
+
+    @property
+    def waiting(self) -> bool: ...
+
+    @property
+    def about_to_ask(self) -> bool: ...
+
+    @property
+    def answered(self) -> bool: ...
+
+    async def finish(self, *, heard_all: bool = True) -> None: ...
+
+
 @dataclass
 class _Pending:
     """One action waiting for a yes, and the read-back that asks for it."""
@@ -79,6 +97,8 @@ class _Pending:
     readback: str
     #: Never shown to the model.
     token: str
+    #: What the model sent. ``arguments`` are what the control plane made of it.
+    requested: dict[str, Any]
     #: Of this one time it is spoken. Asking again takes a new id.
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     asked: int = 1
@@ -90,11 +110,15 @@ class _Pending:
     #: The agent said something else after it, so a yes may answer that. Closed
     #: for good: what the caller says next can only take an earlier yes back.
     stale: bool = False
+    #: A yes that cannot count, so the question is asked again.
+    doubtful: bool = False
     #: What the caller said afterwards.
     replies: list[str] = field(default_factory=list)
 
     def again(self) -> _Pending:
-        return _Pending(self.tool, self.arguments, self.readback, self.token, asked=self.asked + 1)
+        return _Pending(
+            self.tool, self.arguments, self.readback, self.token, self.requested, asked=self.asked + 1
+        )
 
 
 @dataclass(frozen=True)
@@ -129,11 +153,16 @@ def _label(tool: str, arguments: dict[str, Any]) -> str:
 def _refusal(pending: _Pending) -> str:
     return (
         f"The caller said no, so this was not done: {_label(pending.tool, pending.arguments)}. "
-        "Ask what they would like instead."
+        "If they have already said what they want instead, do that now. Otherwise ask."
     )
 
 
 class ConnectorBridge:
+    """Also the engine's :attr:`~core.engine.session.VoiceSession.question_gate`."""
+
+    #: The tool that acts on the caller's answer.
+    SETTLE = "confirm_action"
+
     def __init__(
         self,
         backend: ToolBackend,
@@ -162,6 +191,42 @@ class ConnectorBridge:
         self._confirmed: _Run | None = None
         self._asked_again_at: float | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
+        #: Two at once would both act on one answer.
+        self._judging = asyncio.Lock()
+
+    # -- for the engine ------------------------------------------------------
+
+    @property
+    def waiting(self) -> bool:
+        """A question is open, so nothing else may be said."""
+        return self._pending is not None
+
+    @property
+    def about_to_ask(self) -> bool:
+        return self._pending is not None and not self._pending.started
+
+    @property
+    def answered(self) -> bool:
+        """The caller's words settle it, or call for the question once more. No model is needed."""
+        pending = self._pending
+        if pending is None:
+            return self._refused is not None
+        if pending.replies:
+            return classify(" ".join(pending.replies)) is not Answer.UNCLEAR
+        return pending.doubtful
+
+    async def finish(self, *, heard_all: bool = True) -> None:
+        """The call is over. Carry out what the caller agreed to with their last words, and nothing else.
+
+        ``heard_all=False``: they had gone on speaking, so a yes may not be the end of it."""
+        pending = self._pending
+        if heard_all and pending and pending.replies and classify(" ".join(pending.replies)) is Answer.YES:
+            await self.confirm_action({}, None)
+        elif self._judging.locked():
+            async with self._judging:
+                pass
+        if self._running:
+            await asyncio.gather(*self._running.values(), return_exceptions=True)
 
     # -- what happens on the line --------------------------------------------
 
@@ -187,7 +252,7 @@ class ConnectorBridge:
     def agent_spoke(self) -> None:
         """The agent began to say something. After it, a yes may be an answer to that instead."""
         pending = self._pending
-        if pending and pending.delivered_at is not None :
+        if pending and pending.delivered_at is not None:
             pending.stale = True
 
     def caller_spoke(self, text: str, began: float | None) -> None:
@@ -200,6 +265,7 @@ class ConnectorBridge:
             return
         answer = classify(text)
         if pending.stale:
+            pending.doubtful = answer is Answer.YES
             if answer is not Answer.YES:
                 pending.replies.clear()  # "no wait", or a change: ask once more
             return
@@ -214,6 +280,7 @@ class ConnectorBridge:
             self._spawn(self._backend.confirm_tool(pending.token, text))
         else:
             pending.overlapped = True
+            pending.doubtful = answer is Answer.YES
             if answer is not Answer.YES:
                 pending.replies.clear()
 
@@ -225,7 +292,7 @@ class ConnectorBridge:
         """Run one ``kind="connector"`` tool."""
         tool = getattr(config, "connector_target", config.name)
         pending = self._pending
-        if pending and (pending.tool, pending.arguments) == (tool, arguments):
+        if pending and pending.tool == tool and arguments in (pending.requested, pending.arguments):
             # The model repeated the request instead of calling confirm_action.
             return await self.confirm_action({}, context)
         key = _key(tool, arguments)
@@ -240,6 +307,14 @@ class ConnectorBridge:
 
     async def confirm_action(self, arguments: dict[str, Any], context: ToolExecutionContext) -> str:  # noqa: ARG002
         """Handler of the ``confirm_action`` builtin."""
+        async with self._judging:
+            judged = await self._judge()
+        if isinstance(judged, str):
+            return judged
+        return await self._execute(judged.tool, judged.arguments, judged.token, requested=judged.requested)
+
+    async def _judge(self) -> _Pending | str:
+        """The action to carry out now, or what to tell the model."""
         pending = self._pending
         if pending is None:
             refused, self._refused = self._refused, None
@@ -262,7 +337,7 @@ class ConnectorBridge:
         if answer == "yes":
             # Dropped before running, so it cannot run twice.
             self._pending = None
-            return await self._execute(pending.tool, pending.arguments, pending.token)
+            return pending
         if answer == "no":
             self._pending = None
             return _refusal(pending)
@@ -276,8 +351,11 @@ class ConnectorBridge:
 
     # -- internals -----------------------------------------------------------
 
-    async def _execute(self, tool: str, arguments: dict[str, Any], token: str | None = None) -> str:
-        key = _key(tool, arguments)
+    async def _execute(
+        self, tool: str, arguments: dict[str, Any], token: str | None = None, *,
+        requested: dict[str, Any] | None = None,
+    ) -> str:
+        key = _key(tool, arguments if requested is None else requested)
         task = self._running.get(key)
         run: _Run | None = None
         if task is None:
@@ -302,7 +380,8 @@ class ConnectorBridge:
             if self._pending is not None:
                 content += " The question before it was dropped: ask for that action again afterwards."
             self._refused = None
-            self._ask(_Pending(tool, arguments, result["readback"], result["confirmation_token"]))
+            settled = result.get("arguments") or arguments
+            self._ask(_Pending(tool, settled, result["readback"], result["confirmation_token"], arguments))
         elif status == "pin_required":
             self.request_pin()
         return content

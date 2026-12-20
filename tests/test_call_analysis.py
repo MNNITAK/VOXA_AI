@@ -21,7 +21,8 @@ from control_plane.metering import llm  # noqa: E402
 from control_plane.tenancy import with_scope  # noqa: E402
 from control_plane.tenancy.scope import Scope  # noqa: E402
 from core.config.enums import UsagePool  # noqa: E402
-from core.providers.base import Usage  # noqa: E402
+from core.providers.base import ProviderError, Usage  # noqa: E402
+from core.engine.analysis import parse_analysis  # noqa: E402
 from tests.compliance_world import clean_slate, roomy  # noqa: E402
 from tests.db import system_session  # noqa: E402
 
@@ -148,11 +149,41 @@ async def test_an_outage_fails_the_analysis_only_on_the_last_attempt(chain):
         assert (call.status, call.analysis_status) == ("completed", status)
 
 
-async def test_an_unusable_reply_is_not_asked_for_again(chain):
-    chain.replies = ["I cannot help with that."]
+@pytest.mark.parametrize("second,status", [("", "failed"), (json.dumps(REPLY), "done")])
+async def test_an_unusable_reply_is_asked_for_once_more(chain, second, status):
+    chain.replies = ["I cannot help with that.", second]
     call_id = await ended_call()
     await run(call_id)
-    assert (await stored(call_id)).analysis_status == "failed"
+    assert (await stored(call_id)).analysis_status == status and len(chain.prompts) == 2
+
+
+@pytest.mark.parametrize("raw", [
+    "Here {as asked}:\n" + json.dumps(REPLY) + "\nAnything else {like this}?",
+    '<think>{"a": 1}</think>```json\n' + json.dumps(REPLY, indent=1) + "\n```",
+])
+def test_text_around_the_answer_is_ignored(raw):
+    assert parse_analysis(raw)["summary"] == REPLY["summary"]
+
+
+async def test_json_mode_is_used_where_there_is_one_and_dropped_where_it_is_refused():
+    asked = []
+
+    class Adapter:
+        id, supports_json_mode, refuses = "x", True, True
+
+        async def generate(self, messages, **options):
+            asked.append(options)
+            if self.refuses and "response_format" in options:
+                raise ProviderError("json_validate_failed", status=400)
+            return "reply"
+
+    mode = {"type": "json_object"}
+    assert await llm._generate(Adapter(), mode, [], max_tokens=5) == "reply"
+    assert asked == [{"max_tokens": 5, "response_format": mode}, {"max_tokens": 5}]
+    asked.clear()
+    Adapter.supports_json_mode = False
+    await llm._generate(Adapter(), mode, [], max_tokens=5)
+    assert asked == [{"max_tokens": 5}]
 
 
 async def test_a_stale_revision_is_dropped(chain):

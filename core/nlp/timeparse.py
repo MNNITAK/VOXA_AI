@@ -71,19 +71,19 @@ _MONTHS = """
 """
 _WORDS = {
     "day:0": "today aaj aj आज",
-    "day:1": "tomorrow tmrw tomorow kal कल",
+    "day:1": "tomorrow tmrw tomorow kal कल उद्या",
     "day:2": "parso parson परसों परसो overmorrow",
     "day:3": "tarson narson नरसों तरसों",
     "tonight": "tonight",
-    "part:morning": "morning mornings subah subha savere sawere tadke bhor सुबह सवेरे तड़के भोर",
+    "part:morning": "morning mornings subah subha savere sawere tadke bhor सुबह सवेरे तड़के भोर सकाळी",
     "part:noon": "afternoon afternoons dopahar dophar dopehar दोपहर दुपहर",
-    "part:evening": "evening evenings shaam sham शाम सायं",
+    "part:evening": "evening evenings shaam sham शाम सायं संध्याकाळी",
     "part:night": "night nights raat rat रात",
     "noon": "noon midday",
     "midnight": "midnight",
     "am": "am a.m a.m.",
     "pm": "pm p.m p.m.",
-    "oclock": "baje bajey baj बजे बज o'clock oclock",
+    "oclock": "baje bajey baj बजे बज वाजता o'clock oclock",
     "past_hour": "bajke bajkar bajkr बजकर बजके",
     "half": "half aadha aadhe adha adhe aadhi आधा आधे आधी",
     "quarter": "quarter",
@@ -100,7 +100,7 @@ _WORDS = {
     "unit:10080": "week weeks hafta hafte haftey saptah हफ्ता हफ्ते हफ़्ते हफ़्ता सप्ताह",
     "month": "month months mahina mahine maheene महीना महीने",
     "in": "in within",
-    "after": "after baad bad later hence बाद",
+    "after": "after baad bad later hence बाद नंतर",
     "mein": "mein me main में मे",
     "from": "from",
     "from_now": "now abhi अभी",
@@ -126,6 +126,9 @@ _HABIT = ("mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturday
 #: Abbreviations that are ordinary words too. They need one of these before them.
 _SHORT_DAYS = {"sat": 5, "sun": 6}
 _BEFORE_SHORT = ("on", "next", "this", "every")
+
+
+_DIGITS = {0x966 + n: str(n) for n in range(10)}
 
 
 def _normal(text: str) -> str:
@@ -199,6 +202,27 @@ def _words(text: str) -> list[_Word]:
     return words
 
 
+#: A number before another word counts things: "2 tablets", "teen logon ko". Not after these, or before those.
+_PLACES = ("at", "number", "day", "tonight", "part", "weekday", "month_name", "half", "quarter", "past", "to", "and",
+           "not", "or", "plus", "every", "oclock")
+_ASKS = frozenset(
+    "remind please pls plz call ring wake phone tell yaad uthana uthao utha jagana jaga bata batana "
+    "याद उठाना उठाओ उठा जगाना कॉल फोन फ़ोन बताना works".split()
+)
+
+
+def _leave_out_counts(words: list[_Word]) -> list[_Word]:
+    for i, word in enumerate(words[:-1]):
+        then, before = words[i + 1], words[i - 1] if i else None
+        if word.kind != "number" or then.kind != "other" or then.raw.strip(".-:'") in _ASKS:
+            continue
+        # "to take at 7 ..." names a time, "to 3 people" does not.
+        if before and (before.kind in _PLACES and (before.kind != "to" or i > 1 and words[i - 2].kind in _NUMERIC)):
+            continue
+        word.kind, word.value = "other", None
+    return words
+
+
 # -- rules --------------------------------------------------------------------
 
 
@@ -261,7 +285,15 @@ def _amount(said: _Said, i: int) -> tuple[int, int] | None:
     return None
 
 
+#: Said around a length of time without changing it: "in like ten minutes", "haan, das minute".
+_ROUGHLY = frozenset(
+    "like just maybe say roughly approximately exactly only bas sirf lagbhag karib kareeb takriban बस सिर्फ लगभग करीब "
+    "yes yeah ok okay please haan ji um uh make it do kar हाँ हां जी".split()
+)
+
+
 def _durations(said: _Said) -> None:
+    alone = all(w.kind in ("at", "unit", *_NUMERIC, "half", "a", "and") or w.raw in _ROUGHLY for w in said.words)
     i = 0
     while i < len(said.words):
         first = _amount(said, i)
@@ -282,8 +314,13 @@ def _durations(said: _Said) -> None:
             said.broken = True  # "an hour and a bit"
         if more and said.at(i + count - 1).value > 1:
             minutes, count = minutes + more[0], count + gap + more[1]
-        before, after = said.at(i - 1), said.at(i + count)
-        if before.kind == "every":  # every 2 days; every 3 hours is too often
+        lead, trail = i - 1, i + count
+        while lead > 0 and (said.at(lead).kind == "at" or said.at(lead).raw in _ROUGHLY):
+            lead -= 1  # in about ten minutes
+        if said.at(trail).kind == "on" and said.at(trail + 1).kind == "after":
+            trail += 1  # das minute ke baad
+        before, after = said.at(lead), said.at(trail)
+        if said.at(i - 1).kind == "every":  # every 2 days; every 3 hours is too often
             if minutes % 1440 or not minutes:
                 said.broken = True
             elif minutes % 10080:
@@ -293,9 +330,7 @@ def _durations(said: _Said) -> None:
             said.use(i - 1, count + 1)
             return
         from_now = after.kind == "from" and said.at(i + count + 1).kind == "from_now"
-        if before.kind in ("in", "after") or after.kind in ("after", "mein") or from_now or (
-            i == 0 and count == len(said.words)
-        ):
+        if before.kind in ("in", "after") or after.kind in ("after", "mein") or from_now or alone:
             said.away = minutes
             said.use(i, count)
             if before.kind in ("in", "after"):
@@ -627,14 +662,17 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     """
     zone = ZoneInfo(timezone)
     local = now.astimezone(zone)
-    text = _normal(text).translate({0x966 + n: str(n) for n in range(10)})
-    said = _Said(_words(text))
+    text = _normal(text).translate(_DIGITS)
+    said = _Said(_leave_out_counts(_words(text)))
     _durations(said)
     _habits(said)
     _days(said, local.date())
     whole_days = said.away is not None and said.away > 0 and said.away % 1440 == 0
+    stated = None
     if said.away is None or whole_days:
         _clock(said)
+    elif said.away > 0:
+        stated = _stated(said, now, local)
     used = [word for word in said.words if word.used]
     if said.broken or not used or _contradicts(said):
         return None
@@ -642,7 +680,7 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     if said.away is not None and not whole_days:
         if said.away <= 0:
             return None
-        at: datetime | None = (now + timedelta(minutes=said.away)).astimezone(zone)
+        at: datetime | None = stated or (now + timedelta(minutes=said.away)).astimezone(zone)
         assert at is not None
         if at.second or at.microsecond:  # a whole minute is easier to say
             at = at.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -659,6 +697,63 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     if not now < at <= now + MAX_AWAY:
         return None
     return ParsedTime(at, said.rule, ambiguous, text[used[0].start : used[-1].end])
+
+
+#: "In three minutes, around 12:53": the two are the same if they are no further apart.
+_SAME_MINUTES, _SAME_SHARE = 5, 0.1
+
+
+def _stated(said: _Said, now: datetime, local: datetime) -> datetime | None:
+    """The time of day said along with a length of time, if they agree. Else it stays unused, a contradiction."""
+    before, parts = [word.used for word in said.words], list(said.parts)
+    _clock(said)
+    if said.clock is not None and not said.same_time:
+        hour, minute = said.clock
+        first, _ = _resolve(hour, said.part)
+        hours = {first} if said.exact or said.part else {first, (first + 12) % 24}
+        due = now + timedelta(minutes=said.away or 0)
+        near = [
+            datetime.combine(local.date() + timedelta(days=day), time(h, minute), tzinfo=local.tzinfo)
+            for day in (0, 1) for h in hours
+        ]
+        at = min(near, key=lambda one: abs(one - due))
+        if at > now and abs(at - due) <= timedelta(minutes=max(_SAME_MINUTES, (said.away or 0) * _SAME_SHARE)):
+            return at
+    for word, used in zip(said.words, before, strict=True):
+        word.used = used
+    said.parts = parts
+    return None
+
+
+#: Words that say when. The others ("at", "in") only show which number is what.
+_MEANS = frozenset(
+    "number clock decimal date ordinal weekday month_name month day tonight part noon midnight am pm half quarter "
+    "plus fixed unit habit daily weekdays weekends every".split()
+)
+
+
+def meaning(text: str) -> frozenset[tuple[str, Any]]:
+    """The time words of ``text`` by what they mean, lengths of time as one, so "12:53" is "twelve fifty three"."""
+    found: set[tuple[str, Any]] = set()
+    said = _Said(_leave_out_counts(_words(_normal(text).translate(_DIGITS))))
+    for i, word in enumerate(said.words):
+        if word.used:
+            continue
+        # Kept as one, or the 2 of "2 tablets" would make "in 2 minutes" of "in 5 minutes".
+        if length := _amount(said, i):
+            found.add(("length", length[0]))
+            said.use(i, length[1])
+        elif word.kind == "clock":
+            found |= {("number", part) for part in word.value if part or word.value == (0, 0)}
+        elif word.kind in _MEANS:
+            found.add(("number" if word.kind == "ordinal" else word.kind, word.value))
+    return frozenset(found)
+
+
+def is_only_a_time(text: str) -> bool:
+    """Nothing else is in it: "5 baje", "okay, ten minutes"."""
+    words = _words(_normal(text).translate(_DIGITS))
+    return bool(words) and all(word.kind != "other" or word.raw in _ROUGHLY for word in words)
 
 
 def _combine(said: _Said, local: datetime) -> tuple[datetime | None, bool]:

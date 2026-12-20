@@ -42,6 +42,8 @@ class ToolExecuteRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     #: From an earlier ``confirm`` answer, after ``/tools/confirm`` said yes.
     confirmation_token: str | None = Field(default=None, max_length=200)
+    #: What the caller said last, oldest first. Times are only taken from here.
+    heard: list[Annotated[str, Field(max_length=1_000)]] = Field(default_factory=list, max_length=8)
 
 
 class ToolExecuteResponse(BaseModel):
@@ -55,6 +57,8 @@ class ToolExecuteResponse(BaseModel):
     confirmation_token: str | None = None
     #: Something was changed or sent.
     acted: bool = False
+    #: ``confirm`` only: the arguments as read back. The worker sends these with the token.
+    arguments: dict[str, Any] | None = None
 
 
 class ToolConfirmRequest(BaseModel):
@@ -142,6 +146,7 @@ async def execute_tool(request: Request, x_call_token: CallToken = None) -> dict
             body.tool,
             body.arguments,
             confirmation_token=body.confirmation_token,
+            heard=body.heard,
         )
     except executor.CallRefused as exc:
         raise _refuse(exc) from None
