@@ -272,11 +272,12 @@ body:has(.front) {
   color: var(--text);
 }
 
-/* Night turning into day. */
+/* Night turning into day. The glow stays weak enough for text to be read on it. */
 .dawn {
+  --text-muted: #ecf6f4;
   background:
-    radial-gradient(90% 120% at 88% 118%, rgba(255, 181, 46, 0.5) 0%, rgba(255, 181, 46, 0) 62%),
-    linear-gradient(160deg, #053236 0%, #0b5a5e 62%, #1c7a74 100%);
+    radial-gradient(90% 120% at 88% 118%, rgba(255, 181, 46, 0.22) 0%, rgba(255, 181, 46, 0) 62%),
+    linear-gradient(160deg, #053236 0%, #0b5a5e 62%, #0f6663 100%);
 }
 
 @keyframes ringing {
