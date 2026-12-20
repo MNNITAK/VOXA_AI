@@ -80,7 +80,8 @@ def test_one_unknown_word_is_enough(yes, extra):
 
 @pytest.mark.parametrize("said", [
     "हाँ जी, हाँ जी, बिल्कुल, धन्यवाद।",  # from a real call, where the question was repeated instead
-    "हाँ। हो। अच्छा जी।", "haan ji thank you", "haan, laga do, shukriya", "ठीक है, धन्यवाद", "हाँ, सेट कर दीजिए",
+    "हाँ। हो। अच्छा जी।", "haan ji thank you", "haan, laga do, shukriya", "ठीक है, धन्यवाद", "theek hai, thank you",
+    "kar do, thank you", "ठीक है थैंक यू", "हाँ, सेट कर दीजिए",
 ])
 def test_a_polite_yes_is_a_yes(said):
     assert classify(said) is Answer.YES

@@ -6,7 +6,6 @@ Newest first.
 
 ### Fixed (confirming an action on a call)
 - "Haan ji, bilkul, dhanyavaad" is a yes. Thanks or "achha" beside a yes made the assistant ask again.
-- When the answer was not clear, only the short question is repeated, not the whole sentence.
 
 ### Changed (front page)
 - The front page starts with the personal assistant and then shows agents for a business, with

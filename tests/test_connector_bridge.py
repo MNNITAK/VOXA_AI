@@ -60,17 +60,12 @@ class Conversation:
     def __init__(self):
         self.now = 100.0
         self.spoken: list[str] = []
-        self.words: list[str] = []
         self.pins, self.notes = 0, []
         self.backend = Backend()
         self.bridge = ConnectorBridge(
-            self.backend, speak=self._speak, request_pin=self._pin,
+            self.backend, speak=lambda id, text: self.spoken.append(id), request_pin=self._pin,
             note=self.notes.append, clock=lambda: self.now,
         )
-
-    def _speak(self, id, text):
-        self.spoken.append(id)
-        self.words.append(text)
 
     def _pin(self):
         self.pins += 1
@@ -629,48 +624,3 @@ def test_a_permission_that_was_read_out_is_an_answer_and_no_echo():
         assert BargeInGate.is_echo(reply, asked) and not BargeInGate.is_late_echo(reply, asked)
     for echo in ("Shall I do this?", "lunch is at one shall I do this", asked):
         assert BargeInGate.is_late_echo(echo, asked), echo
-
-
-# --------------------------------------------------------------------------- #
-#  Asked again
-# --------------------------------------------------------------------------- #
-
-
-async def test_who_heard_all_of_it_is_only_asked_the_question_again():
-    talk = Conversation()
-    await talk.send()
-    talk.ask()
-    talk.caller("and Voxa?")
-    await talk.confirm()
-    assert talk.words == [READBACK, "Shall I do this?"]
-    # They know what it is about, so a yes over the short question counts.
-    began = talk.now
-    talk.start()
-    talk.caller("haan ji", began=began)
-    assert await talk.confirm() == "Done." and talk.sends == ["hello"]
-
-
-async def test_a_yes_that_follows_something_else_still_needs_the_whole_question():
-    talk = Conversation()
-    await talk.send()
-    talk.ask()
-    talk.agent()
-    talk.caller("yes")
-    await talk.confirm()
-    assert talk.words == [READBACK, READBACK] and talk.sends == []
-    began = talk.now
-    talk.start()
-    talk.caller("yes", began=began)
-    await talk.confirm()
-    assert talk.sends == []
-
-
-async def test_who_spoke_over_it_hears_all_of_it_again():
-    talk = Conversation()
-    await talk.send()
-    began = talk.now
-    talk.start()
-    talk.caller("yes", began=began)
-    talk.deliver()
-    await talk.confirm()
-    assert talk.words == [READBACK, READBACK] and talk.sends == []

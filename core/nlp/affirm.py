@@ -156,7 +156,8 @@ def classify(text: str) -> Answer:
     rest = _take(tokens, _YES_PHRASES)
     agreed = rest is not None
     rest = tokens if rest is None else rest
-    for word in _take(rest, _FILLER_PHRASES) or rest:
+    thanked = _take(rest, _FILLER_PHRASES)
+    for word in rest if thanked is None else thanked:
         if word in _YES:
             agreed = True
         elif word not in _FILLER:

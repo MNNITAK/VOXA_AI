@@ -23,7 +23,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
@@ -88,9 +87,6 @@ class QuestionGate(Protocol):
 
     async def finish(self, *, heard_all: bool = True) -> None: ...
 
-#: The last sentence of a read-back, "Shall I do this?".
-_CLOSING_QUESTION = re.compile(r"[^.!?।]+\?\s*$")
-
 
 @dataclass
 class _Pending:
@@ -116,23 +112,13 @@ class _Pending:
     stale: bool = False
     #: A yes that cannot count, so the question is asked again.
     doubtful: bool = False
-    #: They heard all of it an earlier time, with nothing else said since.
-    known: bool = False
     #: What the caller said afterwards.
     replies: list[str] = field(default_factory=list)
 
     def again(self) -> _Pending:
-        heard = self.delivered_at is not None and not self.overlapped
         return _Pending(
-            self.tool, self.arguments, self.readback, self.token, self.requested, asked=self.asked + 1,
-            known=(self.known or heard) and not self.stale,
+            self.tool, self.arguments, self.readback, self.token, self.requested, asked=self.asked + 1
         )
-
-    @property
-    def spoken(self) -> str:
-        """Only the closing question to someone who has heard the rest."""
-        closing = _CLOSING_QUESTION.search(self.readback) if self.known else None
-        return closing.group().strip() if closing else self.readback
 
 
 @dataclass(frozen=True)
@@ -284,12 +270,6 @@ class ConnectorBridge:
                 pending.replies.clear()  # "no wait", or a change: ask once more
             return
         if pending.delivered_at is not None and began is not None and began >= pending.delivered_at:
-            pending.replies.append(text)
-            return
-        if pending.known and answer is Answer.YES:
-            # They knew what it was about before the question was repeated.
-            if pending.delivered_at is None:
-                pending.delivered_at = now
             pending.replies.append(text)
             return
         # Spoken over the read-back, or nobody knows when. They cannot have
@@ -479,7 +459,7 @@ class ConnectorBridge:
 
     def _ask(self, pending: _Pending) -> None:
         self._pending = pending
-        self._speak(pending.id, pending.spoken)
+        self._speak(pending.id, pending.readback)
 
     def _ask_again(self) -> bool:
         """Speak the question once more; False when it has been asked often enough."""
