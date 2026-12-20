@@ -68,6 +68,8 @@ class UserProfile(Base, TimestampMixin, WorkspaceMixin):
     telegram_link_code_hash: Mapped[str | None] = mapped_column(String(64))
     notify_email: Mapped[str | None] = mapped_column(String(320))
     notify_prefs: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    #: ``personal.daily.DailyCalls``. Empty: both calls are off.
+    daily_calls: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     morning_report_at: Mapped[time | None] = mapped_column(Time)
     wakeup_retry_every_min: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     wakeup_max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3")

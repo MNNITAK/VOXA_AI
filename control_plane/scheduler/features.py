@@ -11,10 +11,11 @@ from control_plane.jobs import Handler
 from control_plane.jobs.features import Feature
 from control_plane.knowledge.feature import FEATURE as KNOWLEDGE
 from control_plane.leads.feature import FEATURE as LEADS
+from control_plane.personal.daily_feature import FEATURE as PERSONAL_DAILY
 from control_plane.personal.feature import FEATURE as PERSONAL
 from control_plane.personal.voice_feature import FEATURE as PERSONAL_VOICE
 
-FEATURES: tuple[Feature, ...] = (PERSONAL, PERSONAL_VOICE, KNOWLEDGE, BUILDER, LEADS)
+FEATURES: tuple[Feature, ...] = (PERSONAL, PERSONAL_VOICE, PERSONAL_DAILY, KNOWLEDGE, BUILDER, LEADS)
 
 
 def _merged(tables: Iterable[dict[str, Handler]]) -> dict[str, Handler]:

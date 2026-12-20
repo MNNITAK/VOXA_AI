@@ -46,6 +46,7 @@ from control_plane.events.types import EventType
 from control_plane.security import ratelimit
 from control_plane.security.calltoken import call_token_matches
 from control_plane.tenancy import system_scope, with_scope
+from core.briefs.daily import DAILY_PRESETS, OWNER_CONFIRMED
 from core.config.enums import CallStatus, Principal
 from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
@@ -67,6 +68,9 @@ DENIALS = {
     "agent_not_allowed": "The account owner has not allowed this assistant to do that with other people.",
     "policy_never": "The account owner has switched this action off. Do not offer it again.",
     "pin_not_set": "The caller has to set a PIN in the dashboard before this can be used on an incoming call.",
+    "owner_not_confirmed": (
+        "It is not known yet whether this is the owner. Ask whether it is them, then call daily_briefing."
+    ),
 }
 PIN_TEXT = (
     "The caller must first enter their PIN on the phone keypad. They are being asked now. "
@@ -227,6 +231,9 @@ async def _decide(
     if bound is None:
         return deny("unknown_tool", "That action is not available in this workspace.")
     tool, account = bound.tool, bound.account
+    metadata = call.call_metadata or {}
+    if (metadata.get("plan") or {}).get("preset") in DAILY_PRESETS and not metadata.get(OWNER_CONFIRMED):
+        return deny("owner_not_confirmed", DENIALS["owner_not_confirmed"])
 
     policies = (
         (await session.execute(select(ToolPolicy).where(ToolPolicy.workspace_id == call.workspace_id)))

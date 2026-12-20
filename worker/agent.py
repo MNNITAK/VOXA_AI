@@ -284,7 +284,9 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     keypad = connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
-    for name, handler in reminders.handlers(client, plan, call_token).items():
+    for name, handler in reminders.handlers(
+        client, plan, call_token, lambda: session.context.transcript
+    ).items():
         session.tools.register(name, handler)
     compliance.install(session, transport, client, plan, call_token)
 

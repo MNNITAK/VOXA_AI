@@ -19,6 +19,7 @@ from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs import ClaimedJob
 from control_plane.jobs.features import Feature
+from control_plane.notify.notices import own_call
 from core.briefs.contract import PERSONAL_KINDS
 
 LATE_JOB = "reminder.late"
@@ -31,14 +32,14 @@ def _late(event: Event) -> Iterable[HandlerJob]:
     if event.type != EventType.BRIEF_DIALING or p.get("kind") not in PERSONAL_KINDS or p.get("attempts_made") != 1:
         return
     if p.get("run_at") and (late := event.occurred_at - datetime.fromisoformat(p["run_at"])) > LATE_AFTER:
-        payload = {"brief_id": p["brief_id"], "kind": p["kind"], "minutes": int(late.total_seconds() // 60)}
+        payload = {"brief_id": p["brief_id"], "kind": p["kind"], "preset": p.get("preset"), "minutes": int(late.total_seconds() // 60)}
         yield HandlerJob("late", LATE_JOB, payload)
 
 
 async def tell_late(job: ClaimedJob) -> None:
     p = job.payload
     uid = str(uuid.uuid5(uuid.NAMESPACE_OID, f"late:{p['brief_id']}"))
-    what = "wake-up call" if p["kind"] == "wakeup" else "reminder call"
+    what = own_call(p["kind"], p.get("preset"))
     async with session_scope() as session:
         if (await session.execute(select(Event.id).where(Event.event_uid == uid))).first():
             return

@@ -114,7 +114,10 @@ class AddNote(ConnectorTool):
 
 class SearchNotes(ConnectorTool):
     name = "note.search"
-    description = "Find what the caller asked to note down earlier. Search by the words it would contain."
+    description = (
+        "Find what the caller noted down earlier, e.g. for 'what did I note about the gas cylinder?'. Search by "
+        "the words the note would contain ('gas cylinder'), and answer only from what is found."
+    )
     tier = RiskTier.READ
     parameters = {"type": "object", "properties": {"query": _TITLE}, "required": ["query"]}
 

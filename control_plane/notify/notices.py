@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from control_plane.db.models import Event
 from control_plane.events.types import EventType
 from core.briefs.contract import PERSONAL_KINDS
+from core.briefs.daily import EVENING, MORNING
 from core.config.settings import get_settings
 
 TELEGRAM, EMAIL, DASHBOARD = "telegram", "email", "dashboard"
@@ -118,12 +119,19 @@ def _report(p: dict[str, Any], _tz: str | None) -> Notice:
     return Notice("Your report is ready", "Your assistant has finished the tasks you left it. Open the dashboard.")
 
 
+def own_call(kind: str, preset: Any) -> str:
+    """What the owner calls it."""
+    if preset in (MORNING, EVENING):
+        return "morning briefing" if preset == MORNING else "evening wrap-up"
+    return "wake-up call" if kind == "wakeup" else "reminder call"
+
+
 def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
     """Only alarms and reminders: a campaign would send one message per number."""
     kind = str(p.get("kind"))
     if kind not in PERSONAL_KINDS:
         return None
-    what = "wake-up call" if kind == "wakeup" else "reminder call"
+    what = own_call(kind, p.get("preset"))
     when = _when(p.get("run_at"), tz)
     code = str(p.get("failure_reason") or "unknown")
     of = f"Your {what}{f' of {when}' if when else ''}"
