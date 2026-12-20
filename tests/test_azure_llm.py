@@ -13,8 +13,9 @@ from httpx import ASGITransport
 from sqlalchemy import delete, select
 
 from bench import llm_cases, llm_compare
-from control_plane.db.models import Credential, UsageLedger
+from control_plane.db.models import Credential, SystemFlag, UsageLedger
 from control_plane.main import app
+from control_plane.metering.brakes import PAUSED_FLAG
 from control_plane.metering.llm import MeteredLLM
 from control_plane.tenancy import system_scope
 from core.config.enums import Modality, UsagePool
@@ -278,8 +279,13 @@ DEPLOYMENTS = [
 
 
 @pytest.fixture
-async def client():
+async def client(monkeypatch):
     await ready()
+    # What other tests spent is not our business.
+    for name in ("global_hourly_spike_usd", "pool_platform_usd", "lifetime_cap_usd"):
+        monkeypatch.setattr(get_settings(), name, 1_000_000)
+    async with system_session() as session:
+        await session.execute(delete(SystemFlag).where(SystemFlag.key == PAUSED_FLAG))
     async with http_client() as http:
         yield http
     async with system_session() as session:
