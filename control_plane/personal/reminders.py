@@ -7,6 +7,7 @@ dial. A wake-up rings again until somebody answers it; a snooze is one more brie
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -35,6 +36,8 @@ from core.briefs.contract import (
 from core.briefs.daily import DAILY_PRESETS
 from core.briefs.schedule import next_occurrence
 from core.config.settings import get_settings
+from core.engine.tools.builtins.snooze import MAX_MINUTES
+from core.nlp.heard import heard_minutes
 from core.nlp.timeparse import spoken
 from core.utils.clock import Clock, system_clock
 
@@ -313,9 +316,12 @@ async def _snoozed(session: AsyncSession, brief: CallBrief) -> tuple[int, str, C
 
 
 async def snooze(
-    session: AsyncSession, call_id: str, minutes: int | None = None, *, clock: Clock = system_clock
+    session: AsyncSession, call_id: str, minutes: int | None = None, *, heard: Sequence[str] | None = None,
+    clock: Clock = system_clock,
 ) -> str:
     """One more call in ``minutes``, as a brief of its own. Its time, to be said.
+
+    ``heard``: what they said last. Their words win over ``minutes``.
 
     Asked twice in one call, the last time counts. Raises ``ValueError`` with a
     sentence to say.
@@ -328,6 +334,15 @@ async def snooze(
     if made >= MAX_SNOOZES:
         raise ValueError(f"It has been put off {MAX_SNOOZES} times, which is the most.")
     now = clock.now()
+    if heard is not None:
+        try:
+            said = heard_minutes(minutes, heard, now=now)
+        except ValueError:
+            raise ValueError('Their time is not clear. Ask only: "In how many minutes?"') from None
+        # Without a number from the model, a time far off belongs to something else they said.
+        minutes = None if minutes is None and said and said > MAX_MINUTES else said
+        if minutes and minutes > MAX_MINUTES:
+            raise ValueError(f"It can be put off by {MAX_MINUTES} minutes at most.")
     run_at = now + timedelta(minutes=minutes or SNOOZE_MINUTES[brief.kind])
     try:
         if earlier is not None:

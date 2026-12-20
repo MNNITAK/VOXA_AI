@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from core.briefs.plan import CallPlan
+from core.config.enums import Speaker as WhoSpoke
 from core.config.schemas import AgentConfig, merge_variables
 from core.engine.events import Event, EventType
 from core.engine.session import SessionState, VoiceSession
@@ -27,14 +28,25 @@ _POLL_S = 0.02
 CALLER_FINISHES_S = 3.0
 #: Above the engine's own allowance for audio still in the transport (0.35 s).
 DELIVERY_GRACE_S = 1.0
+#: Of the caller, sent along with a tool request (limits of ``ToolExecuteRequest``).
+#: Many, because a list for the night is collected over a good part of a call.
+HEARD_LINES, MAX_LINE = 30, 1_000
+#: After the caller has left: for their last words to arrive, and for all of :func:`finish`.
+#: livekit-agents ends the job 15 s after the room is gone, and the report is still to come.
+LAST_WORDS_S, FINISH_S = 1.5, 7.0
 _OVER = (SessionState.ENDING, SessionState.ENDED)
 
 
 class CallTools:
     """:class:`~core.engine.tools.bridge.ToolBackend` for one call."""
 
-    def __init__(self, client: ControlPlaneClient, call_id: str, call_token: str) -> None:
+    def __init__(
+        self, client: ControlPlaneClient, call_id: str, call_token: str,
+        heard: Callable[[], list[str]] = list,
+    ) -> None:
+        """``heard``: the caller's last lines, which the control plane takes times from."""
         self._client, self._call_id, self._call_token = client, call_id, call_token
+        self._heard = heard
 
     async def execute_tool(
         self, tool: str, arguments: dict[str, Any], confirmation_token: str | None = None
@@ -42,6 +54,8 @@ class CallTools:
         body = {"call_id": self._call_id, "tool": tool, "arguments": arguments}
         if confirmation_token:
             body["confirmation_token"] = confirmation_token
+        else:
+            body["heard"] = self._heard()
         return await self._client.post_private(
             "/tools/execute", self._call_token, body, timeout_s=TOOL_TIMEOUT_S
         )
@@ -186,7 +200,7 @@ def install(
         # TEMPORARY(W0-4): this engine has no connector tools and no capture mode.
         return None
 
-    backend = CallTools(client, plan.call_id, call_token)
+    backend = CallTools(client, plan.call_id, call_token, lambda: last_lines(session))
     speaker = Speaker(session)
 
     async def submit_pin(digits: str) -> dict[str, Any]:
@@ -206,6 +220,7 @@ def install(
     bridge = speaker.bridge = ConnectorBridge(
         backend, speak=speaker.readback, request_pin=collector.begin, note=session.add_system_note
     )
+    session.question_gate = bridge
     _listen(session, bridge, speaker)
 
     async def request_pin(arguments: dict[str, Any], context: Any) -> str:  # noqa: ARG001
@@ -227,6 +242,25 @@ def install(
         # The neutral pre-PIN greeting (§7.3 step 5) already asks for it.
         collector.begin(prompt=False)
     return collector
+
+
+def last_lines(session: VoiceSession) -> list[str]:
+    """What the caller said last, oldest first."""
+    said = [e.text for e in session.context.transcript if e.speaker == WhoSpoke.USER]
+    return [text[-MAX_LINE:] for text in said[-HEARD_LINES:]]
+
+
+async def finish(session: VoiceSession) -> None:
+    """The call is over. A yes to the open question counts although the caller left right after it."""
+    gate = getattr(session, "question_gate", None)
+    if gate is None:
+        return
+    try:
+        async with asyncio.timeout(FINISH_S):
+            heard_all = await session.take_last_words(LAST_WORDS_S) if gate.waiting else True
+            await gate.finish(heard_all=heard_all)
+    except Exception as exc:  # noqa: BLE001 - the call record must not be lost over this
+        logger.warning("call %s: its last answer was not carried out: %s", session.call_id, type(exc).__name__)
 
 
 def _listen(session: VoiceSession, bridge: ConnectorBridge, speaker: Speaker) -> None:

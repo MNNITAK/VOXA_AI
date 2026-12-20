@@ -36,6 +36,7 @@ from control_plane.db.models import (
     CallBrief,
     Campaign,
     CampaignContact,
+    PendingConfirmation,
     Workspace,
 )
 from control_plane.events.outbox import emit
@@ -315,6 +316,8 @@ async def finalise(
         ),
     )
     _close_attempt(call, attempt, sip_call_id=sip_call_id)
+    if source == FinalSource.REPORTED and answered:
+        await _tell_unconfirmed(session, call, now=now)
     if call.status != known:  # a late report may turn "failed" into a real call
         await emit_call_event(
             session,
@@ -333,6 +336,34 @@ async def finalise(
     await _advance_campaign(session, call, brief, first=first, now=now)
     await update_contact(session, call, count=first)
     return call
+
+
+#: Nobody would notice until the phone stays silent.
+_MISSED = {"reminder.create": "Reminder", "wakeup.create": "Wake-up call"}
+
+
+async def _tell_unconfirmed(session: AsyncSession, call: Call, *, now: datetime) -> None:
+    """The caller asked for a reminder, but was gone before a clear yes. One report per call comes here."""
+    stmt = select(PendingConfirmation).where(
+        PendingConfirmation.workspace_id == call.workspace_id,
+        PendingConfirmation.call_id == call.id,
+        PendingConfirmation.tool_name.in_(_MISSED),
+        PendingConfirmation.consumed_at.is_(None),
+    )
+    for pending in (await session.execute(stmt)).scalars():
+        pending.consumed_at = now
+        await emit(
+            session,
+            EventType.NOTIFICATION_CREATED,
+            subject_type="call",
+            subject_id=call.id,
+            payload={
+                "title": f"{_MISSED[pending.tool_name]} not set: the call ended before you confirmed",
+                "body": f"You were asked: {pending.readback}",
+                "channels": ["telegram", "dashboard"],
+            },
+            occurred_at=now,
+        )
 
 
 def _terminal(status: str, call_id: str) -> CallStatus:

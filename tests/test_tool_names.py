@@ -90,11 +90,12 @@ async def test_a_connector_tool_cannot_end_the_call_by_its_safe_name():
     assert result.ok and not result.ends_call
 
 
-def test_prompt_and_schemas_use_the_same_tool_name():
+def test_the_prompt_does_not_repeat_the_tools():
+    """The model gets them as schemas."""
     config = AgentConfig(name="A", tools=[_calendar()])
     prompt = build_system_prompt(config)
     (schema,) = ToolRegistry(config.tools, ToolExecutionContext(call_id="c")).schemas()
-    assert f"`{schema['name']}`" in prompt
+    assert "# Tools" in prompt and schema["description"] not in prompt
     assert "calendar.create_event" not in prompt
 
 

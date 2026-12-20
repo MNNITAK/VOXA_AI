@@ -11,13 +11,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors import accounts, policy
 from control_plane.connectors.base import PolicyMode, RiskTier
-from control_plane.db.models import Call, ToolPolicy, UserProfile, Workspace
+from control_plane.db.models import Call, KnowledgeSource, ToolPolicy, UserProfile, Workspace
 from control_plane.tenancy import with_scope
+from core.config.enums import Principal
 from core.config.schemas import AgentConfig, ToolConfig
 from core.engine.tools.builtins import confirm, pin
 
@@ -30,6 +31,28 @@ TIMEOUT_MS = confirm.CONFIG.timeout_ms
 #: TEMPORARY(W0-4): the engine runs connector tools once ``ToolConfig`` has these
 #: fields (fix/w0-engine-followups). Until then none are offered.
 ENGINE_READY = {"json_schema", "connector_tool"} <= set(ToolConfig.model_fields)
+
+
+#: For the callers of a business: look in its documents, or have it call back.
+_FOR_BUSINESS = frozenset({"knowledge.search", "callback.request"})
+
+
+async def _own_assistant_without_documents(session: AsyncSession, call: Call) -> bool:
+    """The user talks to their own assistant, and has given it nothing to look things up in."""
+    if not call.principal_user_id or not call.agent_id or call.principal != Principal.USER:
+        return False
+    own = await session.scalar(
+        select(UserProfile.personal_agent_id).where(
+            UserProfile.workspace_id == call.workspace_id, UserProfile.user_id == call.principal_user_id
+        )
+    )
+    if own != call.agent_id:
+        return False
+    documents = select(KnowledgeSource.id).where(
+        KnowledgeSource.workspace_id == call.workspace_id,
+        or_(KnowledgeSource.agent_id.is_(None), KnowledgeSource.agent_id == call.agent_id),
+    )
+    return await session.scalar(documents.limit(1)) is None
 
 
 async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -> list[dict[str, Any]]:
@@ -58,6 +81,8 @@ async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -
                 ).scalar_one_or_none()
             )
 
+        own_assistant = await _own_assistant_without_documents(session, call)
+
     configs: list[dict[str, Any]] = []
     confirmable = False
     for name, bound in sorted(found.items()):
@@ -65,6 +90,8 @@ async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -
         if mode is PolicyMode.NEVER or policy.principal_denial(
             bound.tool, bound.account, call, config.third_party_tools
         ):
+            continue
+        if own_assistant and name in _FOR_BUSINESS:
             continue
         tool = policy.for_agent(bound.tool, bound.account, call, config, timezone)
         if tool is None:

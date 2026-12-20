@@ -265,6 +265,26 @@ async def ask(call, path, body=None) -> dict:
     return answer.json()
 
 
+@pytest.mark.parametrize("minutes,heard,expected", [
+    (20, ["5 minute aur"], 5), (45, ["later please"], 5), (20, ["call me in twenty minutes"], 20),
+    (20, ["I get up at nine"], None),
+])
+async def test_it_is_put_off_by_what_they_said_not_by_what_the_model_wrote(clock, minutes, heard, expected):
+    person = await ready_person()
+    brief_id = await new_reminder(person, clock)
+    clock.advance(3600)
+    await ring(clock)
+    answer = await ask(await live(brief_id), "snooze", {"minutes": minutes, "heard": heard})
+    if expected is None:
+        assert answer["status"] == "refused" and "how many minutes" in answer["content"]
+        return
+    assert answer["status"] == "ok", answer
+    async with system_session() as session:
+        query = select(CallBrief.run_at).where(CallBrief.parent_brief_id == brief_id)
+        away = (await session.execute(query)).scalar_one() - datetime.now(UTC)
+    assert timedelta(minutes=expected - 1) < away <= timedelta(minutes=expected)
+
+
 async def test_a_wake_up_can_be_put_off_three_times(clock):
     person = await ready_person()
     brief_id = first = await new_reminder(person, clock)
@@ -416,7 +436,7 @@ async def test_five_more_minutes_said_in_a_simulated_wake_up_call():
     assert any(line in result.lines("agent")[0] for line in ("नींद खुल गई", "Are you awake?"))
     assert result.tools == ["snooze"]
     offered = {t["name"] for t in plan.agent_config["tools"]}
-    assert {"snooze", "reminder_done", "end_call"} <= offered and "5 minute aur" in plan.extra_context
+    assert {"snooze", "reminder_done", "end_call"} <= offered and "more sleep" in plan.extra_context
     assert (await status_of(brief_id))[0] == "done"
     async with system_session() as session:
         query = select(CallBrief).where(CallBrief.parent_brief_id == brief_id)

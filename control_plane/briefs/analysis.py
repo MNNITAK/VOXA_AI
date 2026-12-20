@@ -61,13 +61,18 @@ async def analyse(call_id: str, rev: int) -> None:
 
     messages, max_tokens = analysis_request(config, text, lead=lead)
     client = llm.MeteredLLM(require_tenant_scope(), pool, purpose="analysis")
-    # A stable id: running the job again rewrites its ledger row.
-    reply = await client.generate(
-        messages, max_tokens=max_tokens, temperature=0.0, request_id=f"analyze:{call_id}:{rev}"
-    )
-    result = parse_analysis(reply.text, list(config.capture_fields))
-    if "note" in result:
-        # Asking again at temperature 0 would cost the same and say the same.
+    # Stable ids: running the job again rewrites its ledger rows. The second try
+    # has more room to think, and is not bound to say the same.
+    request_id = f"analyze:{call_id}:{rev}"
+    for name, room, temperature in ((request_id, max_tokens, 0.0), (f"{request_id}:again", 2 * max_tokens, 0.3)):
+        reply = await client.generate(
+            messages, max_tokens=room, temperature=temperature, request_id=name,
+            response_format={"type": "json_object"},
+        )
+        result = parse_analysis(reply.text, list(config.capture_fields))
+        if "note" not in result:
+            break
+    else:
         logger.warning("call %s: the analysis was unusable: %s", call_id, result["note"])
         await _set_status(call_id, rev, AnalysisStatus.FAILED)
         return

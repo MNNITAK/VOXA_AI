@@ -4,6 +4,26 @@ Newest first.
 
 ## Unreleased
 
+### Fixed (first spoken reminder)
+- The time of a reminder, wake-up call or task comes from what the caller said, not from
+  what the model wrote. If they said none, or another one, the assistant asks "What time?".
+  A bare "ten minutes" or "5 baje" answers that. "2 tablets" is not a time.
+- "After three minutes, around twelve fifty-three" is one time, not a contradiction.
+- The platform's read-back is the only question. While it is open, nothing a model says is
+  spoken, whichever model answers, and a plain yes or no needs no model.
+- A yes just before the caller hangs up still counts, unless they had gone on speaking. Without one, the owner is told:
+  "Reminder not set: the call ended before you confirmed".
+- Tool descriptions hold no example times: a model had copied one.
+- The same rules for the tools of reminder calls and overnight lists: the minutes of `snooze` and
+  the time of an event for the night must be what the caller said, or they are asked.
+- The personal assistant's prompt and tools are half as long (5,500 characters at most), so a
+  busy minute fits the model's limit. Tools are described once, and `knowledge.search` and
+  `callback.request` are left out of a user's own assistant until it has documents.
+- The analysis after a call uses JSON mode where the provider has one, has room for a
+  reasoning model to think, finds the JSON inside other text, and tries once more.
+- **Changed:** `/internal/v1/tools/execute` takes `heard` and answers with `arguments`.
+  Deploy the control plane and the worker together.
+
 ### Added (B6 scheduled intent calls)
 - Lists of people to call, each with their own purpose, details, limits and time, from a form or
   a CSV. An entry is a call brief, dialled by the scheduler behind the gate. The same list or

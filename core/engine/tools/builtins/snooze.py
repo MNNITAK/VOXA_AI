@@ -17,14 +17,14 @@ MAX_MINUTES = 60
 CONFIG = ToolConfig(
     name=NAME,
     description=(
-        "Call the person again in a few minutes. Use it when they ask for more time, such as '5 minute aur' "
-        "or 'remind me later'. It answers with the time of the next call, or says why there is none."
+        "Call the person again in a few minutes. Use it at once when they ask for more time or to be called "
+        "later; do not ask them to confirm. It answers with the time of the next call, or says why there is none."
     ),
     parameters=[
         {
             "name": "minutes",
             "type": "integer",
-            "description": f"How many minutes from now, 1 to {MAX_MINUTES}. Omit it if they did not say.",
+            "description": f"How many minutes they said, 1 to {MAX_MINUTES}. Omit it if they did not say.",
             "required": False,
         }
     ],  # type: ignore[list-item]

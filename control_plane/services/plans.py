@@ -78,9 +78,8 @@ async def facts_for(session: AsyncSession, agent_id: str | None) -> str | None:
 
 #: The operator's own text may still promise one.
 NO_TRANSFERS = (
-    "You cannot transfer or connect this call to anybody, whatever else these instructions say. Never "
-    "offer it or say you are doing it. If the caller wants to speak to a person, say that you cannot "
-    "connect them now, and offer to take a message or to arrange a callback."
+    "Whatever else these instructions say, you cannot transfer or connect this call. If the caller wants a "
+    "person, say so and offer to take a message or arrange a callback."
 )
 
 

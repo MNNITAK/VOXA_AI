@@ -29,6 +29,7 @@ from control_plane.personal.schemas import NoteCreate, TaskCreate
 from core.config.settings import get_settings
 from core.config.tool_names import ToolNameMap
 from core.nlp.affirm import repeats
+from core.nlp.heard import heard_time, was_said
 from core.nlp.timeparse import ParsedTime, parse_time, spoken, spoken_rule
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _TITLE = {**_TEXT, "maxLength": 200}
 _WHEN = {
     "type": "string", "minLength": 1, "maxLength": 200,
-    "description": "The time in the caller's own words, e.g. 'kal subah saat baje'. Do not convert it.",
+    "description": "The caller's own words for the time, unchanged.",
 }
 _NOBODY = ToolResult(ok=False, content="This works only for the owner of the assistant.", error="no_user")
 
@@ -67,7 +68,27 @@ async def _facts(session: AsyncSession, ctx: ConnectorContext) -> CallFacts:
 
 
 def _parse(words: str, facts: CallFacts) -> ParsedTime | None:
-    return parse_time(words, now=facts.now, timezone=facts.timezone)
+    """A settled time, or words as they were sent before there were any."""
+    at, _, rule = words.partition("|")
+    try:
+        return ParsedTime(datetime.fromisoformat(at).astimezone(ZoneInfo(facts.timezone)), rule or None)
+    except ValueError:
+        return parse_time(words, now=facts.now, timezone=facts.timezone)
+
+
+def _settled(time: ParsedTime) -> str:
+    """One moment, so that nothing is read a second time after the yes."""
+    return f"{time.at.isoformat()}|{time.recurrence or ''}"
+
+
+_WHAT_TIME = (
+    "Nothing was set: the caller did not say this time, or said more than one. Ask them only: \"What time?\" "
+    "Then call this again with the words of their answer."
+)
+
+
+def _heard(words: str, facts: CallFacts) -> ParsedTime | None:
+    return heard_time(words, facts.heard, now=facts.now, timezone=facts.timezone)
 
 
 def _say(time: ParsedTime, language: str) -> str:
@@ -83,26 +104,27 @@ def _hindi(language: str) -> bool:
     return language.lower().startswith("hi")
 
 
-def _ask_when(words: str, facts: CallFacts) -> str | None:
-    """What to ask when ``words`` are not one clear time to come."""
-    time = _parse(words, facts)
+def _unclear(words: str, time: ParsedTime | None, facts: CallFacts) -> str | None:
+    """What to ask when the caller has not said one clear time to come."""
     if time is None:
+        if parse_time(words, now=facts.now, timezone=facts.timezone) is not None:
+            return _WHAT_TIME
         return (
-            "Nothing was set: the time was not understood, or two were said, or it has passed. Ask the caller for the day and the "
-            "time, then call this again with their words. It can repeat at most daily."
+            "Nothing was set: the time was not understood, or two were said, or it has passed. Ask them only: \"What "
+            "time?\" Then call this again with the words of their answer. It can repeat at most daily."
         )
     if time.ambiguous:
         return (
             f"Nothing was set: the time is not clear. It could mean {_say(time, facts.language)}. Ask the caller "
             "for the exact time, and whether it is morning or evening. Then call this again with the whole time "
-            "in their words, for example 'kal subah saat baje'."
+            "in their words."
         )
     return None
 
 
 class AddNote(ConnectorTool):
     name = "note.add"
-    description = "Write down something the caller wants to keep. One note for each thing."
+    description = "Write down one thing the caller wants to keep."
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"text": _TEXT}, "required": ["text"]}
     returns_content = False
@@ -123,10 +145,7 @@ class AddNote(ConnectorTool):
 
 class SearchNotes(ConnectorTool):
     name = "note.search"
-    description = (
-        "Find what the caller noted down earlier, e.g. for 'what did I note about the gas cylinder?'. Search by "
-        "the words the note would contain ('gas cylinder'), and answer only from what is found."
-    )
+    description = "Find an earlier note by the words it would contain. Answer only from what is found."
     tier = RiskTier.READ
     deferrable = True
     parameters = {"type": "object", "properties": {"query": _TITLE}, "required": ["query"]}
@@ -154,17 +173,19 @@ def _local(at: datetime, facts: CallFacts) -> datetime:
 class AddTask(ConnectorTool):
     name = "task.add"
     description = (
-        "Put something on the caller's to-do list. It does not call them: for that use reminder.create."
+        "Put something on the caller's to-do list. It does not call them."
     )
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"title": _TITLE, "due": _WHEN}, "required": ["title"]}
     returns_content = False
 
-    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        if not args.get("due"):
+            return args
         # Nobody is rung at a due date, so a day without a time will do.
-        if args.get("due") and _parse(args["due"], facts) is None:
-            return _ask_when(args["due"], facts)
-        return None
+        if (time := _heard(args["due"], facts)) is None:
+            return _unclear(args["due"], None, facts) or _WHAT_TIME
+        return {**args, "due": _settled(time)}
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -210,7 +231,7 @@ def _task_line(task: Any, facts: CallFacts) -> str:
 
 class CompleteTask(ConnectorTool):
     name = "task.complete"
-    description = "Tick off a task on the caller's list. Name it by its words."
+    description = "Tick off a task, named by its words."
     tier = RiskTier.DRAFT
     parameters = {"type": "object", "properties": {"title": _TITLE}, "required": ["title"]}
 
@@ -239,8 +260,9 @@ class _Timed(ConnectorTool):
     returns_content = False
     kind: str
 
-    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
-        return _ask_when(args["when"], facts)
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        time = _heard(args["when"], facts)
+        return _unclear(args["when"], time, facts) or {**args, "when": _settled(time)}
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -271,14 +293,16 @@ class _Timed(ConnectorTool):
 
 class CreateReminder(_Timed):
     name = "reminder.create"
-    description = "Call the caller's own phone at a time and remind them of something."
+    description = (
+        "Call the caller's phone at a time to remind them of something. Use it as soon as you know what and when."
+    )
     parameters = {"type": "object", "properties": {"text": _TEXT, "when": _WHEN}, "required": ["text", "when"]}
     kind = "reminder"
 
     def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         if not args["text"].strip():
             return "Nothing was set. Ask what to remind them of."
-        return super().question(args, facts)
+        return None
 
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         time = _parse(args["when"], facts)
@@ -291,7 +315,9 @@ class CreateReminder(_Timed):
 
 class CreateWakeup(_Timed):
     name = "wakeup.create"
-    description = "Wake the caller with a call to their own phone."
+    description = (
+        "Wake the caller with a call to their phone. Use it as soon as you know the time."
+    )
     parameters = {"type": "object", "properties": {"when": _WHEN}, "required": ["when"]}
     kind = "wakeup"
 
@@ -307,7 +333,7 @@ class CreateWakeup(_Timed):
 class CancelReminder(ConnectorTool):
     name = "reminder.cancel"
     description = (
-        "Cancel a reminder or wake-up call that the caller set. Name it by what it is about, or 'wake-up'."
+        "Cancel a reminder or wake-up call, named by what it is about, or 'wake-up'."
     )
     tier = RiskTier.WRITE
     parameters = {"type": "object", "properties": {"which": _TITLE}, "required": ["which"]}
@@ -376,8 +402,8 @@ _QUOTED = re.compile(r"\d+\. (?:You said|Aapne kaha): (.+?)\. (?:So|Isliye:) ")
 class OvernightReport(ConnectorTool):
     name = "overnight.report"
     description = (
-        "Say what became of the tasks the caller left you for the night. Use it whenever they ask, and say only what "
-        "it returns: something was sent or created only if it stands under that heading."
+        "Say what became of the tasks left for the night. Say only what it returns: something was sent or created "
+        "only if it stands under that heading."
     )
     tier = RiskTier.READ
 
@@ -395,10 +421,9 @@ class OvernightReport(ConnectorTool):
 class AddOvernight(ConnectorTool):
     name = "overnight.add"
     description = (
-        "Take over tasks that the caller wants done later while they sleep or are busy: 'I'm going to sleep, do "
-        "these for me'. First collect the whole list. For each task that sends, creates or changes something, get "
-        "every detail now (find addresses with your other tools, agree on the words), and ask whether you may go "
-        "ahead by yourself. Then call this once. The caller hears the list and says yes."
+        "Take over tasks to do while the caller sleeps or is busy. First collect the whole list. For each that "
+        "sends, creates or changes something, get every detail now (find addresses with your other tools, agree on "
+        "the words), and ask whether you may go ahead by yourself. Then call this once, without reading the list out."
     )
     tier = RiskTier.WRITE
     returns_content = False
@@ -414,13 +439,13 @@ class AddOvernight(ConnectorTool):
                                  "description": "The task in the caller's own words."},
                         "permission": {
                             "type": "string", "maxLength": 300,
-                            "description": "The caller's exact words that let you do it without asking again, e.g. "
-                            "'go ahead and send'. Copy them, do not translate. Leave it out if they said no such thing.",
+                            "description": "The caller's exact words that let you do it without asking again, not "
+                            "translated. Leave it out if there are none.",
                         },
                         "action": {"type": "string", "maxLength": 64,
-                                   "description": "The one tool of yours that does the task. Leave it out if unclear."},
+                                   "description": "The tool of yours that does it, if clear."},
                         "arguments": {"type": "string", "maxLength": 4000,
-                                      "description": "The complete arguments of that tool, as a JSON object."},
+                                      "description": "That tool's arguments, as a JSON object."},
                     },
                     "required": ["task"],
                 },
@@ -458,6 +483,21 @@ class AddOvernight(ConnectorTool):
 
     def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         return f"Nothing was taken over yet. {facts.found}" if isinstance(facts.found, str) else None
+
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        """A time that something is created for must be one that the caller has said."""
+        if isinstance(facts.found, str):
+            return args
+        for number, item in enumerate(facts.found, 1):
+            start = item.action.args.get("start") if item.action and not item.action.reads else None
+            if start and not was_said(
+                datetime.fromisoformat(start), facts.heard, now=facts.now, timezone=facts.timezone
+            ):
+                return (
+                    f"Nothing was taken over yet. The caller has not said the time of task {number} ({item.task}). "
+                    'Ask them only: "What time?" Then call this again with the time they say.'
+                )
+        return args
 
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         hindi = _hindi(facts.language)
