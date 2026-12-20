@@ -155,6 +155,8 @@ SCHEDULER_IMPORTS = tuple(
         "knowledge",
         "builder",
         "business",
+        # The rows and the script of a verification call, which the dialer places.
+        "verification",
     )
 )
 SQL_CLOCK = re.compile(

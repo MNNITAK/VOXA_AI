@@ -54,6 +54,7 @@ class EventType(StrEnum):
     TASK_COMPLETED = "task.completed"
     #: An agent had no answer and promised one. Payload: ``question``, ``call_id``, ``contact_id``.
     CALLBACK_REQUESTED = "callback.requested"
+    #: Payload: ``start``, ``end``, ``caller_name``, ``purpose``, ``phone_number``, ``call_id``.
     APPOINTMENT_BOOKED = "appointment.booked"
     KNOWLEDGE_INGESTED = "knowledge.ingested"
     #: Payload: ``title`` and ``error``, a sentence for the owner.
@@ -92,7 +93,6 @@ RESERVED: frozenset[EventType] = frozenset({
     EventType.NOTE_CREATED,
     EventType.TASK_COMPLETED,
     EventType.CALLBACK_REQUESTED,
-    EventType.APPOINTMENT_BOOKED,
     EventType.KNOWLEDGE_INGESTED,
     EventType.KNOWLEDGE_FAILED,
     EventType.QUALITY_CHECK_COMPLETED,

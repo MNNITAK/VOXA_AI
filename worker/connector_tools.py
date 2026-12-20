@@ -192,8 +192,9 @@ def install(
     async def submit_pin(digits: str) -> dict[str, Any]:
         result = await backend.submit_pin(digits)
         if result.get("ok") and (unlocked := result.get("plan")):
-            own = CallPlan.from_wire(unlocked)
-            session.take_over(config_of(own), extra_context=own.extra_context)
+            opened = CallPlan.from_wire(unlocked)
+            session.take_over(config_of(opened), extra_context=opened.extra_context)
+            session.metadata["timezone"] = opened.timezone  # for the time tool
         return result
 
     collector = PinCollector(

@@ -686,6 +686,47 @@ async def test_injected_text_cannot_trigger_a_send_even_when_sends_are_automatic
     assert ("fake.send", "confirm_requested", "external_content_in_call") in await audit_of(person)
 
 
+async def test_a_tool_may_ask_before_the_readback_and_only_ask(fake):
+    """After every check of who is asking; valid arguments still need the yes."""
+    send, asked_with = fake["send"], []
+
+    def question(args, facts):
+        asked_with.append((facts.timezone, facts.language, facts.now.tzinfo is not None))
+        return "Ask them which time." if args["text"] == "sometime" else None
+
+    send.question = question
+    person = await new_person(pin_hash=hash_pin("482913"))
+    await add_account(person, "fake")
+    plan = {"timezone": "Asia/Dubai", "agent_config": {"language": {"output_language": "hi-IN"}}}
+    call = await new_call(person, call_metadata={"plan": plan})
+    async with http_client() as client:
+        # Somebody else, or a caller without the PIN, never gets as far as the question.
+        stranger = await new_call(person, principal="third_party")
+        assert (await run(client, stranger, "fake.send", {"text": "sometime"}))["status"] == "denied"
+        inbound = await new_call(person, direction="inbound")
+        assert (await run(client, inbound, "fake.send", {"text": "sometime"}))["status"] == "pin_required"
+        assert asked_with == []
+
+        unclear = await run(client, call, "fake.send", {"text": "sometime"})
+        assert (unclear["status"], unclear["content"]) == ("failed", "Ask them which time.")
+        assert unclear["readback"] is unclear["confirmation_token"] is None
+        assert asked_with == [("Asia/Dubai", "hi-IN", True)]
+        async with system_session() as session:
+            waiting = select(PendingConfirmation).where(PendingConfirmation.call_id == call[0])
+            assert (await session.execute(waiting)).first() is None
+
+        # "auto" does not skip the question either.
+        await _set_mode(client, person, "fake.send", "auto")
+        assert (await run(client, call, "fake.send", {"text": "sometime"}))["status"] == "failed"
+        await _set_mode(client, person, "fake.send", "confirm")
+
+        assert (await run(client, call, "fake.send", {"text": "at seven"}))["status"] == "confirm"
+        assert send.ran == []
+        await run_confirmed(client, call, "fake.send", {"text": "at seven"})
+    assert [r["text"] for r in send.ran] == ["at seven"]
+    assert ("fake.send", "denied", "unclear_arguments") in await audit_of(person)
+
+
 async def test_the_question_follows_the_agents_language(fake):
     person = await new_person()
     await add_account(person, "fake")

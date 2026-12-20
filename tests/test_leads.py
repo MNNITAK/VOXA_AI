@@ -30,7 +30,7 @@ from control_plane.db.models import (
     LeadScoreHistory,
     UserPhone,
 )
-from control_plane.db.session import init_db, session_scope
+from control_plane.db.session import session_scope
 from control_plane.jobs import ClaimedJob
 from control_plane.leads import csvio, feature, service
 from control_plane.leads.schemas import LeadSignals, ScoringPolicy
@@ -41,6 +41,7 @@ from control_plane.tenancy import with_scope
 from core.engine.analysis import parse_analysis
 from core.utils.clock import system_clock
 from sqlalchemy import select
+from tests.compliance_world import clean_slate
 from tests.db import system_session
 from tests.events import Tenant, make_tenant
 from tests.test_call_analysis import FakeChain
@@ -51,7 +52,7 @@ KEEN = {"intent": 1, "timeline": 1, "budget": 1, "authority": 1, "urgency": 1, "
 
 @pytest.fixture(autouse=True)
 async def _database():
-    await init_db()
+    await clean_slate()  # money that earlier tests spent pauses the analysis
 
 
 @pytest.fixture

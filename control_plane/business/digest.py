@@ -77,6 +77,11 @@ async def run_send(job: ClaimedJob) -> None:
     async with session_scope() as session:
         who = await queries.owner(session)
         due, now = _due(who, day), system_clock.now()
+        if now < due:
+            # The owner has moved west since it was planned. The day's own key is taken by this job.
+            key = f"digest:{day}:{due.timestamp():.0f}"
+            await enqueue(session, SEND_JOB, job.payload, key=key, run_at=due)
+            return
         facts, coming = await summary(session, who, day)
         if coming:
             await _plan(session, who, after=max(due, now))

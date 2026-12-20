@@ -755,10 +755,10 @@ Per-user accounts unless noted.
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
 | int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
-| int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1); booking and payment links (B7) | — |
+| int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1) | — |
 
 **Google tools**
-- **`calendar.create_event`**: the event's id is a hash of title, start and end, and Google refuses a second event with the same id. So a retry after a lost answer, or the same request in a later call, adds nothing. An event deleted or moved in Google can be added again. For somebody other than the owner the id also holds the call, and a time that is taken is refused.
+- **`calendar.create_event`**: the event's id is a hash of title, start and end, and Google refuses a second event with the same id. So a retry after a lost answer, or the same request in a later call, adds nothing. An event deleted or moved in Google can be added again. The owner only; callers get `appointment.*` (§11.2, B7).
 - **`calendar.free_busy`** reads events instead of asking `freebusy.query`, which would need a wider permission, and answers with times only, never titles. Times carry their UTC offset; answers are on the clock of the question.
 - **`contact.resolve`** gives one match, asks about two or three, and asks for a surname above that.
 - **`email.send`** takes one address and at most 1,200 characters, because the caller hears all of it. Gmail has no way to refuse a repeat: one confirmation sends once, and a lost answer is reported as "may have gone through".
@@ -912,10 +912,12 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 
 **P1 — Phone verification (finding 1)**
 - `POST /personal/phones` then `POST /personal/phones/{id}/verify`.
-- This creates a **verification call, not a brief**, via `verification/service.py`: one `brief_attempts` row with `kind='verification'` and no `brief_id`, through the same dialer journal, with purpose `verification`.
+- This creates a **verification call, not a brief**: one `brief_attempts` row with `kind='verification'` and no `brief_id`, through the same dialer journal, with purpose `verification`. `scheduler.dialer.fire_verification` decides and writes the rows in one transaction, with the rows, code and plan made by `verification/service.py`. A refused call leaves only its `compliance_audit` row, and the code of an earlier call stays valid. Nothing retries: the user asks again.
 - Gate rules: DNC, hours (recipient tz), **2 per target per day across all workspaces**, 3 per workspace per day, platform pool.
 - The call is **scripted**: plan mode `scripted_tts`, no LLM, no STT, no tools, `NullReporter` (no monitor events), `calls.redacted=true`, transcript stored as `[verification call]`.
-- Script: "This is Voxa. Someone asked to link this number to a Voxa account. If that was not you, hang up. Your code is 4 8 1 2 9 0. Again: …"
+- `worker/scripted.py` renders the script while the phone rings (a voice that fails hangs up before anyone answers) and speaks it in the user's language (profile, else their assistant's; Hindi or English where there is no voice): an automated AI call from Voxa; someone asked to link this number; if it was not you, ignore it and tell nobody the code; press 9 to stop all calls; the code digit by digit, twice (`verification/script.py`).
+- **9** is a confirmed platform-wide opt-out (§6.5), recorded with method `keypad`, and the code of that call stops working. The number's owner lifts it like any other, by calling the shared number.
+- The call has no contact and no lead. What a worker reports about its words is dropped, and the sealed script is removed from the stored plan when the call ends.
 - The code is generated in the dialer. Only its hash is persisted. Plaintext travels inside the plan as `script_ciphertext` (Fernet key `HKDF(SERVICE_TOKEN,"script")`), which only the worker can decrypt. It is never logged.
 - Confirm: 5 attempts, 10 min TTL.
 
@@ -997,7 +999,13 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - `PriceGuard` + `nlp.numbers` sentence replacement, `propose_price`, analysis re-check.
 - Acceptance: 50 adversarial runs with zero violations, run in the harness and as a self-demo.
 
-**B7 — Integrations:** `book_appointment` (gcal), confirmations, webhooks, Sheets, payment links (link only), warm transfer via §6.6.
+**B7 — Integrations:** appointments (gcal), notices, webhooks, payment links (link only). Later: Google Sheets in the agent's settings (one more Google permission) and the warm transfer of §6.6 (transfers are off).
+- **Callers are strangers.** A tool works for them only if it is not `personal` and the agent's `third_party_tools` names it; nothing is named by default. The section "What this agent may do for callers" under an agent's Tools sets it, with the limits in `AgentConfig.caller_actions`. A webhook has its own switch (`allow_third_parties`) instead.
+- `ConnectorTool.for_agent(setup)` gives the tool within those limits. It is used for the offer to the model and again before every read-back and every run.
+- `appointment.find_times` lists free start times within the owner's days and hours and says nothing about the rest of the calendar. `appointment.book` takes one of those times, reads it back and adds it. Start times are fixed steps from the opening time, and the event's id is made from the start time, so Google itself refuses the second of two callers. At most 3 per call, 2 to come per caller's number and agent (counted in the calendar), `bookings_per_day` per agent (20), 60 days ahead. If the outcome is unknown, the owner is asked to look.
+- `appointment.booked` (§8) goes to the owner by Telegram, email and webhook. It is written with the audit row, once per call and time.
+- `payment_link.create` for callers: to the number on the call only, at most `payment_limit_rupees` (unset: not available), 2 per call. That number may be faked, so the link says only `payment_description` or a plain sentence, and one person gets 2 links a day from a workspace and 3 from the whole platform, the owner's own included. Arguments that hold a card number are refused.
+- People other than the owner always confirm `write` and above, also when the mode is `auto`.
 
 **Account close.** Export everything as JSON/CSV. Delete removes tenant rows and connector tokens. Platform DNC and audit rows are retained (legal).
 
@@ -1159,7 +1167,7 @@ A schema may change while its feature is being built; its file says who owns it.
 | Feature, branch | Files it may edit | Also | Migrations | Acceptance tests |
 |---|---|---|---|---|
 | **P1** `feat/p1-personal-core` | `api/personal.py`, `personal/{schemas,notes,tasks,feature}.py` and new files there, `verification/*`, `tests/isolation/resources/p1.py`, `dashboard/features/p1*`, its pages | `services/bootstrap.py` (sample content) | 0021–0022 | P-1: "note these three points" is stored and found by word, and by meaning once the embedder runs; phones: 5 wrong codes, expiry, caps, takeover with notice, block, release and 72 h; PIN set, changed, reset; another user's note, task and phone are 404 |
-| **P1b** `feat/p1-verification-call`, after F3 and P1 | `verification/*` | `scheduler/dialer.py` (claims only briefs today; nothing else may call `place_call`), `worker/agent.py` and a new `worker/scripted.py` | — | the code is in no row, log, event or transcript; gate rows 12–13 (§6.2); no LLM or STT in the call; a crash at every dial step never rings twice |
+| **P1b** `feat/p1-verification-call`, after F3 and P1 | `verification/*` | `scheduler/dialer.py` (nothing else may call `place_call`), `worker/agent.py` and a new `worker/scripted.py` | — | the code is in no row, log, event or transcript; gate rows 12–13 (§6.2); no LLM or STT in the call; a crash at every dial step never rings twice |
 | **P3** `feat/p3-personal-tools` | `api/reminders.py`, `personal/{reminders,voice_feature}.py`, `core/nlp/timeparse.py`, `connectors/adapters/voxa_personal.py`, `tests/isolation/resources/p3.py`, `dashboard/features/p3*`, its page | — | 0023 | P-2 and P-6 in the simulator; 100 phrases in Hindi, English and Hinglish, "kal subah" at 00:30 among them; the read-back is absolute; no brief without a yes |
 | **B1** `feat/b1-knowledge` | `api/knowledge.py`, `knowledge/*`, `embedder/*`, `bench/knowledge_latency.py`, `connectors/adapters/voxa_business.py`, `tests/isolation/resources/b1.py`, `dashboard/features/b1*`, its page | the `embedder` service in `docker-compose.prod.yml`; `services/plans.py` (the approved fact sheet in the prompt); `requirements*.txt` | 0024–0025 | B-1: fees and dates come from the brochure, an unknown question ends in a callback; p95 < 300 ms with 20 workspaces, also during an ingest; a private address is never fetched; another workspace's text is never found |
 | **B2** `feat/b2-builder` | `api/builder.py`, `builder/*`, `core/sim/personas.py`, `tests/isolation/resources/b2.py`, `dashboard/features/b2*`, `app/start/build`, `app/agents/new/wizard` | — | 0026 | an agent from each template passes its own quality check; a check stops at `SIM_RUN_USD`, can be cancelled, and goes on after a restart without repeating a result; the sixth draft of a day is refused |
@@ -1173,19 +1181,18 @@ A schema may change while its feature is being built; its file says who owns it.
 
 **What can start when**
 - At once: **B1**, **B2**, **B3**, **F4c**, **F4d**, and **P1** without its verification call.
-- After F3 is merged and P1's service exists: **P1b**. It also changes files that belong to F2 and the worker.
+- **P1b** is built (§11.1).
 - After P1's notes and tasks: **P3**. `core/nlp/timeparse.py` and its tests can start at once. `email.send` to a person by name needs F4c and F4d.
 - Later: **B4** (B3, F3), **B5** (B3), **P5** (P3), **P4** (P3, and an executor that accepts `run_id`), **B7** (F4c, B1), **B6** (F2, F3), **P6** (P5).
 
 **Where the plan and the code differ** (checked against F2, F3, F4, F5)
-- **Verification calls** pass the gate, but nothing places them: the dialer claims briefs only, and no worker speaks a `scripted_tts` plan. That is P1b.
 - **Budgets are far smaller** than in §6.7's first version (F3): $0 for approved workspaces until an admin opens that pool, $0.30 a day for every sandbox together, 5 lines, 300 s per call. So 5 lines keep 3 for wake-ups; a brief's `max_duration_s` above 300 has no effect; a quality check gets 2 cents.
 - **Follow-up calls are `promotional`**, which needs `COMPLIANCE_ALLOW_PROMOTIONAL=true`, an imported DND register and the approved pool. Until then B4 and the recall in B-2 can be shown only as a self-demo.
 - **Transfers are off** (`TRANSFERS_ENABLED=false`). B7's warm transfer waits for a bridged second leg; `console` calls give the helpline number instead.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks or notices, though their APIs are done (B6, B7). Nor can `third_party_tools` be set in the agent editor.
+- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks or notices, though their APIs are done (B6, B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 

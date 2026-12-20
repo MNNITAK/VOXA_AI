@@ -1,4 +1,4 @@
-"""P3 in the background: what it runs and emits. Filled in with the feature."""
+"""P3 in the background: nothing of its own. A reminder is a brief, which the scheduler runs."""
 
 from __future__ import annotations
 

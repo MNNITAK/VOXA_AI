@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -20,7 +21,7 @@ from sqlalchemy import select
 
 from control_plane.connectors import registry
 from control_plane.connectors.adapters import razorpay
-from control_plane.connectors.base import ConnectorTool, RiskTier
+from control_plane.connectors.base import CallFacts, ConnectorTool, RiskTier
 from control_plane.db.models import ConnectorAccount, Event, PendingConfirmation, UserProfile
 from tests.db import system_session
 from core.utils import outbound
@@ -35,6 +36,7 @@ from tests.connector_kit import (
     http_client,
     new_call,
     new_person,
+    no_links_today,  # noqa: F401 - fixture
     provider,  # noqa: F401 - fixture
     run,
     run_confirmed,
@@ -123,10 +125,14 @@ def test_the_catalog_matches_the_architecture():
 )
 def test_every_write_reads_back_every_argument(tool: ConnectorTool):
     args = {k: _sample(v) for k, v in tool.parameters["properties"].items()}
-    spoken = tool.readback(args)
+    found = ([("distinctive", None)], True)  # the reminder that reminder.cancel names
+    if "when" in args:
+        args["when"] = "tomorrow at 7 pm"
+    spoken = tool.readback_at(args, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))
     if not tool.tier.requires_readback:
         assert spoken is None
         return
+    assert spoken
     for name, value in args.items():
         if name in ("when", "start", "end"):
             continue  # said as a date and a time, not as it was given
@@ -169,7 +175,7 @@ async def test_weather(provider):  # noqa: F811
     async with http_client() as client:
         await connect(client, person, "weather")
         assert (await test_connection(client, person, "weather"))["ok"] is False  # "Mumbai" is unknown here
-        call = await new_call(person, principal="third_party", direction="outbound")
+        call = await new_call(person, direction="outbound")
         now = await run(client, call, "weather.forecast", {"place": "Pune"})
         later = await run(client, call, "weather.forecast", {"place": "Pune", "days_ahead": 2})
         nowhere = await run(client, call, "weather.forecast", {"place": "Xyzzy"})
@@ -356,8 +362,13 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
     async with http_client() as client:
         connected = await connect(client, person, "razorpay_links")
         assert connected["account"]["settings"] == {"own_keys": False, "mode": "test"}
-        call = await new_call(person, principal="third_party", direction="outbound")
-        args = {"amount_rupees": 1499.5, "description": "Cleaning"}
+        plan = {"agent_config": {
+            "third_party_tools": ["payment_link.create"], "caller_actions": {"payment_limit_rupees": 1500},
+        }}
+        call = await new_call(
+            person, principal="third_party", direction="outbound", call_metadata={"plan": plan}
+        )
+        args = {"amount_rupees": 1499.5}
         readback, sent = await run_confirmed(client, call, "payment_link.create", args)
         assert "1,499.50 rupees" in readback and "the number on this call" in readback
         # Nobody is to take a test link for a real one.
@@ -365,8 +376,8 @@ async def test_payment_link_to_the_person_on_the_line(provider):  # noqa: F811
 
         # A caller cannot have the link sent to somebody else.
         for other in ({"customer_phone": "+919800000009"}, {"customer_email": "x@example.com"}):
-            _, refused = await run_confirmed(client, call, "payment_link.create", {**args, **other})
-            assert refused["status"] == "failed" and "own number" in refused["content"]
+            refused = await run(client, call, "payment_link.create", {**args, **other})
+            assert refused["status"] == "failed" and "unknown field" in refused["content"]
 
     (request,) = provider.requests
     body = json.loads(request.content)

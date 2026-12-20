@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors import accounts, policy
 from control_plane.connectors.base import PolicyMode, RiskTier
-from control_plane.db.models import Call, ToolPolicy, UserProfile
+from control_plane.db.models import Call, ToolPolicy, UserProfile, Workspace
 from control_plane.tenancy import with_scope
 from core.config.schemas import AgentConfig, ToolConfig
 from core.engine.tools.builtins import confirm, pin
@@ -44,6 +44,7 @@ async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -
             .scalars()
             .all()
         )
+        timezone = await session.scalar(select(Workspace.timezone).where(Workspace.id == call.workspace_id))
         has_pin = False
         if call.principal_user_id:
             has_pin = bool(
@@ -65,6 +66,9 @@ async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -
             bound.tool, bound.account, call, config.third_party_tools
         ):
             continue
+        tool = policy.for_agent(bound.tool, bound.account, call, config, timezone)
+        if tool is None:
+            continue
         # "auto" can still turn into a confirmation mid-call.
         confirmable |= mode is PolicyMode.CONFIRM or bound.tool.tier.requires_readback
         configs.append(
@@ -72,8 +76,8 @@ async def tool_configs(session: AsyncSession, call: Call, config: AgentConfig) -
                 "kind": "connector",
                 "name": name,
                 "connector_tool": name,
-                "description": bound.tool.description,
-                "json_schema": bound.tool.parameters,
+                "description": tool.description,
+                "json_schema": tool.parameters,
                 "timeout_ms": TIMEOUT_MS,
                 # The read-back follows at once; "let me check" before it is noise.
                 "filler_phrase": None

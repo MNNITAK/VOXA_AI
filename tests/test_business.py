@@ -22,9 +22,20 @@ from control_plane.notify import jobs_for
 from control_plane.notify.notices import notice_for
 from control_plane.scheduler import features
 from core.utils.clock import FakeClock
-from tests.connector_kit import API, http_client, new_person, scoped, signed_in
+from tests.connector_kit import (
+    API,
+    PHONE,
+    http_client,
+    new_person,
+    provider,  # noqa: F401
+    run_confirmed,
+    scoped,
+    signed_in,
+)
 from tests.db import system_session
 from tests.events import quiet  # noqa: F401
+from tests.test_caller_actions import VISIT, caller
+from tests.test_connector_google import connected, google_app  # noqa: F401
 
 B = f"{API}/business"
 IST = ZoneInfo("Asia/Kolkata")
@@ -176,6 +187,24 @@ async def test_bookings_are_appointments_and_booked_leads(owner):
     assert found["items"][0]["at"] < found["items"][1]["at"]
 
 
+async def test_what_an_agent_books_for_a_caller_is_a_booking(provider):  # noqa: F811
+    async with http_client() as client:
+        _, person = await connected(provider, client, ["gcal"])
+        booked_in = await caller(person)
+        _, done = await run_confirmed(client, booked_in, "appointment.book", VISIT)
+        assert done["status"] == "ok"
+        stranger = await new_person()
+        with signed_in(person):
+            found = (await client.get(f"{B}/home")).json()["bookings"]
+        with signed_in(stranger):
+            theirs = (await client.get(f"{B}/home")).json()["bookings"]
+    (shown,) = found["items"]
+    assert (found["total"], theirs["total"]) == (1, 0)
+    assert datetime.fromisoformat(shown["at"]) == datetime.fromisoformat(VISIT["start"])
+    assert (shown["name"], shown["phone"], shown["purpose"]) == ("Asha Rao", PHONE, "Dental check-up")
+    assert shown["call_id"] == booked_in[0]
+
+
 async def test_with_only_self_demos_they_are_shown_and_named_so(owner):
     await call(owner, brief_id=await brief(owner, None, self_demo=True, status="completed"), principal="user")
     await lead(owner, "Me", is_demo=True)
@@ -270,6 +299,23 @@ async def test_one_summary_a_day_at_eight_in_the_owners_evening(owner, clock):
     await happens(owner)
     await work(clock)
     assert await pending(owner) == ["2027-03-11"]
+
+
+@pytest.mark.usefixtures("quiet")
+async def test_an_owner_who_moved_west_gets_it_at_eight_there(owner, clock):
+    await call(owner)
+    await happens(owner)
+    await work(clock)
+    async with system_session() as session:
+        await session.execute(update(UserProfile).where(
+            UserProfile.workspace_id == owner.person.workspace_id).values(timezone="Europe/London"))
+    clock.set(NOW.replace(hour=20, minute=1))
+    await work(clock)
+    assert not await digests(owner) and await pending(owner) == ["2027-03-10"]
+    clock.set(datetime(2027, 3, 10, 20, 1, tzinfo=ZoneInfo("Europe/London")))
+    await work(clock)
+    (event,) = await digests(owner)
+    assert (event.payload["day"], event.payload["calls"]) == ("2027-03-10", 1)
 
 
 async def sends(owner) -> list[Job]:
