@@ -293,7 +293,7 @@ export default function MonitorPage() {
                   className={cx(
                     "w-full rounded-xl border p-3 text-left transition-colors",
                     isActive
-                      ? "border-[rgba(99,102,241,0.45)] bg-[var(--accent-soft)]"
+                      ? "border-[var(--accent-line)] bg-[var(--accent-soft)]"
                       : "bg-[var(--surface-1)] hover:bg-[var(--surface-2)]",
                   )}
                 >
@@ -403,7 +403,7 @@ function LiveCallPanel({ call, onHangup }: { call: LiveCall; onHangup: () => voi
         </div>
 
         {failovers.length > 0 && (
-          <div className="mt-3 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]">
+          <div className="mt-3 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]">
             <AlertTriangle className="mr-1 inline h-3 w-3" />
             Failover: {failovers.map((f) => `${f.data.from_provider} → ${f.data.to_provider}`).join(", ")}
             {" — the call continued without dropping."}
@@ -447,7 +447,7 @@ function LiveCallPanel({ call, onHangup }: { call: LiveCall; onHangup: () => voi
                       : event.type === "user.interrupted"
                         ? "text-[var(--info)]"
                         : event.type.startsWith("tool.")
-                          ? "text-[#a5a8ff]"
+                          ? "text-[var(--accent)]"
                           : "text-[var(--text-muted)]",
                   )}
                 >

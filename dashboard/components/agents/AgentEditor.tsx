@@ -408,7 +408,7 @@ export function AgentEditor({
                         }
                         className={
                           selected
-                            ? "rounded-md border border-[rgba(99,102,241,0.4)] bg-[var(--accent-soft)] px-2 py-1 text-xs text-[#a5a8ff]"
+                            ? "rounded-md border border-[var(--accent-line)] bg-[var(--accent-soft)] px-2 py-1 text-xs text-[var(--accent)]"
                             : "rounded-md border bg-[var(--surface-3)] px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
                         }
                       >
@@ -731,7 +731,7 @@ export function AgentEditor({
               )}
             </div>
             {preview.unresolved_variables.length > 0 && (
-              <p className="rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]">
+              <p className="rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]">
                 These placeholders have no value and would be read out literally on a live call. Set
                 them under Variables, or supply them per call from the launcher or a CSV column.
               </p>
@@ -773,7 +773,7 @@ function VariableEditor({
       <div className="space-y-1.5">
         {Object.entries(variables).map(([k, v]) => (
           <div key={k} className="flex items-center gap-2 rounded-lg border bg-[var(--surface-2)] px-2.5 py-1.5">
-            <code className="text-xs text-[#a5a8ff]">{`{{${k}}}`}</code>
+            <code className="text-xs text-[var(--accent)]">{`{{${k}}}`}</code>
             <span className="truncate text-xs text-[var(--text-muted)]">{v || "(empty)"}</span>
             <button
               onClick={() => {
@@ -876,7 +876,7 @@ function ToolsTab({
               onClick={() => toggleBuiltin(tool)}
               className={
                 enabled.has(tool.name as string)
-                  ? "w-full rounded-lg border border-[rgba(99,102,241,0.4)] bg-[var(--accent-soft)] p-3 text-left"
+                  ? "w-full rounded-lg border border-[var(--accent-line)] bg-[var(--accent-soft)] p-3 text-left"
                   : "w-full rounded-lg border bg-[var(--surface-2)] p-3 text-left hover:bg-[var(--surface-3)]"
               }
             >

@@ -148,10 +148,10 @@ export function ChainEditor({
           className={cx(
             "rounded-lg border px-3 py-2 text-xs",
             result.healthy_links === 0
-              ? "border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)] text-[var(--danger)]"
+              ? "border-[var(--danger-line)] bg-[var(--danger-soft)] text-[var(--danger)]"
               : result.resilient
-                ? "border-[rgba(52,211,153,0.3)] bg-[var(--ok-soft)] text-[var(--ok)]"
-                : "border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] text-[var(--warn)]",
+                ? "border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]"
+                : "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
           )}
         >
           {result.healthy_links === 0
@@ -180,8 +180,8 @@ export function ChainEditor({
                   "rounded-lg border bg-[var(--surface-2)] p-3 transition-colors",
                   index === 0 && "border-[var(--border-strong)]",
                   !link.enabled && "opacity-50",
-                  test?.ok === false && "border-[rgba(248,113,113,0.35)]",
-                  test?.ok === true && "border-[rgba(52,211,153,0.35)]",
+                  test?.ok === false && "border-[var(--danger-line)]",
+                  test?.ok === true && "border-[var(--ok-line)]",
                 )}
               >
                 <div className="mb-2.5 flex items-center gap-2">

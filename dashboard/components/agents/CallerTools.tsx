@@ -148,7 +148,7 @@ function Booking({ actions, onChange }: Edit) {
             className={cx(
               "rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors",
               days.includes(day)
-                ? "border-[rgba(99,102,241,0.4)] bg-[var(--accent-soft)]"
+                ? "border-[var(--accent-line)] bg-[var(--accent-soft)]"
                 : "text-[var(--text-dim)] hover:text-[var(--text)]",
             )}
           >

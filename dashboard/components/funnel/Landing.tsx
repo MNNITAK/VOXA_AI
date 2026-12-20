@@ -1,1433 +1,296 @@
 /**
- * The public landing page.
+ * The public front page: the personal assistant first, then agents for a business.
  *
- * Written for someone who has never heard of a voice agent and does not want
- * to become technical to buy one. Every claim on this page is something the
- * product actually does today — the funnel behind it is short, and a landing
- * page that oversells is discovered within ninety seconds.
- *
- * Two deliberate choices worth knowing:
- *
- * The demos are *illustrations*, not live calls. The voice picker, the four
- * setup steps and the training panels replay scripted content; they do not hit
- * the control plane, because this page is served to signed-out visitors and a
- * real call needs an agent, a credential and a workspace. The genuine article
- * is one click away at /start/signup, and every primary button goes there.
- *
- * The palette is local. Tokens live under `.voxa` in globals.css rather than
- * on `:root` — the console is dark and stays dark, and a marketing page that
- * inherited it would read as an admin tool.
+ * Everything it says is something the product does today. The conversations are
+ * examples and say so; there are no customers, figures or prices to quote yet.
+ * A server component with no script of its own, so it is fast on any phone.
  */
 
-"use client";
-
+import {
+  AlarmClock, AudioLines, BellRing, Check, FileText, MoonStar, NotebookPen, Phone, PhoneCall, PhoneOff, Sun, Users,
+} from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 
-import { cx } from "@/components/ui";
-
-/** Where every "create an agent" button goes. The gate is the next step. */
 const SIGNUP = "/start/signup";
 
-/* -------------------------------------------------------------------------
- *  Content
- * ---------------------------------------------------------------------- */
-
-/**
- * Agent orbs.
- *
- * Each is a base colour with two or three offset blobs floated over it and an
- * edge vignette on top. A single radial gradient reads as a CSS circle; the
- * offset blobs are what make it read as a lit sphere, and the vignette is what
- * stops it looking like a sticker on the card.
- *
- * Every stop is a percentage, so one definition serves the 38px picker swatch
- * and the 56px hero without being redrawn. The film grain is not here — it
- * comes from `.voxa-orb` in globals.css, which every orb must also carry.
- *
- * Layer order is CSS order: the first entry sits nearest the viewer.
- */
-const VIGNETTE = "radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 52%, rgba(0,0,0,0.30) 100%)";
-
-const orbFrom = (...blobs: string[]) => [VIGNETTE, ...blobs].join(", ");
-
-const ORBS = {
-  /** Vivid orange. Maya, and the agent answering in the hero call card. */
-  warm: orbFrom(
-    "radial-gradient(circle at 32% 22%, oklch(90% 0.12 78) 0%, transparent 56%)",
-    "radial-gradient(circle at 74% 78%, oklch(56% 0.19 28) 0%, transparent 58%)",
-    "radial-gradient(circle at 50% 48%, oklch(71% 0.20 47) 0%, oklch(57% 0.19 34) 100%)",
-  ),
-  /** Violet running to magenta and cyan — the most saturated of the set. */
-  violet: orbFrom(
-    "radial-gradient(circle at 26% 20%, oklch(82% 0.15 318) 0%, transparent 52%)",
-    "radial-gradient(circle at 74% 32%, oklch(76% 0.15 352) 0%, transparent 48%)",
-    "radial-gradient(circle at 28% 80%, oklch(72% 0.16 252) 0%, transparent 54%)",
-    "radial-gradient(circle at 55% 55%, oklch(63% 0.20 297) 0%, oklch(49% 0.19 288) 100%)",
-  ),
-  /** Dark mahogany lit by a pale lilac edge. Reads serious next to the rest. */
-  mahogany: orbFrom(
-    "radial-gradient(circle at 14% 44%, oklch(86% 0.06 322) 0%, transparent 46%)",
-    "radial-gradient(circle at 42% 20%, oklch(66% 0.09 26) 0%, transparent 52%)",
-    "radial-gradient(circle at 60% 62%, oklch(40% 0.07 40) 0%, oklch(25% 0.05 32) 100%)",
-  ),
-  /** Pale sage. Kept light, and leaning on the vignette to hold its edge. */
-  sage: orbFrom(
-    "radial-gradient(circle at 34% 24%, oklch(96% 0.02 150) 0%, transparent 58%)",
-    "radial-gradient(circle at 72% 74%, oklch(70% 0.05 168) 0%, transparent 56%)",
-    "radial-gradient(circle at 50% 50%, oklch(87% 0.04 156) 0%, oklch(71% 0.05 164) 100%)",
-  ),
-} as const;
-
-type ScriptLine = { text: string; agent: boolean };
-
-const HERO_SCRIPT: Array<{ who: string } & ScriptLine> = [
-  { who: "Caller", text: "Hi, I'd like to book an appointment for tomorrow.", agent: false },
-  {
-    who: "Maya",
-    text: "Absolutely! We have openings at 11 AM and 3 PM. Which one works for you?",
-    agent: true,
-  },
-  { who: "Caller", text: "3 PM is better. It's for a dental cleaning.", agent: false },
-  {
-    who: "Maya",
-    text: "Done — 3 PM tomorrow for a cleaning. May I have your name so I can add it to the booking?",
-    agent: true,
-  },
+const DAY = [
+  { at: "6:30 am", Icon: AlarmClock, title: "Wakes you up", body: "It rings, and rings again if you don’t answer." },
+  { at: "9:00 am", Icon: Sun, title: "Plans your morning", body: "A short call with today’s tasks and reminders, if you want one." },
+  { at: "1:15 pm", Icon: BellRing, title: "Reminds you", body: "Not ready? Say “5 minute baad” and it calls again." },
+  { at: "5:40 pm", Icon: NotebookPen, title: "Takes a note", body: "Call it and talk. The note is waiting when you log in." },
+  { at: "11:00 pm", Icon: MoonStar, title: "Works overnight", body: "Leave a list before bed and get a report in the morning." },
 ];
 
-const BEFORE_STEPS = [
-  { label: "Find a developer or AI agency", cost: "2–4 weeks" },
-  { label: "Explain your business, twice", cost: "" },
-  { label: "Pay an upfront build fee", cost: "from ₹1,50,000" },
-  { label: "Wait for the build", cost: "4–8 weeks" },
-  { label: "Test, revise, wait again", cost: "" },
-  { label: "Pay monthly maintenance", cost: "ongoing" },
-  { label: "Call the developer to change a greeting", cost: "every time" },
+const BUSINESS = [
+  { Icon: PhoneCall, title: "Talks to your customers", body: "Answers questions from your own price list and FAQs, and takes down what the caller needs." },
+  { Icon: Users, title: "Keeps every lead", body: "Who called, what they wanted and what to do next, saved after each call." },
+  { Icon: FileText, title: "Shows you everything", body: "A transcript and a summary of every conversation." },
 ];
 
-const AFTER_STEPS = [
-  { label: "Describe your business", time: "2 min" },
-  { label: "Hear your agent on a real call", time: "1 min" },
-  { label: "Configure it yourself", time: "10 min" },
-  { label: "Add your price list and FAQs", time: "5 min" },
-  { label: "Let it call your own phone", time: "1 min" },
+const LANGUAGES = [
+  ["हिन्दी", "Hindi"], ["বাংলা", "Bengali"], ["தமிழ்", "Tamil"], ["తెలుగు", "Telugu"], ["मराठी", "Marathi"],
+  ["ગુજરાતી", "Gujarati"], ["ಕನ್ನಡ", "Kannada"], ["മലയാളം", "Malayalam"], ["ਪੰਜਾਬੀ", "Punjabi"], ["ଓଡ଼ିଆ", "Odia"],
+  ["English", "Indian English"],
 ];
 
-const VOICES = [
-  {
-    name: "Friendly Sarah",
-    role: "Receptionist",
-    langs: "English, Hindi",
-    orb: ORBS.violet,
-    traits: [
-      { label: "Tone", value: "Warm, unhurried" },
-      { label: "Best for", value: "Inbound calls" },
-      { label: "Speed", value: "Natural pace" },
-    ],
-    script: [
-      { text: "Thanks for calling Bloom Salon, this is Sarah. How can I help?", agent: true },
-      { text: "Do you have anything Saturday morning?", agent: false },
-      { text: "We do — 10:30 or 11:15 with Priya. Which suits you?", agent: true },
-    ] as ScriptLine[],
-  },
-  {
-    name: "Professional Alex",
-    role: "Sales",
-    langs: "English",
-    orb: ORBS.mahogany,
-    traits: [
-      { label: "Tone", value: "Direct, polished" },
-      { label: "Best for", value: "Outbound calls" },
-      { label: "Speed", value: "Brisk" },
-    ],
-    script: [
-      {
-        text: "Hi Neha, Alex from Northline Realty — you asked about the 3BHK in Indiranagar.",
-        agent: true,
-      },
-      { text: "Yes, is it still available?", agent: false },
-      { text: "It is. I can hold a viewing Saturday at 4. Shall I book it?", agent: true },
-    ] as ScriptLine[],
-  },
-  {
-    name: "Warm Maya",
-    role: "Customer support",
-    langs: "English, Hindi, Tamil",
-    orb: ORBS.warm,
-    traits: [
-      { label: "Tone", value: "Patient, reassuring" },
-      { label: "Best for", value: "Support lines" },
-      { label: "Speed", value: "Calm" },
-    ],
-    script: [
-      { text: "Smile Dental, this is Maya. What can I do for you?", agent: true },
-      { text: "My crown feels loose since last night.", agent: false },
-      {
-        text: "I'm sorry — that's uncomfortable. Dr. Rao has a slot at 9:40 tomorrow. Shall I hold it?",
-        agent: true,
-      },
-    ] as ScriptLine[],
-  },
-  {
-    name: "Confident James",
-    role: "Lead qualification",
-    langs: "English",
-    orb: ORBS.sage,
-    traits: [
-      { label: "Tone", value: "Crisp, curious" },
-      { label: "Best for", value: "Enquiry triage" },
-      { label: "Speed", value: "Efficient" },
-    ],
-    script: [
-      {
-        text: "Thanks for the enquiry! Quick question — is this for your home or your business?",
-        agent: true,
-      },
-      { text: "For our office, about 40 people.", agent: false },
-      { text: "Perfect. I'll route you to our commercial team and book a call this week.", agent: true },
-    ] as ScriptLine[],
-  },
+const START = [
+  { title: "Sign in with Google", body: "Nothing to install, no card." },
+  { title: "Verify your phone", body: "A short call reads you a code. Then choose the PIN you’ll type when you call your assistant." },
+  { title: "Call your assistant", body: "Say “remind me in ten minutes” and wait for the ring." },
 ];
 
-const swatch = (gradient: string) => ({ background: gradient });
-
-const INDUSTRIES = [
-  {
-    title: "Healthcare",
-    desc: "Answer every call and book appointments, even during procedures.",
-    g: "radial-gradient(circle at 32% 28%, oklch(92% 0.05 200), oklch(74% 0.12 205))",
-  },
-  {
-    title: "Real estate",
-    desc: "Qualify every property enquiry and schedule the site visit.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.07 50), oklch(72% 0.16 40))",
-  },
-  {
-    title: "Restaurants",
-    desc: "Take reservations and answer the same five questions, endlessly.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.06 300), oklch(72% 0.14 285))",
-  },
-  {
-    title: "Education",
-    desc: "Answer admission enquiries and follow up with every student.",
-    g: "radial-gradient(circle at 32% 28%, oklch(92% 0.05 150), oklch(72% 0.13 150))",
-  },
-  {
-    title: "Local services",
-    desc: "Handle enquiries and book jobs while you are on site.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.05 100), oklch(70% 0.11 110))",
-  },
-];
-
-const STEPS = [
-  { title: "Tell us about your business", sub: "A paragraph in plain English is the whole brief." },
-  { title: "Get your first call", sub: "VOXA rings your phone so you can hear your agent." },
-  { title: "Make it yours", sub: "Choose its voice and languages, and tell it your prices." },
-  { title: "Let it work", sub: "Calls answered, records written, you get the summary." },
-];
-
-const BUSINESS_TEXT =
-  "We are a dental clinic in Bangalore, open Monday to Saturday, 9 AM to 7 PM. We do cleanings, root canals and cosmetic dentistry. Most callers want to book an appointment or ask about prices.";
-
-const DOCUMENTS = [
-  { value: "Price list.pdf", kind: "PDF", chosen: true },
-  { value: "Questions and answers", kind: "Text", chosen: false },
-  { value: "Your website", kind: "Web page", chosen: false },
-];
-
-const DUTY_STATS = [
-  { label: "Calls answered", value: "184" },
-  { label: "Appointments booked", value: "41" },
-  { label: "Missed calls", value: "0" },
-];
-
-const TOPICS = [
-  {
-    title: "About your business",
-    prompt: "Tell your employee everything they need to know.",
-    example:
-      "Smile Dental Clinic, Indiranagar. Open Mon–Sat 9–7. Cleaning ₹800, root canal from ₹6,000. Dr. Rao takes cosmetic cases. Parking behind the building.",
-    chips: ["Services", "Prices", "Hours", "Location"],
-    explain:
-      "Anything you would tell a new receptionist on day one. Your agent reads it before every call.",
-  },
-  {
-    title: "How it should talk",
-    prompt: "Should it sound friendly, professional, energetic or calm?",
-    example: "Warm and unhurried. Uses the caller's first name once. Never rushes an elderly caller.",
-    chips: ["Friendly", "Professional", "Casual", "Energetic"],
-    explain:
-      "This sets the personality of the voice — the same words, said the way your business would say them.",
-  },
-  {
-    title: "Languages",
-    prompt: "What languages should your employee speak?",
-    example: "Start in English. If the caller replies in Hindi or Tamil, continue in that language.",
-    chips: ["English", "Hindi", "Tamil", "+17 more"],
-    explain: "Your agent can switch language mid-call, so callers never have to repeat themselves.",
-  },
-  {
-    title: "Greeting",
-    prompt: "What should your employee say when someone calls?",
-    example: '"Smile Dental Clinic, this is Maya. How can I help you today?"',
-    chips: ["Name the business", "Name the agent", "Offer help"],
-    explain:
-      "The first line every caller hears. Change it any time — it takes effect on the next call.",
-  },
-  {
-    title: "What it should remember",
-    prompt: "What information should your employee remember about customers?",
-    example:
-      "Name, phone number, treatment they asked about, preferred day and time, whether they are a returning patient.",
-    chips: ["Name", "Reason for call", "Preferred time", "Returning?"],
-    explain:
-      "Whatever you tick here is saved to the customer record, so the next call starts where the last one ended.",
-  },
-  {
-    title: "What it should never do",
-    prompt: "Tell your employee what it should avoid saying or doing.",
-    example:
-      "Never quote a final treatment price. Never give medical advice. Take a message about any ongoing complaint.",
-    chips: ["No pricing promises", "No advice", "Take a message"],
-    explain:
-      "Hard limits your agent will not cross, even if a caller pushes. This is how you stay safe.",
-  },
-];
-
-/** Status pill colours, by hue. Kept as a helper so the set stays consistent. */
-const tag = (hue: number) => ({
-  background: `oklch(94% 0.04 ${hue})`,
-  color: `oklch(45% 0.13 ${hue})`,
-});
-
-const PRODUCTS = [
-  {
-    name: "Voxa Business",
-    status: "Ready to use",
-    hue: 150,
-    desc: "Phone agents that answer and call your customers in Indian languages, and keep a transcript, a summary and a contact record for every conversation.",
-  },
-  {
-    name: "Voxa Personal",
-    status: "Ready to use",
-    hue: 150,
-    desc: "Your own assistant on the phone. Call it to note things down; it calls you with reminders and wake-ups, and works through a list while you sleep.",
-  },
-];
-
-const CRM_ROWS = [
-  { name: "Rahul Sharma", want: "Root canal consultation", status: "Hot lead", time: "4:32 PM", hue: 40 },
-  { name: "Ananya Iyer", want: "Cleaning, asked about Saturday", status: "Booked", time: "3:58 PM", hue: 150 },
-  { name: "Mohammed Faiz", want: "Price for braces", status: "Follow up", time: "2:15 PM", hue: 255 },
-  { name: "Sneha Kulkarni", want: "Rescheduled Thursday visit", status: "Handled", time: "12:40 PM", hue: 200 },
-  { name: "Vikram Desai", want: "Asked for directions and parking", status: "Handled", time: "11:02 AM", hue: 200 },
-];
-
-const RECORD_FIELDS = [
-  { label: "Interested in", value: "Dental consultation — root canal" },
-  {
-    label: "AI summary",
-    value:
-      '"Customer wants a root canal consultation and requested an appointment this Saturday. Asked whether EMI is available."',
-  },
-  { label: "Appointment", value: "Saturday 11:00 AM — pending confirmation" },
-  { label: "Conversation history", value: "2 calls · first contact 9 Aug · transcript saved" },
-];
-
-const LIVE_CALLS = [
-  { caller: "+91 98•••• ••17", agent: "Maya · Front desk", duration: "2:14", status: "Booking" },
-  { caller: "+91 76•••• ••08", agent: "Maya · Front desk", duration: "0:48", status: "Pricing" },
-  { caller: "+91 99•••• ••63", agent: "Alex · Outbound", duration: "3:31", status: "Qualifying" },
-];
-
-const CONTROLS = [
-  { title: "Voice", help: "Choose how your employee sounds.", value: "Warm Maya" },
-  { title: "Language", help: "Choose the languages it speaks.", value: "EN, HI, TA" },
-  { title: "Personality", help: "Friendly, professional, casual or energetic.", value: "Friendly" },
-  { title: "Greeting", help: "How it answers the phone.", value: "Custom" },
-  { title: "Memory", help: "What it remembers about callers.", value: "4 fields" },
-  { title: "Knowledge", help: "Information about your business.", value: "12 notes" },
-  { title: "Call length", help: "When a call ends by itself.", value: "10 minutes" },
-  { title: "Appointments", help: "When callers may book a time.", value: "Mon to Sat" },
-];
-
-const USE_CASES = [
-  {
-    title: "Clinics",
-    desc: "Book appointments while you sleep.",
-    g: "radial-gradient(circle at 32% 28%, oklch(92% 0.05 200), oklch(74% 0.12 205))",
-  },
-  {
-    title: "Real estate",
-    desc: "Qualify every property enquiry automatically.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.07 50), oklch(72% 0.16 40))",
-  },
-  {
-    title: "Restaurants",
-    desc: "Take reservations without keeping someone on the phone.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.06 300), oklch(72% 0.14 285))",
-  },
-  {
-    title: "Salons",
-    desc: "Book customers while your team focuses on clients.",
-    g: "radial-gradient(circle at 32% 28%, oklch(92% 0.05 340), oklch(74% 0.12 340))",
-  },
-  {
-    title: "Education",
-    desc: "Answer student enquiries instantly.",
-    g: "radial-gradient(circle at 32% 28%, oklch(92% 0.05 150), oklch(72% 0.13 150))",
-  },
-  {
-    title: "Local businesses",
-    desc: "Never miss another customer call.",
-    g: "radial-gradient(circle at 32% 28%, oklch(90% 0.05 100), oklch(70% 0.11 110))",
-  },
-];
-
-const TRAD_COSTS = [
-  { label: "Developer or agency build", value: "from ₹1,50,000" },
-  { label: "Setup and integration", value: "one-off" },
-  { label: "Monthly maintenance", value: "ongoing" },
-  { label: "Infrastructure and AI usage", value: "billed separately" },
-];
-
-const INCLUDED = [
-  "Agent builder and training",
-  "Customer records and call history",
-  "Live monitoring and analytics",
-  "A spare language model",
-];
-
-const TRUST_ITEMS = [
-  {
-    title: "Your data stays yours",
-    desc: "Transcripts and customer records belong to your business and are not sold. Outside speech and language services process your calls so that the agent can talk.",
-    c: "oklch(65% 0.15 300)",
-  },
-  {
-    title: "Encrypted at rest",
-    desc: "Provider credentials live in an encrypted vault and are never shown in the dashboard.",
-    c: "oklch(68% 0.15 45)",
-  },
-  {
-    title: "A spare language model",
-    desc: "If the main language model fails during a call, a second one takes over. Speech and voice depend on one provider today.",
-    c: "oklch(64% 0.13 200)",
-  },
-  {
-    title: "Failures are remembered",
-    desc: "A language model that fails is rested for the calls that follow, rather than being tried again by every caller.",
-    c: "oklch(62% 0.14 145)",
-  },
-  {
-    title: "You can always step in",
-    desc: "Watch any call live, or hang up from the browser.",
-    c: "oklch(66% 0.14 25)",
-  },
-  {
-    title: "It refuses rather than improvises",
-    desc: "An agent with a missing credential, or a number with nobody assigned, declines the call instead of answering with silence.",
-    c: "oklch(60% 0.13 255)",
-  },
-];
-
-const FOOTER_LINKS = [
-  ["How it works", "#how"],
-  ["Use cases", "#usecases"],
-  ["Pricing", "#pricing"],
-  ["Safety", "#trust"],
-];
-
-/* -------------------------------------------------------------------------
- *  Pieces
- * ---------------------------------------------------------------------- */
-
-function Logo({ size = 18 }: { size?: number }) {
-  const bars = [0.5, 1, 0.72];
-  return (
-    <span className="flex shrink-0 items-end gap-[2px]" style={{ height: size }} aria-hidden>
-      {bars.map((f, i) => (
-        <span
-          key={i}
-          className="rounded-[2px] bg-[var(--v-ink)]"
-          style={{ width: 3, height: size * f }}
-        />
-      ))}
-    </span>
-  );
-}
-
-/** A live-ish dot. Decorative — the pulse says "in progress", nothing more. */
-function LiveDot({ colour = "oklch(65% 0.16 145)" }: { colour?: string }) {
-  return (
-    <span
-      className="inline-block h-[7px] w-[7px] shrink-0 rounded-full"
-      style={{ background: colour, animation: "voxa-pulse 1.5s ease-in-out infinite" }}
-    />
-  );
-}
-
-/**
- * Audio bars.
- *
- * Heights are a deterministic function of index and seed rather than random:
- * a random height per render would flicker, and it would differ between the
- * server render and the first client render.
- */
-function Wave({
-  count,
-  amp,
-  seed,
-  active,
-}: {
-  count: number;
-  amp: number;
-  seed: number;
-  active: boolean;
-}) {
-  return (
-    <div className="flex flex-1 items-end gap-[3px] overflow-hidden" style={{ height: amp + 4 }}>
-      {Array.from({ length: count }, (_, i) => {
-        const height = active ? amp * (0.35 + 0.65 * Math.abs(Math.sin((i + seed) * 1.1))) : 5;
-        return (
-          <span
-            key={i}
-            className="shrink-0 rounded-[2px]"
-            style={{
-              width: 3,
-              height: Math.round(height),
-              transformOrigin: "bottom",
-              background: active ? "oklch(68% 0.13 40)" : "#d9d5cd",
-              animation: active
-                ? `voxa-wave ${(0.7 + (i % 5) * 0.12).toFixed(2)}s ease-in-out infinite`
-                : undefined,
-              animationDelay: active ? `${(i * 0.045).toFixed(2)}s` : undefined,
-            }}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-function Bubble({ who, text, agent }: { who?: string; text: string; agent: boolean }) {
-  return (
-    <div
-      className={cx("flex", agent ? "justify-start" : "justify-end")}
-      style={{ animation: "voxa-rise 400ms ease both" }}
-    >
-      <div
-        className={cx(
-          "max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed",
-          agent
-            ? "rounded-bl-[5px] bg-[#f4f2ee] text-[var(--v-ink)]"
-            : "rounded-br-[5px] bg-[var(--v-ink)] text-[#f2f0ec]",
-        )}
-      >
-        {who && (
-          <div
-            className={cx(
-              "mb-1.5 text-[11px] font-bold uppercase tracking-[0.06em]",
-              agent ? "text-[var(--v-dim)]" : "text-[#8d877e]",
-            )}
-          >
-            {who}
-          </div>
-        )}
-        {text}
-      </div>
-    </div>
-  );
-}
-
-function Section({
-  id,
-  title,
-  lede,
-  children,
-  className,
-}: {
-  id?: string;
-  title?: string;
-  lede?: string;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <section id={id} className={cx("px-6 pb-24 sm:px-10 lg:px-14", className)}>
-      <div className="mx-auto max-w-[1280px]">
-        {title && (
-          <h2 className="max-w-3xl text-balance text-3xl font-bold leading-[1.08] tracking-[-0.03em] sm:text-4xl lg:text-[48px]">
-            {title}
-          </h2>
-        )}
-        {lede && <p className="mt-3 text-lg text-[var(--v-muted)]">{lede}</p>}
-        <div className={cx(title || lede ? "mt-9" : "")}>{children}</div>
-      </div>
-    </section>
-  );
-}
-
-/** Pill button. `tone` picks the two treatments the design uses everywhere. */
-function Pill({
-  href,
-  children,
-  tone = "light",
-  className,
-}: {
-  href: string;
-  children: React.ReactNode;
-  tone?: "dark" | "light" | "cream";
-  className?: string;
-}) {
-  const tones = {
-    dark: "bg-[var(--v-ink)] text-[#f7f6f4] hover:bg-black",
-    light: "bg-white text-[var(--v-ink)] border border-[var(--v-line-strong)] hover:border-[var(--v-ink)]",
-    cream: "bg-[#f2f0ec] text-[var(--v-ink)] hover:bg-white",
-  } as const;
-
-  const inner = (
-    <span
-      className={cx(
-        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-6 py-3.5 text-[15px] font-semibold transition-colors",
-        tones[tone],
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
-
-  // In-page anchors stay anchors; route changes go through the router.
-  return href.startsWith("#") ? <a href={href}>{inner}</a> : <Link href={href}>{inner}</Link>;
-}
-
-const fmt = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-
-/* -------------------------------------------------------------------------
- *  Page
- * ---------------------------------------------------------------------- */
+const WRAP = "mx-auto w-full max-w-6xl px-5 sm:px-8";
+const BUTTON = "inline-flex min-h-12 items-center justify-center gap-2 rounded-full px-6 text-[15px] font-semibold transition-colors";
+const SUN = "bg-[var(--sun)] text-[var(--sun-ink)] hover:bg-[var(--sun-hover)]";
+const H2 = "max-w-2xl text-balance text-3xl font-bold leading-[1.1] tracking-tight sm:text-[42px]";
 
 export function Landing() {
-  const [tick, setTick] = useState(0);
-  const [typed, setTyped] = useState(0);
-  const [voice, setVoice] = useState(2); // Warm Maya — the one the hero shows
-  const [step, setStep] = useState(0);
-  const [topic, setTopic] = useState(0);
-  const [calling, setCalling] = useState(true);
-
-  // Two clocks: a one-second tick that drives every timer and the hero
-  // transcript, and a faster one for the typewriter. Both start only after
-  // mount, so the server render and the first client render agree.
-  useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 1000);
-    const ty = setInterval(() => setTyped((n) => n + 2), 55);
-    return () => {
-      clearInterval(t);
-      clearInterval(ty);
-    };
-  }, []);
-
-  const cyclePos = tick % 12;
-  // Opens on two lines rather than one. The reveal is the point of the card,
-  // but a single bubble above 200px of empty space is what a visitor actually
-  // sees on arrival, and it reads as a card that failed to load.
-  const heroShown = Math.min(HERO_SCRIPT.length, Math.floor(cyclePos / 2) + 2);
-  const activeVoice = VOICES[voice];
-  const activeTopic = TOPICS[topic];
-  const typedLen = step === 0 ? Math.min(BUSINESS_TEXT.length, typed % (BUSINESS_TEXT.length + 40)) : BUSINESS_TEXT.length;
-
-  // No `font-sans` on the root below: that token is the console's system
-  // stack, and setting it would override the Manrope the page wrapper supplies.
   return (
-    <div className="voxa min-h-dvh overflow-x-hidden antialiased">
-      {/* ---- nav ------------------------------------------------------- */}
-      <nav className="sticky top-0 z-50 flex items-center justify-between gap-5 border-b border-[rgba(13,12,11,0.06)] bg-[rgba(247,246,244,0.9)] px-6 py-4 backdrop-blur-md sm:px-10 lg:px-8">
-        <div className="flex min-w-0 items-center gap-7">
-          <Link href="/start" className="flex shrink-0 items-center gap-2.5">
-            <Logo />
-            <span className="whitespace-nowrap text-xl font-extrabold tracking-[-0.03em]">
-              VOXA AI
+    <div className="min-h-screen overflow-x-clip bg-white">
+      <div className="night dawn relative overflow-hidden">
+        <Hills />
+        <header className={`${WRAP} relative flex items-center gap-5 py-5`}>
+          <Link href="/start" className="flex items-center gap-2.5 text-lg font-bold tracking-tight">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--sun)] text-[var(--sun-ink)]">
+              <AudioLines aria-hidden className="h-5 w-5" />
             </span>
+            Voxa
           </Link>
-          <div className="hidden items-center gap-4 text-sm font-medium text-[var(--v-body)] lg:flex">
-            {[
-              ["Product", "#product"],
-              ["How it works", "#how"],
-              ["Use cases", "#usecases"],
-              ["Pricing", "#pricing"],
-              ["Resources", "#trust"],
-            ].map(([label, href]) => (
-              <a key={href} href={href} className="whitespace-nowrap hover:text-black">
-                {label}
-              </a>
-            ))}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2.5">
-          <a
-            href="#demo"
-            className="hidden whitespace-nowrap rounded-full border border-[var(--v-line-strong)] bg-white px-5 py-2.5 text-sm font-semibold transition-colors hover:border-[var(--v-ink)] sm:inline-block"
-          >
-            See a sample call
-          </a>
-          <Link
-            href={SIGNUP}
-            className="whitespace-nowrap rounded-full bg-[var(--v-ink)] px-5 py-2.5 text-sm font-semibold text-[#f7f6f4] transition-colors hover:bg-black"
-          >
-            Create your AI →
-          </Link>
-        </div>
-      </nav>
-
-      {/* ---- hero ------------------------------------------------------ */}
-      <section className="px-6 pb-14 pt-16 sm:px-10 lg:px-14 lg:pt-20">
-        <div className="mx-auto grid max-w-[1280px] items-center gap-14 lg:grid-cols-[1.05fr_0.95fr]">
-          <div>
-            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-[rgba(13,12,11,0.1)] bg-white px-3.5 py-[7px] text-[13px] font-semibold text-[var(--v-body)]">
-              <LiveDot />
-              No developer required
-            </div>
-            <h1 className="text-balance text-[44px] font-bold leading-[1.02] tracking-[-0.035em] sm:text-6xl lg:text-[72px]">
-              Give your business
-              <br />
-              an AI employee.
-            </h1>
-            <p className="mt-5 max-w-[500px] text-pretty text-xl leading-[1.5] text-[var(--v-body)]">
-              Create your own AI calling agent in minutes. Describe your business, listen to it
-              talk, let it call your phone. That&apos;s the whole setup.
-            </p>
-            <p className="mt-3.5 text-base text-[var(--v-muted)]">
-              Free to use. <strong className="text-[var(--v-ink)]">+91 numbers only</strong>; browser
-              calls work from anywhere. Calls to your customers start once we have approved your
-              workspace.
-            </p>
-            <div className="mt-7 flex flex-wrap gap-3">
-              <Pill href={SIGNUP} tone="dark">
-                Create my AI agent →
-              </Pill>
-              <Pill href="#demo">See a sample call</Pill>
-            </div>
-          </div>
-
-          {/* live call card */}
-          <div className="relative overflow-hidden rounded-[26px] border border-[var(--v-line)] bg-white p-6 shadow-[0_30px_70px_rgba(13,12,11,0.10)]">
-            <div
-              className="pointer-events-none absolute -right-[70px] -top-[90px] h-[260px] w-[260px] rounded-full"
-              style={{
-                background:
-                  "radial-gradient(circle at 40% 40%, oklch(82% 0.11 40 / 0.4), oklch(74% 0.12 300 / 0.22) 55%, transparent 72%)",
-              }}
-            />
-            <div className="relative mb-5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="voxa-orb h-11 w-11 shrink-0" style={{ backgroundImage: ORBS.warm }} />
-                <div>
-                  <div className="text-[15px] font-bold">Maya · Front desk</div>
-                  <div className="text-xs text-[var(--v-muted)]">Smile Dental Clinic</div>
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[oklch(52%_0.14_145)]">
-                  <LiveDot />
-                  Sample call
-                </div>
-                <div className="text-xs tabular-nums text-[var(--v-dim)]">{fmt(120 + cyclePos)}</div>
-              </div>
-            </div>
-
-            <div className="relative flex min-h-[260px] flex-col gap-3">
-              {HERO_SCRIPT.slice(0, heroShown).map((line) => (
-                <Bubble key={line.text} who={line.who} text={line.text} agent={line.agent} />
-              ))}
-            </div>
-
-            <div className="relative mt-5 flex items-center gap-3.5 border-t border-[var(--v-line)] pt-4">
-              <Wave count={30} amp={26} seed={tick} active />
-              <span className="whitespace-nowrap text-xs text-[var(--v-muted)]">English · Hindi</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ---- two products ---------------------------------------------- */}
-      <section id="products" className="px-6 pb-10 sm:px-10 lg:px-14">
-        <div className="mx-auto grid max-w-[1280px] gap-5 lg:grid-cols-2">
-          {PRODUCTS.map((p) => (
-            <div key={p.name} className="rounded-[22px] border border-[var(--v-line)] bg-white p-8">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-2xl font-bold tracking-[-0.02em]">{p.name}</h2>
-                <span className="rounded-full px-3 py-1 text-xs font-bold" style={tag(p.hue)}>
-                  {p.status}
-                </span>
-              </div>
-              <p className="mt-3 text-pretty leading-relaxed text-[var(--v-muted)]">{p.desc}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* ---- before / after -------------------------------------------- */}
-      <Section
-        title="Stop hiring developers to build a phone agent."
-        lede="VOXA lets you create one yourself — in an afternoon, not a quarter."
-        className="pt-14"
-      >
-        <div className="grid gap-5 lg:grid-cols-2">
-          <div className="rounded-[22px] bg-[var(--v-surface-4)] p-8">
-            <div className="mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[var(--v-dim)]">
-              Before VOXA
-            </div>
-            <div className="flex flex-col gap-2.5">
-              {BEFORE_STEPS.map((s) => (
-                <div
-                  key={s.label}
-                  className="flex items-center gap-3 rounded-xl border border-dashed border-[rgba(13,12,11,0.18)] bg-white/55 px-4 py-3 text-[15px] text-[var(--v-muted)]"
-                >
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b9b2a8]" />
-                  <span className="min-w-0">{s.label}</span>
-                  <span className="ml-auto whitespace-nowrap text-xs text-[var(--v-dim)]">
-                    {s.cost}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="relative overflow-hidden rounded-[22px] bg-[var(--v-ink)] p-8 text-[#f2f0ec]">
-            <div
-              className="pointer-events-none absolute -bottom-[120px] -right-20 h-[320px] w-[320px] rounded-full"
-              style={{ background: "radial-gradient(circle, oklch(72% 0.14 40 / 0.35), transparent 70%)" }}
-            />
-            <div className="relative mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[#8d877e]">
-              With VOXA
-            </div>
-            <div className="relative flex flex-col gap-2.5">
-              {AFTER_STEPS.map((s, i) => (
-                <div
-                  key={s.label}
-                  className="flex items-center gap-3 rounded-xl bg-white/[0.07] px-4 py-3 text-[15px] font-medium"
-                >
-                  <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-white/[0.12] text-[11px] font-bold">
-                    {i + 1}
-                  </span>
-                  <span className="min-w-0">{s.label}</span>
-                  <span className="ml-auto whitespace-nowrap text-xs text-[#b3ada3]">{s.time}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- try before you buy ---------------------------------------- */}
-      <section id="demo" className="px-6 pb-24 sm:px-10 lg:px-14">
-        <div className="mx-auto max-w-[1280px] rounded-[26px] bg-[var(--v-surface-2)] p-6 sm:p-10">
-          <h2 className="text-balance text-3xl font-bold leading-[1.08] tracking-[-0.03em] sm:text-4xl lg:text-[48px]">
-            See how one handles a call.
-          </h2>
-          <p className="mt-3 text-lg text-[var(--v-muted)]">
-            Pick a voice and read how it handles a real call — then build your own and talk to it
-            for real.
-          </p>
-
-          <div className="mt-9 grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-            <div className="flex flex-col gap-2.5">
-              {VOICES.map((v, i) => (
-                <button
-                  key={v.name}
-                  onClick={() => {
-                    setVoice(i);
-                    setCalling(true);
-                  }}
-                  className={cx(
-                    "flex items-center gap-3.5 rounded-2xl px-4 py-4 text-left transition-all",
-                    i === voice
-                      ? "border border-[rgba(13,12,11,0.14)] bg-white shadow-[0_6px_18px_rgba(13,12,11,0.07)]"
-                      : "border border-[rgba(13,12,11,0.1)] bg-transparent hover:bg-white/50",
-                  )}
-                >
-                  <span
-                    className="voxa-orb h-[38px] w-[38px] shrink-0"
-                    style={{ backgroundImage: v.orb }}
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-base font-bold">{v.name}</span>
-                    <span className="block text-[13px] text-[var(--v-muted)]">{v.role}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="grid min-w-0 gap-5 rounded-[20px] border border-[var(--v-line)] bg-white p-6 sm:p-7">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5">
-                  <span
-                    className="voxa-orb h-14 w-14 shrink-0"
-                    style={{ backgroundImage: activeVoice.orb, animation: "voxa-floaty 7s ease-in-out infinite" }}
-                  />
-                  <div>
-                    <div className="text-[22px] font-bold tracking-[-0.02em]">{activeVoice.name}</div>
-                    <div className="text-sm text-[var(--v-muted)]">
-                      {activeVoice.role} · {activeVoice.langs}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setCalling((c) => !c)}
-                  className={cx(
-                    "whitespace-nowrap rounded-full border px-6 py-3 text-sm font-semibold transition-colors",
-                    calling
-                      ? "border-[var(--v-line-strong)] bg-white text-[var(--v-ink)]"
-                      : "border-[var(--v-ink)] bg-[var(--v-ink)] text-[#f7f6f4]",
-                  )}
-                >
-                  {calling ? "Pause" : "Play"}
-                </button>
-              </div>
-
-              <div className="flex items-center gap-4 rounded-2xl bg-[var(--v-surface-3)] px-4 py-4">
-                <Wave count={38} amp={30} seed={voice * 3} active={calling} />
-                <span className="whitespace-nowrap text-[13px] tabular-nums text-[var(--v-muted)]">
-                  {fmt(calling ? tick % 180 : 0)}
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-2.5">
-                {activeVoice.script.map((line) => (
-                  <Bubble key={line.text} text={line.text} agent={line.agent} />
-                ))}
-              </div>
-
-              <div className="flex flex-wrap gap-5 border-t border-[rgba(13,12,11,0.07)] pt-4">
-                {activeVoice.traits.map((t) => (
-                  <div key={t.label} className="min-w-0">
-                    <div className="text-[11px] uppercase tracking-[0.07em] text-[var(--v-dim)]">
-                      {t.label}
-                    </div>
-                    <div className="text-sm font-semibold">{t.value}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ---- industries ------------------------------------------------- */}
-      <Section
-        id="product"
-        title="What would your AI employee do for you?"
-        lede="Same product. Trained on your business, in your words."
-      >
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          {INDUSTRIES.map((i) => (
-            <div
-              key={i.title}
-              className="rounded-[18px] border border-[var(--v-line)] bg-white p-6 transition-all hover:-translate-y-[3px] hover:border-[rgba(13,12,11,0.3)]"
-            >
-              <div className="mb-4 h-9 w-9 rounded-full" style={swatch(i.g)} />
-              <div className="mb-2 text-[17px] font-bold">{i.title}</div>
-              <div className="text-sm leading-relaxed text-[var(--v-muted)]">{i.desc}</div>
-            </div>
-          ))}
-        </div>
-        <div className="mt-8">
-          <Pill href={SIGNUP} tone="dark">
-            Create my AI employee →
-          </Pill>
-        </div>
-      </Section>
-
-      {/* ---- how it works ----------------------------------------------- */}
-      <Section
-        id="how"
-        title="Four steps. No technical words."
-        lede="Describe → try → make it yours → let it work."
-      >
-        <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
-          <div className="flex flex-col gap-2.5">
-            {STEPS.map((s, i) => (
-              <button
-                key={s.title}
-                onClick={() => setStep(i)}
-                className={cx(
-                  "flex items-start gap-3.5 rounded-2xl p-4 text-left transition-all",
-                  i === step
-                    ? "border border-[rgba(13,12,11,0.14)] bg-white shadow-[0_6px_18px_rgba(13,12,11,0.07)]"
-                    : "border border-[rgba(13,12,11,0.09)] bg-transparent hover:bg-white/50",
-                )}
-              >
-                <span
-                  className={cx(
-                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-bold",
-                    i === step ? "bg-[var(--v-ink)] text-[#f7f6f4]" : "bg-[#e7e3dc] text-[var(--v-muted)]",
-                  )}
-                >
-                  {i + 1}
-                </span>
-                <span className="min-w-0">
-                  <span className="mb-1 block text-base font-bold">{s.title}</span>
-                  <span className="block text-[13px] leading-[1.5] text-[var(--v-muted)]">{s.sub}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-
-          <div className="min-w-0 rounded-[22px] bg-[var(--v-surface-2)] p-5 sm:p-7">
-            {step === 0 && (
-              <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                <div className="mb-3 text-sm font-bold">Tell us about your business</div>
-                <div className="min-h-[150px] rounded-xl border border-[rgba(13,12,11,0.12)] bg-[var(--v-surface-3)] p-4 text-[15px] leading-[1.65] text-[var(--v-body)]">
-                  {BUSINESS_TEXT.slice(0, typedLen)}
-                  <span
-                    className="ml-0.5 inline-block h-[17px] w-0.5 align-[-3px] bg-[var(--v-ink)]"
-                    style={{ animation: "voxa-pulse 1s steps(1) infinite" }}
-                  />
-                </div>
-                <div className="mt-4 flex flex-wrap items-center gap-3">
-                  <span className="rounded-full bg-[var(--v-ink)] px-6 py-3 text-sm font-semibold text-[#f7f6f4]">
-                    Build my agent
-                  </span>
-                  <span className="text-[13px] text-[var(--v-muted)]">
-                    Plain English is enough — no forms, no scripts to write.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {step === 1 && (
-              <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                <div className="mb-1.5 text-sm font-bold">Your agent is ready. Want to hear it?</div>
-                <div className="mb-5 text-sm text-[var(--v-muted)]">
-                  Verify your number, and VOXA will call you.
-                </div>
-                <div className="mb-5 flex flex-wrap gap-2.5">
-                  <div className="min-w-[220px] flex-1 rounded-full border border-[rgba(13,12,11,0.12)] bg-[var(--v-surface-3)] px-5 py-3 text-[15px] text-[var(--v-body)]">
-                    +91 98•••• ••42
-                  </div>
-                  <span className="whitespace-nowrap rounded-full bg-[var(--v-ink)] px-7 py-3 text-sm font-semibold text-[#f7f6f4]">
-                    Call me
-                  </span>
-                </div>
-                <div className="flex items-center gap-3.5 rounded-2xl bg-[var(--v-surface-3)] p-4">
-                  <span className="voxa-orb h-10 w-10 shrink-0" style={{ backgroundImage: ORBS.warm }} />
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold">
-                      &ldquo;Smile Dental Clinic, this is Maya. How can I help you today?&rdquo;
-                    </div>
-                    <div className="mt-1 text-xs text-[var(--v-dim)]">
-                      Sample greeting generated from your description
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {step === 2 && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                  <div className="mb-3.5 text-sm font-bold">Give it your documents</div>
-                  {DOCUMENTS.map((n) => (
-                    <div
-                      key={n.value}
-                      className={cx(
-                        "mb-2 flex items-center justify-between gap-2.5 rounded-xl px-4 py-3 text-sm",
-                        n.chosen
-                          ? "border border-[var(--v-ink)] font-semibold"
-                          : "border border-[rgba(13,12,11,0.12)] text-[var(--v-muted)]",
-                      )}
-                    >
-                      <span className="tabular-nums">{n.value}</span>
-                      <span className="text-xs text-[var(--v-muted)]">{n.kind}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                  <div className="mb-3.5 text-sm font-bold">Choose how it sounds</div>
-                  {CONTROLS.slice(0, 4).map((c) => (
-                    <div
-                      key={c.title}
-                      className="mb-2 flex items-center justify-between gap-2.5 rounded-xl border border-[rgba(13,12,11,0.12)] px-4 py-3 text-sm"
-                    >
-                      <span className="text-[var(--v-muted)]">{c.title}</span>
-                      <span className="font-semibold">{c.value}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {step === 3 && (
-              <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-sm font-bold">Your AI employee is on duty</div>
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[oklch(52%_0.14_145)]">
-                    <LiveDot />Sample data
-                  </div>
-                </div>
-                <div className="mb-4 grid grid-cols-3 gap-3">
-                  {DUTY_STATS.map((d) => (
-                    <div key={d.label} className="min-w-0 rounded-xl bg-[var(--v-surface-3)] p-3.5">
-                      <div className="text-[11px] text-[var(--v-dim)]">{d.label}</div>
-                      <div className="text-xl font-extrabold tracking-[-0.02em]">{d.value}</div>
-                    </div>
-                  ))}
-                </div>
-                <div
-                  className="flex h-[110px] items-center justify-center rounded-xl px-2 text-center font-mono text-[11px] text-[var(--v-dim)]"
-                  style={{
-                    background:
-                      "repeating-linear-gradient(135deg, #f4f2ee, #f4f2ee 8px, #eceae4 8px, #eceae4 16px)",
-                  }}
-                >
-                  calls answered this week
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- training ---------------------------------------------------- */}
-      <Section
-        title="Teach your AI employee about your business."
-        lede="It reads like an onboarding checklist for a new hire — because that's exactly what it is."
-      >
-        <div className="grid gap-5 rounded-[24px] bg-[var(--v-surface-2)] p-5 sm:p-6 lg:grid-cols-[300px_minmax(0,1fr)]">
-          <div className="flex flex-col gap-1.5">
-            {TOPICS.map((t, i) => (
-              <button
-                key={t.title}
-                onClick={() => setTopic(i)}
-                className={cx(
-                  "rounded-[13px] px-4 py-3.5 text-left text-[15px] transition-all",
-                  i === topic
-                    ? "border border-[rgba(13,12,11,0.12)] bg-white font-bold text-[var(--v-ink)]"
-                    : "border border-transparent bg-transparent font-medium text-[var(--v-muted)] hover:text-[var(--v-ink)]",
-                )}
-              >
-                {t.title}
-              </button>
-            ))}
-          </div>
-
-          <div className="min-w-0 rounded-[18px] border border-[var(--v-line)] bg-white p-6 sm:p-7">
-            <div className="text-2xl font-bold tracking-[-0.02em]">{activeTopic.title}</div>
-            <div className="mt-2 text-[15px] text-[var(--v-muted)]">{activeTopic.prompt}</div>
-            <div className="mt-6 rounded-2xl border border-[var(--v-line)] bg-[var(--v-surface-3)] p-5 text-[15px] leading-[1.65] text-[var(--v-body)]">
-              {activeTopic.example}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {activeTopic.chips.map((c) => (
-                <span
-                  key={c}
-                  className="rounded-full border border-[rgba(13,12,11,0.12)] bg-[var(--v-surface-3)] px-3.5 py-[7px] text-[13px] font-semibold text-[var(--v-body)]"
-                >
-                  {c}
-                </span>
-              ))}
-            </div>
-            <div className="mt-5 flex items-start gap-3 rounded-xl bg-[#f4f2ee] p-4">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[var(--v-dim)] text-xs font-bold text-[var(--v-muted)]">
-                ?
-              </span>
-              <div className="text-sm leading-relaxed text-[var(--v-muted)]">
-                <strong className="text-[var(--v-ink)]">What does this mean?</strong>{" "}
-                {activeTopic.explain}
-              </div>
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- CRM --------------------------------------------------------- */}
-      <Section
-        title="Every call becomes a customer record."
-        lede="Your AI doesn't just answer calls. It remembers your customers."
-      >
-        <div className="grid gap-5 rounded-[24px] bg-[var(--v-surface-2)] p-5 sm:p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-          <div className="overflow-hidden rounded-2xl border border-[var(--v-line)] bg-white">
-            <div className="border-b border-[rgba(13,12,11,0.07)] px-5 py-4 text-sm font-bold">
-              Today&apos;s callers <span className="font-medium text-[var(--v-dim)]">(sample data)</span>
-            </div>
-            {CRM_ROWS.map((r, i) => (
-              <div
-                key={r.name}
-                className={cx(
-                  "flex items-center justify-between gap-3.5 px-5 py-4",
-                  i < CRM_ROWS.length - 1 && "border-b border-[rgba(13,12,11,0.06)]",
-                  i === 0 && "bg-[var(--v-surface-3)]",
-                )}
-              >
-                <div className="min-w-0">
-                  <div className="truncate text-[15px] font-bold">{r.name}</div>
-                  <div className="truncate text-[13px] text-[var(--v-muted)]">{r.want}</div>
-                </div>
-                <div className="flex shrink-0 items-center gap-3.5">
-                  <span
-                    className="whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold"
-                    style={tag(r.hue)}
-                  >
-                    {r.status}
-                  </span>
-                  <span className="whitespace-nowrap text-xs text-[var(--v-dim)]">{r.time}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="min-w-0 rounded-2xl border border-[var(--v-line)] bg-white p-6">
-            <div className="mb-5 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xl font-bold tracking-[-0.02em]">Rahul Sharma</div>
-                <div className="text-[13px] text-[var(--v-muted)]">+91 98•••• ••17 · 4 min 12 sec</div>
-              </div>
-              <span
-                className="whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
-                style={tag(40)}
-              >
-                Hot lead
-              </span>
-            </div>
-            <div className="flex flex-col gap-4">
-              {RECORD_FIELDS.map((f) => (
-                <div key={f.label}>
-                  <div className="mb-1 text-[11px] uppercase tracking-[0.07em] text-[var(--v-dim)]">
-                    {f.label}
-                  </div>
-                  <div className="text-[15px] leading-relaxed">{f.value}</div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-6 flex flex-wrap gap-2.5">
-              <span className="rounded-full bg-[var(--v-ink)] px-5 py-2.5 text-[13px] font-semibold text-[#f7f6f4]">
-                Follow up tomorrow
-              </span>
-              <span className="rounded-full border border-[var(--v-line-strong)] px-5 py-2.5 text-[13px] font-semibold">
-                Read transcript
-              </span>
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- monitoring + control --------------------------------------- */}
-      <Section
-        title="Your AI. Your rules."
-        lede="Watch it work in real time, and change anything about it without asking anyone."
-      >
-        <div className="grid gap-5 lg:grid-cols-2">
-          <div className="rounded-[22px] bg-[var(--v-ink)] p-7 text-[#f2f0ec]">
-            <div className="mb-5 flex items-center justify-between gap-3">
-              <div className="text-lg font-bold">Live calls</div>
-              <div className="inline-flex items-center gap-1.5 text-[13px] text-[#b3ada3]">
-                <LiveDot colour="oklch(70% 0.16 145)" />Sample data
-              </div>
-            </div>
-            <div className="flex flex-col gap-2.5">
-              {LIVE_CALLS.map((c) => (
-                <div
-                  key={c.caller}
-                  className="flex items-center justify-between gap-3.5 rounded-2xl bg-white/[0.06] px-4 py-4"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-[15px] font-semibold">{c.caller}</div>
-                    <div className="truncate text-xs text-[#b3ada3]">{c.agent}</div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-3.5">
-                    <span className="text-xs tabular-nums text-[#b3ada3]">{c.duration}</span>
-                    <span className="whitespace-nowrap rounded-full bg-white/[0.12] px-3 py-1 text-xs font-semibold">
-                      {c.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-5 border-t border-white/[0.12] pt-4 text-sm leading-relaxed text-[#b3ada3]">
-              Open any call to read the live transcript, watch the cost as it accrues, or hang up
-              from the browser.
-            </div>
-          </div>
-
-          <div className="rounded-[22px] border border-[var(--v-line)] bg-white p-7">
-            <div className="mb-5 text-lg font-bold">Control center</div>
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              {CONTROLS.map((c) => (
-                <div
-                  key={c.title}
-                  className="min-w-0 rounded-2xl border border-[var(--v-line)] p-4"
-                >
-                  <div className="mb-1 text-sm font-bold">{c.title}</div>
-                  <div className="mb-2.5 text-[13px] leading-[1.5] text-[var(--v-muted)]">{c.help}</div>
-                  <div className="inline-block rounded-full bg-[#f4f2ee] px-3 py-1 text-[13px] font-semibold">
-                    {c.value}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- use cases --------------------------------------------------- */}
-      <Section id="usecases" title="Where it helps.">
-        <div className="grid gap-px overflow-hidden rounded-[22px] border border-[rgba(13,12,11,0.1)] bg-[rgba(13,12,11,0.1)] sm:grid-cols-2 lg:grid-cols-3">
-          {USE_CASES.map((u) => (
-            <div key={u.title} className="bg-[var(--v-bg)] px-7 py-8">
-              <div className="mb-4 h-9 w-9 rounded-full" style={swatch(u.g)} />
-              <div className="mb-2 text-[19px] font-bold">{u.title}</div>
-              <div className="text-[15px] leading-relaxed text-[var(--v-muted)]">{u.desc}</div>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      {/* ---- pricing ----------------------------------------------------- */}
-      <Section
-        id="pricing"
-        title="An AI employee costs less than you think."
-        lede="No developer, no setup fee, no maintenance contract. It is free to use."
-      >
-        <div className="grid gap-5 lg:grid-cols-2">
-          <div className="rounded-[22px] bg-[var(--v-surface-4)] p-8">
-            <div className="mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[var(--v-dim)]">
-              Custom-built agent
-            </div>
-            <div className="flex flex-col gap-3">
-              {TRAD_COSTS.map((c) => (
-                <div
-                  key={c.label}
-                  className="flex justify-between gap-3 border-b border-dashed border-[rgba(13,12,11,0.14)] pb-3 text-[15px] text-[var(--v-muted)]"
-                >
-                  <span>{c.label}</span>
-                  <span className="whitespace-nowrap">{c.value}</span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-5 text-[15px] leading-relaxed text-[var(--v-muted)]">
-              And a developer on call every time you want to change a greeting.
-            </div>
-          </div>
-
-          <div className="relative overflow-hidden rounded-[22px] bg-[var(--v-ink)] p-8 text-[#f2f0ec]">
-            <div
-              className="pointer-events-none absolute -right-[70px] -top-[110px] h-[300px] w-[300px] rounded-full"
-              style={{ background: "radial-gradient(circle, oklch(74% 0.13 40 / 0.35), transparent 70%)" }}
-            />
-            <div className="relative">
-              <div className="mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[#8d877e]">
-                Voxa
-              </div>
-              <div className="text-[62px] font-extrabold leading-none tracking-[-0.04em]">
-                Free
-              </div>
-              <div className="mb-6 mt-3 text-[15px] text-[#b3ada3]">
-                No card needed.
-              </div>
-              <div className="mb-7 flex flex-col gap-2.5">
-                {INCLUDED.map((i) => (
-                  <div key={i} className="flex items-center gap-2.5 text-[15px]">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ background: "oklch(74% 0.13 40)" }}
-                    />
-                    {i}
-                  </div>
-                ))}
-              </div>
-              <Link
-                href={SIGNUP}
-                className="block rounded-full bg-[#f2f0ec] py-4 text-center font-bold text-[var(--v-ink)] transition-colors hover:bg-white"
-              >
-                Create my AI employee →
-              </Link>
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      {/* ---- trust ------------------------------------------------------- */}
-      <Section
-        id="trust"
-        title="It's answering your phone. It should be safe."
-        lede="Everything below runs by default — nothing to configure."
-      >
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {TRUST_ITEMS.map((t) => (
-            <div key={t.title} className="rounded-[18px] border border-[var(--v-line)] bg-white p-6">
-              <div className="mb-4 h-2.5 w-2.5 rounded-full" style={{ background: t.c }} />
-              <div className="mb-2 text-[17px] font-bold">{t.title}</div>
-              <div className="text-sm leading-relaxed text-[var(--v-muted)]">{t.desc}</div>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      {/* ---- final CTA --------------------------------------------------- */}
-      <section className="px-6 pb-[90px] sm:px-10 lg:px-14">
-        <div className="relative mx-auto max-w-[1280px] overflow-hidden rounded-[26px] bg-[var(--v-surface-2)] px-6 py-20 text-center sm:px-12">
-          <div
-            className="pointer-events-none absolute -top-40 left-1/2 h-[480px] w-[480px] -translate-x-1/2 rounded-full blur-[6px]"
-            style={{
-              background:
-                "radial-gradient(circle at 40% 40%, oklch(82% 0.12 40 / 0.5), oklch(74% 0.13 300 / 0.26) 55%, transparent 72%)",
-              animation: "voxa-floaty 12s ease-in-out infinite",
-            }}
-          />
-          <h2 className="relative text-balance text-4xl font-bold leading-[1.06] tracking-[-0.035em] sm:text-5xl lg:text-[52px]">
-            Your business is ready for its
-            <br />
-            first AI employee.
-          </h2>
-          <p className="relative mt-4 text-lg text-[var(--v-body)]">
-            Create one. Train it. Let it call you.
-          </p>
-          <div className="relative mt-8 flex flex-wrap justify-center gap-3">
-            <Pill href={SIGNUP} tone="dark">
-              Create my AI employee →
-            </Pill>
-            <Pill href="#demo">See a sample call</Pill>
-          </div>
-          <div className="relative mt-5 text-sm text-[#8d877e]">No developer required.</div>
-        </div>
-      </section>
-
-      {/* ---- footer ------------------------------------------------------ */}
-      <footer className="border-t border-[rgba(13,12,11,0.1)] px-6 pb-14 pt-12 sm:px-10 lg:px-14">
-        <div className="mx-auto flex max-w-[1280px] flex-wrap items-start justify-between gap-7">
-          <div>
-            <div className="mb-3 flex items-center gap-2.5">
-              <Logo size={16} />
-              <span className="text-[17px] font-extrabold tracking-[-0.03em]">VOXA AI</span>
-            </div>
-            <p className="max-w-[250px] text-[13px] leading-relaxed text-[#8d877e]">
-              An AI employee for your business. Create it, train it, let it call you — no
-              developer required.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-x-7 gap-y-2.5 text-sm text-[var(--v-muted)]">
-            {FOOTER_LINKS.map(([label, href]) => (
-              <a key={href} href={href} className="hover:text-black">
-                {label}
-              </a>
-            ))}
-            <Link href="/legal/terms" className="hover:text-black">
-              Terms
-            </Link>
-            <Link href="/legal/privacy" className="hover:text-black">
-              Privacy
-            </Link>
-            <Link href="/sign-in" className="hover:text-black">
+          <nav aria-label="Main" className="ml-auto flex items-center gap-6 text-[15px] font-medium">
+            <a href="#assistant" className="hidden hover:underline md:block">Your assistant</a>
+            <a href="#business" className="hidden hover:underline md:block">For business</a>
+            <Link href="/sign-in" className="rounded-full border border-[var(--border-strong)] px-5 py-2.5 hover:bg-white/10">
               Sign in
             </Link>
+          </nav>
+        </header>
+
+        <div className={`${WRAP} relative grid items-center gap-12 pb-16 pt-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:pb-0 lg:pt-10`}>
+          <div className="lg:pb-24">
+            <h1 className="text-balance text-[42px] font-extrabold leading-[1.04] tracking-tight sm:text-6xl">
+              Your assistant is a phone call away
+            </h1>
+            <p className="mt-6 max-w-lg text-lg leading-relaxed text-[var(--text-muted)]">
+              Call it and talk, in Hindi, English or a mix. It takes notes, keeps your tasks, and rings you when it’s time.
+            </p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <Link href={SIGNUP} className={`${BUTTON} ${SUN}`}>
+                <Phone aria-hidden className="h-4 w-4" /> Get your assistant
+              </Link>
+              <a href="#business" className={`${BUTTON} border border-[var(--border-strong)] hover:bg-white/10`}>
+                I run a business
+              </a>
+            </div>
+          </div>
+          <WakeUpPhone />
+        </div>
+      </div>
+
+      <section id="assistant" className="scroll-mt-4 py-20 sm:py-24">
+        <div className={WRAP}>
+          <h2 className={H2}>It’s with you from the first alarm to lights out</h2>
+          <ol className="mt-12 grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-5">
+            {DAY.map(({ at, Icon, title, body }) => (
+              <li key={at} className="border-t-2 border-[var(--sun)] pt-5">
+                <span className="flex items-center gap-2 text-sm font-semibold tabular-nums text-[var(--accent)]">
+                  <Icon aria-hidden className="h-[18px] w-[18px]" /> {at}
+                </span>
+                <h3 className="mt-3 text-lg font-bold tracking-tight">{title}</h3>
+                <p className="mt-1.5 text-[15px] leading-relaxed text-[var(--text-muted)]">{body}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      <section className="bg-[var(--sun)] py-20 text-[var(--sun-ink)] sm:py-24">
+        <div className={`${WRAP} grid items-center gap-12 lg:grid-cols-2`}>
+          <div>
+            <h2 className={H2}>Just say it the way you’d say it to a person</h2>
+            <p className="mt-5 max-w-md text-lg leading-relaxed">
+              No app to learn and no commands to remember. Mix Hindi and English if that is how you talk.
+            </p>
+            <p className="mt-5 flex max-w-md items-start gap-2.5 text-[15px] leading-relaxed">
+              <Check aria-hidden className="mt-1 h-4 w-4 shrink-0" />
+              When you call, it asks for your PIN before it opens your notes, tasks and reminders.
+            </p>
+          </div>
+          <Talk
+            lines={[
+              ["you", "Kal subah saat baje yaad dilana, Papa ki dawai leni hai."],
+              ["voxa", "Theek hai. Kal subah 7 baje aapko call aayega: Papa ki dawai."],
+              ["you", "Aur note kar lo, plumber ka kaam Saturday ko."],
+              ["voxa", "Note kar liya. Aur kuch?"],
+            ]}
+          />
+        </div>
+      </section>
+
+      <section id="business" className="scroll-mt-4 py-20 sm:py-24">
+        <div className={WRAP}>
+          <h2 className={H2}>Run a business? Build a phone agent that knows it</h2>
+          <p className="mt-5 max-w-2xl text-lg leading-relaxed text-[var(--text-muted)]">
+            Describe what you do, add your prices, and try it on your own phone straight away. For calls with customers,
+            your workspace needs our approval and a phone number of its own.
+          </p>
+          <div className="mt-12 grid gap-12 lg:grid-cols-2 lg:items-center">
+            <div className="rounded-3xl bg-[var(--accent)] p-5 sm:p-8">
+              <Talk
+                lines={[
+                  ["you", "Hi, do you export cotton bedsheets to Germany?"],
+                  ["voxa", "Yes, we do. Is this for retail or for hotels, and roughly how many sets?"],
+                  ["you", "Hotels. Around 500 sets. Can I get a sample first?"],
+                  ["voxa", "Of course. Which address should the sample go to?"],
+                ]}
+                caller="Buyer"
+                agent="Your agent"
+              />
+            </div>
+            <ul className="space-y-8">
+              {BUSINESS.map(({ Icon, title, body }) => (
+                <li key={title} className="flex gap-5">
+                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <Icon aria-hidden className="h-[22px] w-[22px]" />
+                  </span>
+                  <div>
+                    <h3 className="text-lg font-bold tracking-tight">{title}</h3>
+                    <p className="mt-1 leading-relaxed text-[var(--text-muted)]">{body}</p>
+                  </div>
+                </li>
+              ))}
+              <li>
+                <Link
+                  href={SIGNUP}
+                  className={`${BUTTON} bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]`}
+                >
+                  Build an agent
+                </Link>
+              </li>
+            </ul>
           </div>
         </div>
-        <div className="mx-auto mt-10 max-w-[1280px] border-t border-[rgba(13,12,11,0.08)] pt-5 text-[13px] text-[var(--v-dim)]">
-          © 2026 VOXA AI. All rights reserved.
+      </section>
+
+      <section className="border-t py-20 sm:py-24">
+        <div className={WRAP}>
+          <h2 className={H2}>It speaks your language</h2>
+          <ul className="mt-10 flex flex-wrap gap-x-10 gap-y-7">
+            {LANGUAGES.map(([native, name]) => (
+              <li key={name}>
+                <span className="block text-2xl font-bold sm:text-3xl">{native}</span>
+                <span className="text-sm text-[var(--text-muted)]">{name}</span>
+              </li>
+            ))}
+          </ul>
         </div>
-      </footer>
+      </section>
+
+      <div className="night dawn">
+        <section className={`${WRAP} py-20 sm:py-24`}>
+          <h2 className={H2}>Your first call is about five minutes away</h2>
+          <ol className="mt-12 grid gap-8 md:grid-cols-3">
+            {START.map(({ title, body }, i) => (
+              <li key={title}>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-white/15 font-bold">{i + 1}</span>
+                <h3 className="mt-4 text-lg font-bold tracking-tight">{title}</h3>
+                <p className="mt-1.5 leading-relaxed text-[var(--text-muted)]">{body}</p>
+              </li>
+            ))}
+          </ol>
+          <Link href={SIGNUP} className={`${BUTTON} ${SUN} mt-12`}>Get your assistant</Link>
+        </section>
+        <footer className="border-t">
+          <div className={`${WRAP} flex flex-wrap items-center gap-x-8 gap-y-3 py-7 text-sm text-[var(--text-muted)]`}>
+            <span className="mr-auto font-semibold text-white">Voxa AI</span>
+            <Link href="/legal/privacy" className="hover:underline">Privacy</Link>
+            <Link href="/legal/terms" className="hover:underline">Terms</Link>
+            <Link href="/sign-in" className="hover:underline">Sign in</Link>
+          </div>
+        </footer>
+      </div>
     </div>
+  );
+}
+
+/** The sun coming up behind the hills: the wake-up call on the phone in front of it. */
+function Hills() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 1440 420"
+      preserveAspectRatio="xMidYMax slice"
+      className="absolute inset-x-0 bottom-0 h-[420px] w-full"
+    >
+      <defs>
+        <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#ffd06a" />
+          <stop offset="1" stopColor="#ff9a2e" />
+        </linearGradient>
+      </defs>
+      <circle cx="1050" cy="250" r="225" fill="url(#sun)" />
+      <path d="M0 300C210 220 380 250 560 292s330 18 520-42 280-20 360 22v148H0z" fill="#16706c" />
+      <path d="M0 356c180-58 350-40 540-8s380 26 560-26 270-22 340 4v94H0z" fill="#0d565a" />
+      <path d="M0 396c260-34 470-18 720-8s480-6 720-30v62H0z" fill="#083f43" />
+    </svg>
+  );
+}
+
+/** A picture of a phone, so its buttons are not buttons. */
+function WakeUpPhone() {
+  return (
+    <div
+      role="img"
+      aria-label="A phone ringing at half past six with a wake-up call from Voxa"
+      className="mx-auto w-[270px] rounded-[46px] bg-[#0c1718] p-3 shadow-[0_30px_60px_rgba(0,0,0,0.35)] lg:-mb-12 lg:w-[290px]"
+    >
+      <div className="flex h-[500px] flex-col items-center rounded-[36px] bg-[linear-gradient(180deg,#0d4b4f,#b9702a)] px-6 pb-16 pt-5 text-center text-white">
+        <span className="h-6 w-24 rounded-full bg-[#0c1718]" />
+        <p className="mt-9 text-[54px] font-bold leading-none tracking-tight tabular-nums">6:30</p>
+        <p className="mt-2 text-sm">Good morning</p>
+        <span className="relative mt-9 grid h-20 w-20 place-items-center rounded-full bg-[var(--sun)] text-[var(--sun-ink)]">
+          <span className="pulse-ring absolute inset-0 text-[var(--sun)]" />
+          <AudioLines className="relative h-9 w-9" />
+        </span>
+        <p className="mt-5 text-xl font-bold">Voxa</p>
+        <p className="mt-1 text-sm">Your wake-up call</p>
+        <div className="mt-auto flex w-full justify-between px-3">
+          <span className="grid h-14 w-14 place-items-center rounded-full bg-[#d5392f]">
+            <PhoneOff className="h-6 w-6" />
+          </span>
+          <span className="grid h-14 w-14 place-items-center rounded-full bg-[#15935f]">
+            <Phone className="ringing h-6 w-6" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** An example conversation, and marked as one. */
+function Talk({
+  lines, caller = "You", agent = "Voxa",
+}: {
+  lines: Array<["you" | "voxa", string]>; caller?: string; agent?: string;
+}): ReactNode {
+  return (
+    <figure className="rounded-3xl bg-white p-5 text-[var(--text)] shadow-[0_18px_40px_rgba(43,28,0,0.16)] sm:p-7">
+      <div className="space-y-3">
+        {lines.map(([who, text]) => (
+          <p
+            key={text}
+            className={
+              who === "you"
+                ? "ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-[var(--surface-3)] px-4 py-3"
+                : "w-fit max-w-[85%] rounded-2xl rounded-bl-md bg-[var(--accent)] px-4 py-3 text-white"
+            }
+          >
+            <span className="block text-[13px] font-semibold opacity-80">{who === "you" ? caller : agent}</span>
+            {text}
+          </p>
+        ))}
+      </div>
+      <figcaption className="mt-5 text-[13px] text-[var(--text-muted)]">An example conversation</figcaption>
+    </figure>
   );
 }

@@ -4,6 +4,13 @@ Newest first.
 
 ## Unreleased
 
+### Changed (new look)
+- The front page starts with the personal assistant and then shows agents for a business. It no
+  longer quotes invented figures.
+- The app is light, with the assistant on the home page and on Today: the number to call,
+  "Call me now", the next reminder and open tasks.
+- A border colour set on an element now shows; a global rule used to override all of them.
+
 ### Changed (launch wording)
 - Nothing that users see or hear calls Voxa a beta or a sandbox: it is free to use, with +91
   numbers only. The landing page no longer offers transfers or a choice of phone numbers.

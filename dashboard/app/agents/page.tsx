@@ -124,7 +124,7 @@ export default function AgentsPage() {
                 {/* Showing the provider ladder here is the fastest way to spot a
                     misconfigured agent without opening it. */}
                 {agent.ready === false && (
-                  <p className="mt-3 rounded-md border border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
+                  <p className="mt-3 rounded-md border border-[var(--danger-line)] bg-[var(--danger-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--danger)]">
                     {isAdmin
                       ? `Calls will connect to silence. No credential for ${Object.entries(
                           agent.missing_credentials,
@@ -138,7 +138,7 @@ export default function AgentsPage() {
                 {warningTexts(warn, agent.warnings).map((warning) => (
                   <p
                     key={warning}
-                    className="mt-3 rounded-md border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warn)]"
+                    className="mt-3 rounded-md border border-[var(--warn-line)] bg-[var(--warn-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warn)]"
                   >
                     {warning}
                   </p>
