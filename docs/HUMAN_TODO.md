@@ -104,7 +104,7 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
 - [ ] **Rotate keys pasted in chat:** Sarvam, Groq, LiveKit API secret, Vobiz SIP
       password (`voxa`). Create new ones, then ask Claude for the one-line update commands.
 - [ ] **Required CI checks.** In GitHub branch protection for `main` and `integration`,
-      require: *Python tests (Postgres)*, *Image builds and boots*, *Ruff, lint bans,
+      require: *Python tests (Postgres) 1/4* to *4/4*, *Image builds and boots*, *Ruff, lint bans,
       import contracts*, *Dashboard lint + build*, *Secret scan (gitleaks)*, *Engine latency benchmark
       (offline)*, *Isolation matrix*. If you already required *Detect optional suites*,
       remove it: that job is gone, and a check that never runs blocks every merge.
