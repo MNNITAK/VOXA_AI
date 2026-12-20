@@ -604,3 +604,24 @@ def test_words_are_looked_for_close_together():
         assert service.was_said(hindi, [{"speaker": "user", "text": latin}]), hindi
         assert not service.was_said(latin, [{"speaker": "user", "text": "कल मौसम कैसा रहेगा"}])
     assert action_hash("a", {"x": 1, "y": 2}) == action_hash("a", {"y": 2, "x": 1})
+
+
+async def test_no_card_number_on_the_list_or_in_the_report(provider, mind):  # noqa: F811
+    card, otp = "4111 1111 1111 1111", "452189"
+    async with http_client() as client:
+        _, person = await connected(provider, client, people=[person_named("Ravi Kumar", mail="ravi@example.com")])
+        batch_id, readback = await take_over(client, person, [{"task": f"Find who has card {card}, OTP {otp}"}])
+        mind.replies = [
+            ("contact_resolve", {"name": "Ravi"}), finish("done", f"Ravi has card {card} and the OTP is {otp}."),
+        ]
+        await night(person, batch_id)
+        await morning(person, batch_id)
+        with signed_in(person):
+            page = (await client.get(f"{API}/personal/overnight")).json()
+            made = await client.post(f"{API}/personal/overnight", json={"items": [f"Block card {card}"]})
+    assert made.status_code in (200, 201), made.text
+    (ready,) = [e for e in await rows(Event, person) if e.type == EventType.DEFERRED_REPORT_READY]
+    stored = [(s.title, s.result) for s in await items_of(batch_id)], [t.title for t in await rows(Task, person)]
+    for text in (readback, page, made.json(), ready.payload, notice_for(ready).body, stored, mind.seen):
+        assert "1111 1111" not in str(text) and otp not in str(text), text
+    assert "•••• 1111" in str(page) and "•••• 1111" in str(ready.payload) and "•••• 1111" in str(made.json())

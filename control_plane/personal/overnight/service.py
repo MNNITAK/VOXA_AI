@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -31,6 +31,7 @@ from control_plane.tenancy.queries import NotFound, require_scoped
 from core.config.enums import Speaker
 from core.config.settings import get_settings
 from core.nlp import affirm
+from core.nlp.cards import mask, mask_value
 from core.utils.clock import Clock, system_clock
 
 RUN_JOB = "overnight.run"
@@ -63,6 +64,17 @@ class Item:
     action: Action | None = None
 
 
+def _masked(item: Item) -> Item:
+    """No card number or code stays on a list, nor gets into its report."""
+    return Item(
+        mask(item.task), mask(item.permission) if item.permission else None, _masked_action(item.action)
+    )
+
+
+def _masked_action(action: Action | None) -> Action | None:
+    return action and replace(action, args=mask_value(action.args), readback=mask(action.readback))
+
+
 async def add(
     session: AsyncSession, items: Iterable[Item], *, user_id: str, allowed: bool, call_id: str | None = None,
     batch_id: str | None = None, clock: Clock = system_clock,
@@ -71,7 +83,7 @@ async def add(
     until the user has read what it would do. ``allowed``: the user heard every
     ``readback`` and said yes. It counts only for items they gave permission for.
     """
-    items, now = list(items), clock.now()
+    items, now = [_masked(i) for i in items], clock.now()
     batch = DeferredBatch(
         id=batch_id or str(uuid.uuid4()), user_id=user_id, call_id=call_id, source="call" if call_id else "dashboard",
         status="draft", instructions="\n".join(i.task for i in items),
@@ -288,6 +300,7 @@ async def settle(
     """What became of an item. ``done`` stands only with a recorded success.
     ``action``: what the assistant suggests instead, to be allowed.
     """
+    text, action = mask(text) if text else None, _masked_action(action)
     step = await require_scoped(session, DeferredTaskRun, step_id, for_update=True)
     did = await _recorded(session, step)
     if why == "unknown" and did == "sent":  # stopped between the provider's answer and this row

@@ -37,6 +37,7 @@ from control_plane.tenancy import require_tenant_scope
 from core.config.enums import Principal
 from core.config.schemas import CallerActionsConfig
 from core.config.settings import get_settings
+from core.nlp.cards import mask_value
 from core.utils.clock import Clock, system_clock
 
 Stop = Literal["stopped", "paused", "spending_cap", "over"]
@@ -115,6 +116,7 @@ async def execute(
     ``confirm`` means that it was not done and needs the user's yes to
     ``readback``. Raises :class:`Halted` when the list must stop.
     """
+    args = mask_value(args)
     async with session_scope() as session:
         decided = await _decide(session, run_id, tool_name, args, clock)
     if isinstance(decided, Outcome):

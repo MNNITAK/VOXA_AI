@@ -30,6 +30,7 @@ from control_plane.tenancy import require_tenant_scope
 from core.config.enums import UsageCategory, UsagePool, UsageSourceKind
 from core.config.settings import get_settings
 from core.config.tool_names import ToolNameMap
+from core.nlp.cards import mask
 from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,7 @@ async def suggest(batch_id: str, lines: list[str], *, user_id: str, clock: Clock
     A line for which no exact action is clear has none: it is looked into later,
     and the user is asked. So it is also when the model cannot be reached.
     """
+    lines = [mask(line) for line in lines]
     async with session_scope() as session:
         tools = await deferred.tools(session, user_id)
         today = await _now(session, user_id, clock)
