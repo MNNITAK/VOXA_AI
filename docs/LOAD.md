@@ -4,6 +4,7 @@
 |---|---|---|
 | Did the engine get slower? (CI) | `python -m bench.engine_latency --check` | free |
 | How fast are calls with the real providers? | `python -m bench.live_latency` | real money |
+| Which language model is better for our calls? | `python -m bench.llm_compare` | real money |
 | How many calls fit on this machine? | `python -m bench.worker_load` | free |
 
 None of them can place a phone call.
@@ -37,6 +38,24 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --no-de
   -v "$PWD/bench:/app/bench:ro" worker \
   python -m bench.live_latency --real-providers --max-usd 0.50 --keys control-plane
 ```
+
+## Comparing language models
+
+```bash
+python -m bench.llm_compare --max-usd 0.50 --repeat 5 --out compare.json \
+  --model groq:openai/gpt-oss-120b --key groq=env:GROQ_API_KEY \
+  --model azure:gpt-5.6-luna --key azure=file:/path/to/key \
+  --azure-endpoint https://your-resource.services.ai.azure.com --price azure:gpt-5.6-luna=IN,OUT
+```
+
+- The conversations are in `bench/llm_cases.py`: reminders (with the one that failed on a real call), bargaining
+  above a hidden limit, and a textile exporter's questions, in English, Hindi and Hinglish.
+- Keys are read only from the variables and files named with `--key`, and never printed.
+- Each request sets aside the most it can cost, and the run stops at `--max-usd` (at most 10). A model
+  without a known price counts as its provider's dearest, so give `--price` (USD per million tokens, in and out).
+- One request at a time, the models in turns. The first request of each is not counted. Times depend on
+  where it runs: run it on the VM to see what a call sees.
+- The checks find plain failures. Replies with something wrong are shown; `--show-replies` shows all.
 
 ## Calls per worker
 

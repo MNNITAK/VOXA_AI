@@ -173,6 +173,8 @@ export const api = {
     list: () => get<CredentialStatus[]>("/admin/credentials"),
     save: (provider: string, secret: string, label = "", settings: Record<string, unknown> = {}) =>
       put<CredentialStatus>("/admin/credentials", { provider, secret, label, settings }),
+    saveOptions: (provider: string, settings: Record<string, unknown>) =>
+      put<CredentialStatus>(`/admin/credentials/${provider}/options`, { settings }),
     verify: (provider: string) =>
       post<{ provider: string; ok: boolean; error: string | null }>(`/admin/credentials/${provider}/verify`),
     remove: (provider: string) => del(`/admin/credentials/${provider}`),
