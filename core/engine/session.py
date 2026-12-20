@@ -1196,6 +1196,10 @@ class VoiceSession:
             if (time.perf_counter() - self._agent_audible_at) * 1000 > ECHO_TAIL_MS:
                 return False
 
+        # A question was read out to its end, and people answer in its words.
+        if self._reading_back and not self._floor_held and not self._agent_audible:
+            return BargeInGate.is_late_echo(text, self._attempted_text)
+
         # Both the utterance in progress and the one just finished: echo of the
         # final sentence arrives after the agent has already stopped.
         reference = f"{self._attempted_text} {self._recent_agent_text}".strip()

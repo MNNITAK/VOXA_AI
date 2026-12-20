@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from core.engine.events import EventType
 from core.engine.session import SessionState, VoiceSession
 from core.engine.tools.builtins import confirm, pin
 from core.nlp.affirm import classify
-from core.providers.base import ToolCall
+from core.providers.base import ToolCall, Transcript
 from tests import fakes
 from tests.fakes import quiet, speech
 from tests.test_connector_wiring import Room
@@ -124,6 +125,19 @@ async def test_the_caller_hears_the_readback_and_their_answer_decides(reply, sen
             await line.say("Thank you very much indeed.", line.send_name, {"text": "Milk"})
             await line.until(lambda: "already done" in str(fakes.FakeLLM.last_messages))
             assert line.sends == 1
+
+
+async def test_an_answer_in_the_words_of_the_question_is_heard(monkeypatch):
+    quoted = "You said: go ahead and send. So I will send an email to Ravi. Message: Lunch is at one. Shall I do this?"
+    monkeypatch.setattr(sys.modules[__name__], "READBACK", quoted)
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+        line.session._on_transcript(Transcript(text="lunch is at one shall I do this", is_final=True, provider="x"))
+        assert not line.session.turn_detector.has_pending_text
+        await line.say("Go ahead and send.", "confirm_action")
+        await line.until(lambda: len(line.requests) >= 2)
+        assert line.requests[1][1]["reply"] == "Go ahead and send."
 
 
 @pytest.mark.parametrize("early", ["yes, send it", "yes"])

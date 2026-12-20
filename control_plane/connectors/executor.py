@@ -194,6 +194,9 @@ async def confirm(
             pending = await confirmations.find(session, call_id=call.id, token=confirmation_token, now=now)
             if pending is None or (answer is not Answer.NO and confirmations.too_late(pending, waited_s, now)):
                 raise CallRefused(409, "Nothing is waiting for confirmation.")
+            bound = accounts.tools_of(await accounts.list_accounts(session)).get(pending.tool_name)
+            if answer is Answer.UNCLEAR and bound and bound.tool.agreed(pending.readback, reply):
+                answer = Answer.YES
             if answer is Answer.YES:
                 pending.confirmed_at = now
                 pending.expires_at = now + confirmations.TTL
@@ -201,7 +204,6 @@ async def confirm(
                 pending.consumed_at = now
             else:
                 return answer
-            bound = accounts.tools_of(await accounts.list_accounts(session)).get(pending.tool_name)
             audit.record(
                 session,
                 workspace_id=call.workspace_id,

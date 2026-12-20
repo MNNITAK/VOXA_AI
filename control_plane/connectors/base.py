@@ -243,6 +243,10 @@ class ConnectorTool(ABC):
         """:meth:`readback`, for a tool whose sentence depends on the moment it is made."""
         return self.readback(args)
 
+    def agreed(self, readback: str, reply: str) -> bool:
+        """Is an otherwise unclear ``reply`` a yes to this very ``readback``? Never asked about a no."""
+        return False
+
     async def look_up(
         self, session: AsyncSession, args: dict[str, Any], facts: CallFacts, *, user_id: str | None
     ) -> Any:

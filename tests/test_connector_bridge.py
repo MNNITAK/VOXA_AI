@@ -610,3 +610,17 @@ def test_confirm_action_outlasts_the_requests_it_makes():
     assert TOOL_TIMEOUT_S > RUN_TIMEOUT_S
     assert confirm.CONFIG.filler_phrase
     assert isinstance(confirm.CONFIG, ToolConfig)
+
+
+def test_a_permission_that_was_read_out_is_an_answer_and_no_echo():
+    """After the last word only the last words can still come back from the line."""
+    from core.engine.turn import BargeInGate
+
+    asked = (
+        "While you are away: 1. You said: go ahead and send. So I will send an email to ravi@example.com. "
+        "Subject: Lunch. Message: Lunch is at one. Shall I do this?"
+    )
+    for reply in ("Go ahead and send.", "Yes, go ahead and send"):
+        assert BargeInGate.is_echo(reply, asked) and not BargeInGate.is_late_echo(reply, asked)
+    for echo in ("Shall I do this?", "lunch is at one shall I do this", asked):
+        assert BargeInGate.is_late_echo(echo, asked), echo

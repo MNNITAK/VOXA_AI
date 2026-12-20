@@ -16,6 +16,8 @@ from __future__ import annotations
 import unicodedata
 from enum import Enum
 
+from core.nlp import script
+
 #: Longer replies are new instructions, not an answer.
 MAX_WORDS = 10
 
@@ -149,6 +151,23 @@ def classify(text: str) -> Answer:
         elif word not in _FILLER:
             return Answer.UNCLEAR
     return Answer.YES if agreed else Answer.UNCLEAR
+
+
+def sounds(text: str) -> list[str]:
+    """Its words, the same for Hindi in Devanagari and in Latin letters."""
+    return [script.key(word) for word in _tokens(text.replace("।", " "))]
+
+
+def repeats(text: str, permission: str) -> bool:
+    """Is ``text`` nothing but ``permission``, which was just read out to them, and perhaps a yes?"""
+    said, wanted = _tokens(text.replace("।", " ")), sounds(permission)
+    if not wanted or "?" in text or Answer.NO in (classify(text), classify(permission)):
+        return False
+    heard = [script.key(word) for word in said]
+    for at in range(len(heard) - len(wanted) + 1):
+        if heard[at : at + len(wanted)] == wanted:
+            return all(word in _YES | _FILLER for word in said[:at] + said[at + len(wanted) :])
+    return False
 
 
 _AGAIN = _words(
