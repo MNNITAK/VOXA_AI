@@ -29,7 +29,7 @@
   /* Text. */
   --text: #14272a;
   --text-muted: #4b5c5e;
-  --text-dim: #677577;
+  --text-dim: #566466;
 
   /* Accent. */
   --accent: #0b6468;
@@ -117,7 +117,17 @@ body {
   --accent-soft: rgba(255, 255, 255, 0.13);
   --focus: #ffb52e;
   --ok: #7fe3b4;
+  --ok-soft: rgba(127, 227, 180, 0.16);
+  --ok-line: rgba(127, 227, 180, 0.35);
   --warn: #ffd27a;
+  --warn-soft: rgba(255, 210, 122, 0.16);
+  --warn-line: rgba(255, 210, 122, 0.35);
+  --danger: #ffb3ab;
+  --danger-soft: rgba(255, 179, 171, 0.16);
+  --danger-line: rgba(255, 179, 171, 0.35);
+  --info: #a5d8ff;
+  --info-soft: rgba(165, 216, 255, 0.16);
+  --info-line: rgba(165, 216, 255, 0.35);
   color: var(--text);
 }
 

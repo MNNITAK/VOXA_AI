@@ -111,7 +111,9 @@
       "overnight": "Overnight",
       "overnightBody": "Work done while you sleep",
       "daily": "Daily calls",
-      "dailyBody": "Morning plan, evening wrap-up"
+      "dailyBody": "Morning plan, evening wrap-up",
+      "waiting": "Your call is in the queue. It will ring as soon as it can.",
+      "retry": "Could not load your assistant. Try again"
     },
     "products": {
       "businessTitle": "Voxa Business",

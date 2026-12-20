@@ -36,7 +36,7 @@ const LANGUAGES = [
 
 const START = [
   { title: "Sign in with Google", body: "Nothing to install, no card." },
-  { title: "Verify your phone", body: "A short call reads you a code. Then choose a PIN, so only you can hear your notes." },
+  { title: "Verify your phone", body: "A short call reads you a code. Then choose the PIN you’ll type when you call your assistant." },
   { title: "Call your assistant", body: "Say “remind me in ten minutes” and wait for the ring." },
 ];
 
@@ -72,7 +72,7 @@ export function Landing() {
               Your assistant is a phone call away
             </h1>
             <p className="mt-6 max-w-lg text-lg leading-relaxed text-[var(--text-muted)]">
-              Call it and talk, in your own language. It takes notes, keeps your tasks, and rings you when it’s time.
+              Call it and talk, in Hindi, English or a mix. It takes notes, keeps your tasks, and rings you when it’s time.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link href={SIGNUP} className={`${BUTTON} ${SUN}`}>
@@ -113,7 +113,7 @@ export function Landing() {
             </p>
             <p className="mt-5 flex max-w-md items-start gap-2.5 text-[15px] leading-relaxed">
               <Check aria-hidden className="mt-1 h-4 w-4 shrink-0" />
-              Your PIN keeps your notes, tasks and reminders private, even if someone else has your phone.
+              When you call, it asks for your PIN before it opens your notes, tasks and reminders.
             </p>
           </div>
           <Talk
@@ -129,10 +129,10 @@ export function Landing() {
 
       <section id="business" className="scroll-mt-4 py-20 sm:py-24">
         <div className={WRAP}>
-          <h2 className={H2}>Run a business? Give it someone who always picks up</h2>
+          <h2 className={H2}>Run a business? Build a phone agent that knows it</h2>
           <p className="mt-5 max-w-2xl text-lg leading-relaxed text-[var(--text-muted)]">
-            Describe your business, add your prices, and you have a phone agent that knows them. Try it on your own phone
-            first. Calling customers is switched on once your workspace is approved.
+            Describe what you do, add your prices, and try it on your own phone straight away. For calls with customers,
+            your workspace needs our approval and a phone number of its own.
           </p>
           <div className="mt-12 grid gap-12 lg:grid-cols-2 lg:items-center">
             <div className="rounded-3xl bg-[var(--accent)] p-5 sm:p-8">

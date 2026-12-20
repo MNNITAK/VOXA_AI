@@ -11,7 +11,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Skeleton, cx } from "@/components/ui";
-import { post } from "@/lib/api";
+import { get, post } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 
 import { inbound } from "./b8.api";
@@ -53,7 +53,7 @@ export function AssistantPanel({ shortcuts }: { shortcuts?: boolean }) {
       <div className="night dawn grid gap-8 p-6 sm:p-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-center">
         <div className="min-w-0">
           <h2 className="text-2xl font-bold leading-tight tracking-tight sm:text-3xl">
-            {line.data && !ready ? t("meet") : t("hello")}
+            {ready ? t("hello") : t("meet")}
           </h2>
           <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-[var(--text-muted)]">
             {line.data && !ready ? t("setupBody") : t("body")}
@@ -61,12 +61,16 @@ export function AssistantPanel({ shortcuts }: { shortcuts?: boolean }) {
           <div className="mt-6">
             {line.loading && !line.data ? (
               <Skeleton className="h-11 w-56 rounded-full opacity-20" />
-            ) : line.data && !ready ? (
+            ) : !line.data ? (
+              <button type="button" onClick={line.reload} className={cx(BUTTON, OUTLINE)}>
+                {t("retry")}
+              </button>
+            ) : !ready ? (
               <Link href="/personal/settings" className={cx(BUTTON, SUN)}>
                 {line.data.phone_verified ? t("setPin") : t("verify")}
               </Link>
             ) : (
-              <Talk number={line.data?.number ?? null} business={!!line.data?.agent_id} />
+              <Talk number={line.data.number} business={!!line.data.agent_id} />
             )}
           </div>
         </div>
@@ -94,25 +98,43 @@ export function AssistantPanel({ shortcuts }: { shortcuts?: boolean }) {
   );
 }
 
+interface Asked {
+  id: string;
+  status: string;
+}
+
 /** Both directions: you call it, or it calls you. */
 function Talk({ number, business }: { number: string | null; business: boolean }) {
   const t = useTranslations("home.assistant");
-  const [state, setState] = useState<"idle" | "busy" | "calling">("idle");
+  const [state, setState] = useState<"idle" | "busy" | "calling" | "waiting">("idle");
+  const [briefId, setBriefId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (state !== "calling") return;
-    const timer = setTimeout(() => setState("idle"), 30_000);
-    return () => clearTimeout(timer);
-  }, [state]);
+    if (state !== "calling" || !briefId) return;
+    // Accepted is not yet ringing: the network may still refuse it.
+    const check = setTimeout(async () => {
+      const brief = await get<Asked>(`/briefs/${briefId}`).catch(() => null);
+      if (brief?.status !== "failed") return;
+      setState("idle");
+      setError(t("callFailed"));
+    }, 6_000);
+    const done = setTimeout(() => setState("idle"), 30_000);
+    return () => {
+      clearTimeout(check);
+      clearTimeout(done);
+    };
+  }, [state, briefId, t]);
 
   const callMe = async () => {
     setState("busy");
     setError(null);
     try {
-      const brief = await post<{ status: string }>("/personal/call-me");
+      const brief = await post<Asked>("/personal/call-me");
       if (brief.status === "failed") throw new Error(t("callFailed"));
-      setState("calling");
+      setBriefId(brief.id);
+      // No free line, or outside the hours for calls: it stays on the schedule.
+      setState(brief.status === "scheduled" ? "waiting" : "calling");
     } catch (cause) {
       setState("idle");
       setError(cause instanceof Error ? cause.message : t("callFailed"));
@@ -127,12 +149,12 @@ function Talk({ number, business }: { number: string | null; business: boolean }
             <Phone aria-hidden className="h-4 w-4" /> {t("callIt", { number: spaced(number) })}
           </a>
         )}
-        <button type="button" onClick={() => void callMe()} disabled={state !== "idle"} className={cx(BUTTON, OUTLINE)}>
+        <button type="button" onClick={() => void callMe()} disabled={state === "busy" || state === "calling"} className={cx(BUTTON, OUTLINE)}>
           <PhoneIncoming aria-hidden className={cx("h-4 w-4", state === "calling" && "ringing")} /> {t("callMe")}
         </button>
       </div>
       <p role="status" className={cx("mt-3 text-[13px]", error ? "text-[var(--warn)]" : "text-[var(--text-muted)]")}>
-        {error ?? (state === "calling" ? t("calling") : number && t(business ? "pinStar" : "pin"))}
+        {error ?? (state === "calling" ? t("calling") : state === "waiting" ? t("waiting") : number && t(business ? "pinStar" : "pin"))}
       </p>
     </>
   );
