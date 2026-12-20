@@ -178,16 +178,24 @@ async def test_the_kill_switch_stops_every_path(world, clock, path):
         assert fake.sip_requests[before:] == [phone]
 
 
+async def give_hours(brief_id: str) -> None:
+    """Only a call with hours of its own outlives a limit of the day."""
+    async with system_session() as session:
+        brief = await session.get(CallBrief, brief_id)
+        window = {"start": "09:00", "end": "21:00"}
+        brief.spec = {**brief.spec, "schedule": {**brief.spec["schedule"], "timezone": "Asia/Kolkata", "window": window}}
+
+
 @pytest.mark.parametrize("limit", ["hours", "budget"])
 async def test_a_limit_or_quiet_hours_only_put_a_call_off(world, clock, limit):
     phone = number()
+    opens = NOW + timedelta(hours=21, minutes=30)  # not midnight, when budgets start again
+    brief_id = await make_brief(world, phone)
     if limit == "hours":
         clock.advance(10 * 3600)  # 21:30 in India
-        opens = NOW + timedelta(hours=21, minutes=30)
     else:
         await flag("pools", {"approved": 0})
-        opens = NOW + timedelta(hours=12, minutes=30)  # midnight, when budgets start again
-    brief_id = await make_brief(world, phone)
+        await give_hours(brief_id)
     async with system_session() as session:
         (await session.get(CallBrief, brief_id)).next_attempt_at = clock.now()
     with fake_telephony(clock=clock) as fake:
@@ -195,12 +203,9 @@ async def test_a_limit_or_quiet_hours_only_put_a_call_off(world, clock, limit):
         brief = await latest(brief_id)
         assert (brief.status, brief.next_attempt_at, brief.attempts_made) == ("scheduled", opens, 0)
         await flag("pools", {})
-        for _ in range(2):  # midnight is outside calling hours
-            clock.set(max(clock.now(), (await latest(brief_id)).next_attempt_at or clock.now()))
-            await Dialer(clock=clock).drain()
+        clock.set(opens)
+        await Dialer(clock=clock).drain()
         assert fake.sip_requests == [phone]
-    nine = NOW + timedelta(hours=21, minutes=30)
-    assert timedelta(0) <= clock.now() - nine < timedelta(minutes=1)
 
 
 @pytest.mark.parametrize("flags,code", [
@@ -213,6 +218,7 @@ async def test_a_limit_that_never_passes_does_not_put_a_call_off_for_ever(
     for key, value in flags.items():
         await flag(key, value)
     brief_id = await make_brief(world, number())
+    await give_hours(brief_id)
     asked = 0
     with fake_telephony(clock=clock) as fake:
         while (brief := await latest(brief_id)).status == "scheduled":
@@ -261,7 +267,7 @@ async def test_a_reminder_is_not_repeated_the_next_morning(world, clock, outcome
 
 
 async def test_a_wake_up_outside_its_window_is_not_repeated_the_next_day(world, clock):
-    window = {"window": {"start": "11:00", "end": "11:40"}}
+    window = {"window": {"start": "11:00", "end": "11:34"}}
     brief_id = await make_brief(world, world.own_phone, kind="wakeup", schedule=window)
     assert await rings_for(clock, timedelta(hours=25), Outcome.BUSY) == [NOW]
     brief = await latest(brief_id)
@@ -277,10 +283,11 @@ async def test_a_daily_wake_up_that_was_missed_rings_again_the_next_day(world, c
 
 
 @pytest.mark.parametrize("state,minutes,rings", [
-    ("sip_requested", 20, True), ("sip_requested", 60, False), ("dispatched", 5, True), ("dispatched", 16, False),
+    ("sip_requested", 11, True), ("sip_requested", 20, False), ("dispatched", 5, True), ("dispatched", 16, False),
 ])
 async def test_an_outage_does_not_restart_the_grace_of_a_wake_up(world, clock, state, minutes, rings):
-    """The dialer died, and nobody looked at the call until much later."""
+    """The dialer died, and nobody looked at the call until much later. A dial without a
+    report is judged after ten minutes."""
     brief_id = await make_brief(world, world.own_phone, kind="wakeup")
     with world.scope():
         claim = await dialer.claim_brief(brief_id, clock=clock)

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import Scope
 from control_plane.api.schemas import AgentCreate, AgentOut, AgentUpdate
-from control_plane.db.models import Agent, Call
+from control_plane.db.models import Agent, Call, UserProfile
 from control_plane.db.session import get_session
 from control_plane.services import credentials as credential_service
 from control_plane.tenancy import require_tenant_scope
@@ -133,7 +133,15 @@ async def update_agent(
 
 @router.delete("/{agent_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_session)) -> None:
+    """409 for the user's personal assistant: their reminders and their number need it."""
     agent = await require_scoped(session, Agent, agent_id)
+    assistant = select(UserProfile.user_id).where(UserProfile.personal_agent_id == agent_id)
+    if (await session.execute(assistant.limit(1))).first():
+        raise HTTPException(
+            409,
+            "This is your personal assistant. It answers when you call the Voxa number and makes your reminder calls, "
+            "so it cannot be deleted. You can edit it, or deactivate it on its page.",
+        )
 
     call_count = (
         await session.execute(select(func.count(Call.id)).where(Call.agent_id == agent_id))

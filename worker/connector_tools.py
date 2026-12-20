@@ -29,10 +29,12 @@ CALLER_FINISHES_S = 3.0
 #: Above the engine's own allowance for audio still in the transport (0.35 s).
 DELIVERY_GRACE_S = 1.0
 #: Of the caller, sent along with a tool request (limits of ``ToolExecuteRequest``).
-HEARD_LINES, MAX_LINE = 8, 1_000
+#: Many, because a list for the night is collected over a good part of a call.
+HEARD_LINES, MAX_LINE = 30, 1_000
 #: After the caller has left: for their last words to arrive, and for all of :func:`finish`.
 #: livekit-agents ends the job 15 s after the room is gone, and the report is still to come.
 LAST_WORDS_S, FINISH_S = 1.5, 7.0
+STAR = "*"
 _OVER = (SessionState.ENDING, SessionState.ENDED)
 
 
@@ -69,6 +71,9 @@ class CallTools:
         return await self._client.post_private(
             f"/calls/{self._call_id}/pin", self._call_token, {"digits": digits}
         )
+
+    async def ask_for_assistant(self) -> dict[str, Any]:
+        return await self._client.post_private(f"/calls/{self._call_id}/assistant", self._call_token, {})
 
 
 class Speaker:
@@ -206,7 +211,7 @@ def install(
         result = await backend.submit_pin(digits)
         if result.get("ok") and (unlocked := result.get("plan")):
             opened = CallPlan.from_wire(unlocked)
-            session.take_over(config_of(opened))
+            session.take_over(config_of(opened), extra_context=opened.extra_context)
             session.metadata["timezone"] = opened.timezone  # for the time tool
         return result
 
@@ -229,11 +234,36 @@ def install(
     session.tools.register(confirm.NAME, bridge.confirm_action)
     session.tools.register(pin.NAME, request_pin)
 
+    #: The owner plays a customer of their agent; the star key brings their assistant.
+    star = plan.metadata.get("route") == "demo"
+    switches: set[asyncio.Task[None]] = set()
+
+    async def to_assistant() -> None:
+        nonlocal star
+        try:
+            waiting = CallPlan.from_wire((await backend.ask_for_assistant())["plan"])
+        except Exception as exc:  # noqa: BLE001 - the agent before it just goes on
+            logger.warning("call %s: no switch to the assistant: %s", plan.call_id, type(exc).__name__)
+            return
+        star = False
+        config = config_of(waiting)
+        session.take_over(config, extra_context="")
+        collector.begin(prompt=False)
+        # Over whatever is being said.
+        await session.say(config.first_message, interruptible=False)
+
     def on_dtmf(event: Any) -> None:
         # Only the caller's own keypad; a transferred-to party has none here.
         sender = getattr(event.participant, "identity", None)
-        if sender is not None and sender == caller():
-            collector.on_digit(event.digit)
+        if sender is None or sender != caller():
+            return
+        if star and event.digit == STAR:
+            if not switches:
+                task = asyncio.create_task(to_assistant())
+                switches.add(task)
+                task.add_done_callback(switches.discard)
+            return
+        collector.on_digit(event.digit)
 
     room.on("sip_dtmf_received", on_dtmf)
 

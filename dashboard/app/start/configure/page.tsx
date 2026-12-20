@@ -93,22 +93,20 @@ function ConfigureInner() {
             <ButtonLink href={`/start/demo?agent=${agentId}`} variant="ghost">Test now — free, in the browser</ButtonLink>
           </div>
 
-          {/* No working control until uploads exist: a file picker that
-              silently discards the file would be worse. */}
-          <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-5">
-            <div className="flex items-center gap-2 text-[var(--text-dim)]">
+          <div className="rounded-xl border border-[var(--border)] p-5">
+            <div className="flex items-center gap-2">
               <Upload className="h-4 w-4" />
-              <span className="text-sm font-medium">Upload price lists, FAQs, policies</span>
+              <span className="text-sm font-medium">Price lists, FAQs, policies</span>
             </div>
             <p className="mt-2 text-sm text-[var(--text-muted)]">
-              Coming during the beta, so the agent can quote from them on a call.
-              Until then, put prices and hours in the agent&apos;s context.
+              Upload them under Knowledge, and the agent answers from them on a call.
             </p>
+            <ButtonLink href="/knowledge" size="sm" className="mt-3">Add documents</ButtonLink>
           </div>
 
           <div className="flex justify-end pt-4">
             <ButtonLink href={`/start/trial?agent=${agentId}`}>
-              Try it on a real phone
+              Let it call your phone
               <ArrowRight className="ml-1.5 h-4 w-4" />
             </ButtonLink>
           </div>

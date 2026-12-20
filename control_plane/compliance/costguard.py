@@ -7,6 +7,7 @@ breaker in :mod:`control_plane.metering.brakes`; ``MeteredLLM`` shares both.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -115,6 +116,10 @@ def calls_per_day() -> int:
     return int(pools.limit(get_settings().global_daily_calls))
 
 
+#: Seconds a call may last, and why if that is too little.
+Allowance = Callable[[], Awaitable[tuple[float, str]]]
+
+
 @dataclass(frozen=True)
 class Admission:
     """Whether a call that nobody dials may start. Commit either way: a refusal is
@@ -151,13 +156,16 @@ async def active_workspace(session: AsyncSession, workspace_id: str) -> Workspac
 
 async def admit(
     session: AsyncSession, *, call_id: str, direction: CallDirection, seconds: int, now: datetime,
-    caller: str | None = None, per_caller: int | None = None,
+    caller: str | None = None, per_caller: int | None = None, pool: UsagePool | None = None,
+    allowance: Allowance | None = None, reserve: float = 0.0,
 ) -> Admission:
     """Decide and book a browser or an inbound call, which no dial gate sees.
 
     ``per_caller`` is for a caller who has not proved who they are: the platform pays,
     for that many calls a day from one number (§6.7). :func:`verified` moves the call
-    to its user's budget.
+    to its user's budget. ``pool``: who pays, if not the workspace for its customers.
+    ``allowance``: further limits, asked under the lock. ``reserve``: the share of every
+    limit that this call may not use.
 
     Needs the workspace's scope, and no row lock held: it takes the global lock.
     What goes wrong in the checks is a refusal.
@@ -169,7 +177,7 @@ async def admit(
         async with session.begin_nested():
             admission = await _admit(
                 session, workspace_id, call_id=call_id, direction=direction, seconds=seconds, now=now,
-                caller=caller, per_caller=per_caller,
+                caller=caller, per_caller=per_caller, pays=pool, allowance=allowance, reserve=reserve,
             )
     except Exception:  # noqa: BLE001
         logger.exception("call %s: could not decide whether to admit it", call_id)
@@ -192,9 +200,15 @@ def _unverified_key(caller: str | None) -> str:
     return f"inbound:{caller or 'unknown'}"
 
 
+async def count_unverified(session: AsyncSession, caller: str | None, *, limit: int, now: datetime) -> bool:
+    """One more call of somebody who has not entered a PIN. False: they had ``limit`` today."""
+    return await ratelimit.hit(session, _unverified_key(caller), limit=limit, window_s=ratelimit.DAY_S, now=now)
+
+
 async def _admit(
     session: AsyncSession, workspace_id: str, *, call_id: str, direction: CallDirection, seconds: int, now: datetime,
-    caller: str | None = None, per_caller: int | None = None,
+    caller: str | None = None, per_caller: int | None = None, pays: UsagePool | None = None,
+    allowance: Allowance | None = None, reserve: float = 0.0,
 ) -> Admission:
     web = direction == CallDirection.WEB
     if await brakes.stopped(session, now):
@@ -203,12 +217,15 @@ async def _admit(
     if workspace is None:
         return Admission(0, "WORKSPACE_SUSPENDED")
     approved = workspace.trust_level == TrustLevel.APPROVED
-    pool = UsagePool.APPROVED if approved else UsagePool.SANDBOX
+    pool = pays or (UsagePool.APPROVED if approved else UsagePool.SANDBOX)
+    if allowance is not None:
+        left, reason = await allowance()
+        if left < min(seconds, MIN_CALL_S):
+            return Admission(0, reason)
+        seconds = int(min(seconds, left))
     if per_caller is not None:
         pool = UsagePool.PLATFORM
-        if not await ratelimit.hit(
-            session, _unverified_key(caller), limit=per_caller, window_s=ratelimit.DAY_S, now=now
-        ):
+        if not await count_unverified(session, caller, limit=per_caller, now=now):
             return Admission(0, "CALLER_CAP_CALLS")
     if web and not approved:
         # Every start counts, connected or not: each one opens a room.
@@ -219,14 +236,15 @@ async def _admit(
             return Admission(0, "USER_CAP_CALLS")
     if not await take_line(session):
         return Admission(0, "CONCURRENCY")
-    return await _book(session, workspace_id, call_id=call_id, pool=pool, web=web, seconds=seconds, now=now)
+    return await _book(session, workspace_id, call_id=call_id, pool=pool, web=web, seconds=seconds, now=now, reserve=reserve)
 
 
 async def _book(
-    session: AsyncSession, workspace_id: str, *, call_id: str, pool: UsagePool, web: bool, seconds: int, now: datetime
+    session: AsyncSession, workspace_id: str, *, call_id: str, pool: UsagePool, web: bool, seconds: int, now: datetime,
+    reserve: float = 0.0,
 ) -> Admission:
     """As much of ``seconds`` as the budgets allow. What the call had booked before is replaced."""
-    left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id)
+    left = await pools.remaining(session, workspace_id=workspace_id, pool=pool, at=now, leave_out=call_id, reserve=reserve)
     shortest = min(seconds, MIN_CALL_S)
     if pools.affordable_seconds(left.pool_usd) < shortest or (not web and left.global_calls < 1):
         return Admission(0, "GLOBAL_POOL_EXHAUSTED")
@@ -313,6 +331,7 @@ __all__ = [
     "active_workspace",
     "admit",
     "calls_per_day",
+    "count_unverified",
     "granted_seconds",
     "is_live",
     "lines_full",

@@ -63,6 +63,7 @@ def sim_worker(brain: AgentBrain, caller: Caller, **sim_kwargs: Any) -> Worker:
             direction=plan.direction,
             metadata={"timezone": plan.timezone, **plan.metadata},
             extra_context=plan.extra_context,
+            guards=plan.guards,
             first_message_interruptible=plan.first_message is None or plan.first_message_interruptible,
             answered=room.answered,
             **sim_kwargs,

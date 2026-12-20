@@ -45,5 +45,9 @@
   "cancelIt": "Cancel this reminder",
   "confirmCancel": "Cancel this reminder?",
   "confirmCancelAll": "This reminder repeats. Cancel all of its calls?",
-  "cancelled": "Reminder cancelled."
+  "cancelled": "Reminder cancelled.",
+  "answer": {
+    "done": "Marked as done",
+    "snoozed": "Put off"
+  }
 }

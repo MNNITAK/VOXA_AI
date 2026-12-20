@@ -25,6 +25,7 @@ from control_plane.tenancy.scope import require_tenant_scope
 from core.config.enums import AnalysisStatus
 from core.config.schemas import AgentConfig
 from core.engine.analysis import analysis_request, parse_analysis, transcript_text
+from core.nlp.cards import mask_value
 from core.utils.clock import system_clock
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,7 @@ async def _store(call_id: str, rev: int, result: dict[str, Any]) -> None:
         call, attempt, brief = await lifecycle.lock_call(session, call_id)
         if call is None or call.analysis_rev != rev:
             return
+        result = mask_value(result)
         call.summary = result["summary"]
         call.outcome = result["outcome"]
         call.sentiment = result["sentiment"]

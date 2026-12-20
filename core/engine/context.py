@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
 from core.config.enums import Speaker
 from core.config.prompt import append_to_prompt
+from core.nlp.cards import PIECES, mask, mask_dialogue
+from core.nlp.numbers import mentions_numbers
 from core.providers.base import Message, ToolCall, Usage
 
 logger = logging.getLogger(__name__)
@@ -76,6 +79,8 @@ class ConversationContext:
         self.keep_recent_turns = keep_recent_turns
 
         self._messages: list[Message] = []
+        #: The last lines, as the transcript has them and, for the caller's, as the model does.
+        self._said: deque[tuple[Message | None, TranscriptEntry]] = deque(maxlen=2 * PIECES)
         self._system_notes: list[str] = []
         self.transcript: list[TranscriptEntry] = []
         self.usage = Usage()
@@ -95,16 +100,25 @@ class ConversationContext:
     ) -> None:
         if not text.strip():
             return
-        self._messages.append(Message(role="user", content=text))
-        self.transcript.append(
-            TranscriptEntry(
-                speaker=Speaker.USER,
-                text=text,
-                language=language,
-                provider=provider,
-                confidence=confidence,
-            )
+        message = Message(role="user", content=text)
+        entry = TranscriptEntry(
+            speaker=Speaker.USER,
+            text=text,
+            language=language,
+            provider=provider,
+            confidence=confidence,
         )
+        self._messages.append(message)
+        self.transcript.append(entry)
+        # Neither the model nor any record sees a card number or an OTP, also if it came in pieces.
+        self._said.append((message, entry))
+        if not mentions_numbers(text):
+            return
+        masked = mask_dialogue([(str(e.speaker), e.text) for _, e in self._said])
+        for (earlier, line), clean in zip(self._said, masked, strict=True):
+            line.text = clean
+            if earlier is not None:
+                earlier.content = clean
 
     def add_agent(
         self,
@@ -141,19 +155,20 @@ class ConversationContext:
             self.transcript.append(
                 TranscriptEntry(
                     speaker=Speaker.AGENT,
-                    text=text,
+                    text=mask(text),
                     interrupted=interrupted,
                     provider=provider,
                     latency_ms=latency_ms,
                 )
             )
+            self._said.append((None, self.transcript[-1]))
 
     def add_tool_result(self, tool_call_id: str, name: str, result: str) -> None:
         self._messages.append(
             Message(role="tool", content=result, tool_call_id=tool_call_id)
         )
         self.transcript.append(
-            TranscriptEntry(speaker=Speaker.TOOL, text=result, tool_name=name)
+            TranscriptEntry(speaker=Speaker.TOOL, text=mask(result), tool_name=name)
         )
 
     def add_system_note(self, text: str) -> None:

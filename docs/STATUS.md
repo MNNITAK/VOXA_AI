@@ -29,4 +29,10 @@ merged (to `integration`), blocked.
 | P1 personal core, P3 reminders | `feat/p1-personal-core`, `feat/p1-verification-call` | merged | notes, tasks, reminders, phone verification call, PIN; needs SHARED_DID and SERVICE_TOKEN on the server; one real verification call still to make |
 | B2 agent builder | `feat/b2-builder` | merged | verdict quality still to be checked with a real model |
 | B3 leads | `feat/b3-leads` | merged | B4 follow-ups in review |
+| B4 lead follow-ups | `feat/b4-followup` | merged | second release; pages still to be checked in a browser |
+| B5 owner dashboard, analytics, daily summary | `feat/b5-owner-dashboard` | merged | second release; pages still to be checked in a browser |
+| B6 scheduled calls with a purpose | `feat/b6-intent-calls` | merged | second release; pages still to be checked in a browser |
+| P4 overnight tasks | `feat/p4-overnight` | merged | second release; pages still to be checked in a browser |
+| P5 wake-ups, snooze, Today page | `feat/p5-wakeups` | merged | second release; pages still to be checked in a browser |
+| P6 daily rhythm | `feat/p6-daily-rhythm` | merged | second release; pages still to be checked in a browser |
 | Vobiz inbound | — | works | calls reach the worker since 2026-12-19; outage guide in scripts/diagnose_inbound.md |

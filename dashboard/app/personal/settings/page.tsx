@@ -1,9 +1,10 @@
 "use client";
 
-import { KeyRound, Mic, Phone as PhoneIcon, Plus, Star, Trash2, UserRound } from "lucide-react";
+import { CalendarClock, KeyRound, Mic, Phone as PhoneIcon, Plus, Star, Trash2, UserRound } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { WhoAnswersMe } from "@/components/agents/WhoAnswers";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -20,7 +21,7 @@ import {
   useToast,
   type Tone,
 } from "@/components/ui";
-import { personal, when, type Phone, type Profile } from "@/features/p1.api";
+import { personal, when, type DailyCall, type DailyCalls, type Phone, type Profile } from "@/features/p1.api";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 
@@ -79,6 +80,8 @@ export default function AssistantSettingsPage() {
         <div className="space-y-4">
           <AboutYou profile={profile} />
           <Phones />
+          <WhoAnswersMe assistantId={profile.personal_agent_id} />
+          <DailyCallSettings />
           <Pin profile={profile} reload={reload} />
         </div>
       )}
@@ -289,6 +292,77 @@ function Phones() {
         </Button>
       </form>
     </Card>
+  );
+}
+
+function DailyCallSettings() {
+  const t = useTranslations("p1");
+  const { busy, attempt } = useAttempt();
+  const { data: calls, error, reload } = useAsync(() => personal.dailyCalls(), []);
+
+  const save = async (name: keyof DailyCalls, change: Partial<DailyCall>) => {
+    if (!calls || busy) return; // each save sends both calls
+    const body = { ...calls, [name]: { ...calls[name], ...change } };
+    if (await attempt(() => personal.saveDailyCalls(body), t("saved"))) reload();
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<CalendarClock className="h-4 w-4" />}
+        title={t("daily.title")}
+        subtitle={t("daily.hint")}
+      />
+      {error && !calls ? (
+        <ErrorState message={error} onRetry={reload} />
+      ) : !calls ? (
+        <Skeleton className="h-24" />
+      ) : (
+        <div className="space-y-4">
+          {(["morning", "evening"] as const).map((name) => (
+            <div key={name} className="space-y-3">
+              <Toggle
+                checked={calls[name].enabled}
+                onChange={(enabled) => void save(name, { enabled })}
+                label={t(`daily.${name}`)}
+                hint={t(`daily.${name}Hint`)}
+              />
+              {calls[name].enabled && (
+                <div className="flex flex-wrap items-end gap-4 pl-4">
+                  <TimeOfDay
+                    key={calls[name].at}
+                    saved={calls[name].at.slice(0, 5)}
+                    busy={busy}
+                    onSave={(at) => void save(name, { at })}
+                  />
+                  <Toggle
+                    checked={calls[name].skip_empty}
+                    onChange={(skip_empty) => void save(name, { skip_empty })}
+                    label={t("daily.skipEmpty")}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function TimeOfDay({ saved, busy, onSave }: { saved: string; busy: boolean; onSave: (at: string) => void }) {
+  const t = useTranslations("p1");
+  const [at, setAt] = useState(saved);
+
+  return (
+    <div className="flex items-end gap-2">
+      <Field label={t("daily.at")}>
+        <Input type="time" value={at} onChange={setAt} />
+      </Field>
+      <Button disabled={busy || !at || at === saved} onClick={() => onSave(at)}>
+        {t("save")}
+      </Button>
+    </div>
   );
 }
 

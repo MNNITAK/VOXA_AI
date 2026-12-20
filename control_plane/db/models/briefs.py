@@ -120,6 +120,7 @@ class CallBrief(Base, TimestampMixin, WorkspaceMixin):
         ),
         Index("ix_briefs_workspace_status", "workspace_id", "status"),
         Index("ix_briefs_target_phone", "target_phone"),
+        Index("ix_briefs_self_demo", "workspace_id", postgresql_where=text("self_demo IS true")),
     )
 
 

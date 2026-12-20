@@ -205,6 +205,9 @@ class Settings(BaseSettings):
     self_daily_calls: int = 20
     self_daily_minutes: int = 40
     self_daily_usd: float = 0.15
+    #: The share of the self budget, per user and of the pool, that calls without a PIN to
+    #: one's own business agent leave for reminders and wake-ups.
+    self_reserve: float = Field(default=0.5, ge=0, le=1)
     sandbox_daily_usd: float = 0.25
     approved_daily_calls: int = 50
     approved_daily_minutes: int = 120
@@ -258,6 +261,10 @@ class Settings(BaseSettings):
     sim_daily_runs: int = Field(3, ge=0)
     #: USD a single check may spend on the model. The shared budgets apply as well.
     sim_run_usd: float = Field(0.02, ge=0, allow_inf_nan=False)
+    #: USD an overnight list may spend on the model, and all lists of a workspace
+    #: in a day. The shared budgets apply as well.
+    overnight_run_usd: float = Field(0.03, ge=0, allow_inf_nan=False)
+    overnight_daily_usd: float = Field(0.06, ge=0, allow_inf_nan=False)
 
     # -- connectors: app-level credentials (§7.1) ----------------------------------
     telegram_bot_token: str | None = None

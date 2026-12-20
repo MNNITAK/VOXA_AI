@@ -22,9 +22,11 @@ from sqlalchemy import select
 from control_plane.connectors import registry
 from control_plane.connectors.adapters import razorpay
 from control_plane.connectors.base import CallFacts, ConnectorTool, RiskTier
+from control_plane.connectors.deferred import Action
 from control_plane.db.models import ConnectorAccount, Event, PendingConfirmation, UserProfile
 from tests.db import system_session
 from core.utils import outbound
+from control_plane.personal.overnight.service import Item
 from core.config.settings import get_settings
 from tests.connector_kit import (
     API,
@@ -126,6 +128,12 @@ def test_the_catalog_matches_the_architecture():
 def test_every_write_reads_back_every_argument(tool: ConnectorTool):
     args = {k: _sample(v) for k, v in tool.parameters["properties"].items()}
     found = ([("distinctive", None)], True)  # the reminder that reminder.cancel names
+    if tool.name == "overnight.add":  # says the sentence of each action it would do
+        does = Action("email.send", {}, reads=False, readback="Send it to a@example.com.")
+        found = [Item("mail Ravi", "go ahead", does)]
+        spoken = tool.readback_at({}, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))
+        assert "You said: go ahead. So Send it to a@example.com." in spoken
+        return
     if "when" in args:
         args["when"] = "tomorrow at 7 pm"
     spoken = tool.readback_at(args, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))

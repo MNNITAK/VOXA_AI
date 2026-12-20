@@ -1,0 +1,67 @@
+{
+  "failed": "That did not work. Try again.",
+  "mine": {
+    "title": "When I call the Voxa number, who answers?",
+    "subtitle": "Only for calls from your own verified phone. Reminders and other calls to you stay the same.",
+    "who": "Who answers",
+    "assistant": "My personal assistant",
+    "gone": "An agent that was deleted or switched off",
+    "saved": "Saved",
+    "number": "Call {number} from your verified phone.",
+    "noNumber": "There is no number to call yet.",
+    "noPhone": "Verify your phone in the assistant settings first. The number only recognises verified phones.",
+    "agentAnswers": "The agent treats you like any customer: no PIN, and nothing from your notes, tasks or calendar. The call counts as a demo.",
+    "star": "Press * during the call, for example while the agent greets you, to reach your personal assistant instead. It asks for your PIN as always.",
+    "unavailable": "This agent cannot answer right now, so your personal assistant does."
+  },
+  "agent": {
+    "title": "Make this agent answer when I call",
+    "on": "This agent answers when you call",
+    "use": "Make it answer",
+    "back": "Switch back to my assistant",
+    "switchBack": "To switch back, use the button here or the assistant settings.",
+    "settings": "Assistant settings"
+  },
+  "open": {
+    "title": "Anyone may call this agent",
+    "subtitle": "Admins only, for demos. Callers without an account reach this agent instead of being turned away. It ends by itself.",
+    "on": "Open",
+    "off": "Off",
+    "number": "They call {number}.",
+    "until": "Ends {time}.",
+    "other": "Another of your agents is open now. Starting here replaces it.",
+    "hours": "Ends after (hours)",
+    "callsPerCaller": "Calls per caller a day",
+    "callsPerDay": "Calls a day",
+    "minutesPerDay": "Minutes a day",
+    "usdPerDay": "Spending a day (US$)",
+    "today": "Today: {calls} of {maxCalls} calls, {minutes} of {maxMinutes} minutes, ${usd} of ${maxUsd}.",
+    "start": "Let anyone call",
+    "save": "Save and restart the time",
+    "stop": "End now",
+    "confirm": "Anyone who knows the number can then talk to this agent, at your cost up to the limits. Continue?",
+    "started": "Anyone may call this agent now",
+    "stopped": "Only users are answered again"
+  },
+  "limits": {
+    "today": "{what}, used today:",
+    "meters": {
+      "calls": "Calls",
+      "minutes": "Minutes",
+      "usd": "Spending"
+    },
+    "used": "{meter}: {used} of {limit} used today. It starts again {time}.",
+    "reached": "{what}: today's limit is reached ({meters}). New calls are not made until {time}.",
+    "details": "See your limits"
+  },
+  "off": {
+    "note": "This agent is switched off. It can call only your own verified phone, so you can try it.",
+    "noWeb": "This agent is switched off, so it cannot talk here yet.",
+    "activate": "Activate",
+    "activated": "Agent activated"
+  },
+  "assistant": {
+    "deactivate": "This is your personal assistant. While it is off, it does not answer when you call the Voxa number, and your reminder and wake-up calls are not made. Deactivate it anyway?",
+    "noDelete": "This is your personal assistant. It answers your calls and makes your reminders, so it cannot be deleted."
+  }
+}

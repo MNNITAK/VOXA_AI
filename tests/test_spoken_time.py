@@ -20,7 +20,8 @@ from control_plane.connectors.registry import catalog, internal
 from control_plane.db.models import Event
 from control_plane.db.session import session_scope
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
-from core.nlp.heard import heard_time
+from core.engine.tools.builtins import briefing, confirm, snooze
+from core.nlp.heard import heard_minutes, heard_time, was_said
 from core.nlp.timeparse import parse_time
 from core.utils.clock import FakeClock
 from tests.connector_kit import scoped
@@ -225,13 +226,36 @@ async def test_a_call_that_ends_before_the_yes_is_reported(answer):
     assert told == ["Reminder not set: the call ended before you confirmed"] * lost
 
 
+@pytest.mark.parametrize("minutes,lines,expected", [
+    (5, ["5 minute aur"], 5), (5, ["five more minutes"], 5), (20, ["5 minute aur"], 5), (10, ["later please"], None),
+    (None, ["das minute baad"], 10), (5, ["paanch aur minute"], 5), (None, ["later", "I am busy"], None), (10, ["later", "ten"], 10),
+    (30, ["aadhe ghante baad"], 30), (None, [], None),
+])
+def test_a_call_is_put_off_by_what_they_said(minutes, lines, expected):
+    assert heard_minutes(minutes, lines, now=NOW) == expected
+
+
+@pytest.mark.parametrize("when,lines,said", [
+    (at(17, day=21), ["put lunch with Ravi in my calendar", "tomorrow at 5"], True),
+    (at(17, day=21), ["kal shaam paanch baje Ravi se milna hai"], True),
+    (at(15), ["some time between three and half past four"], True), (at(16, 30), ["between three and half past four"], True),
+    (at(10, day=21), ["put lunch with Ravi in my calendar", "go ahead"], False),
+    (at(10, day=21), ["tomorrow at 5 pm"], False), (at(17, 45), ["at 5 pm"], False),
+    (at(3), ["mail 3 people"], False), (at(10), ["நாளை காலை பத்து மணிக்கு"], True), (at(10), [], False),
+])
+def test_a_time_on_a_list_for_the_night_was_said(when, lines, said):
+    assert was_said(when, lines, now=NOW, timezone=IST) is said
+
+
 def test_no_tool_gives_the_model_a_time_to_copy():
     """A model under pressure copies the example. Formats are described in words instead."""
     example = re.compile(
-        r"\d{4}-\d{2}-\d{2}|\d{1,2}[:.]\d{2}|\b\d{1,2} ?(am|pm)\b|\bbaje\b|\bkal\b|\bsubah\b|\btomorrow at\b|\bo'clock\b", re.I
+        r"\d{4}-\d{2}-\d{2}|\d{1,2}[:.]\d{2}|\b\d{1,2} ?(am|pm)\b|\bbaje\b|\bkal\b|\bsubah\b|\btomorrow at\b|\bo'clock\b|\bminute aur\b", re.I
     )
     offered = [(t.name, t.description, t.parameters) for c in [*catalog(), *internal()] for t in c.tools()]
     offered += [(name, c.description, c.json_schema) for name, c in BUILTIN_TOOL_CONFIGS.items()]
+    own = (snooze.CONFIG, snooze.DONE_CONFIG, briefing.CONFIG, confirm.CONFIG)
+    offered += [(c.name, c.description, [p.description for p in c.parameters]) for c in own]
     assert len(offered) > 20
     for name, description, schema in offered:
         found = example.search(f"{description} {json.dumps(schema, ensure_ascii=False, default=str)}")

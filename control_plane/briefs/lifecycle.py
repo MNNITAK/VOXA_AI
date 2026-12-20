@@ -65,6 +65,7 @@ from core.config.enums import (
     UsagePool,
     UsageSourceKind,
 )
+from core.nlp import cards
 
 logger = logging.getLogger(__name__)
 
@@ -288,14 +289,15 @@ async def finalise(
     call.ended_at = _ended_at(call, ended_at, now)
     call.sip_status_code = sip_status_code or call.sip_status_code
 
+    # The worker masks card numbers as they are said. This is for every other source.
     if transcript is not None:
-        call.transcript = transcript
+        call.transcript = cards.mask_transcript(transcript)
     elif call.redacted and answered:
         call.transcript = [{"speaker": "agent", "text": VERIFICATION_TRANSCRIPT}]
     if events is not None:
         # Cap stored events - a long call can generate thousands, and the
         # detail view only ever renders a window of them.
-        call.events = events[-1_000:]
+        call.events = cards.mask_events(events[-1_000:])
     if recording_path is not None:
         call.recording_path = recording_path
     # The language actually spoken, which may differ from the agent's configured
@@ -309,7 +311,9 @@ async def finalise(
         call,
         first=first,
         now=now,
-        result={"summary": summary, "outcome": outcome, "sentiment": sentiment, "extracted": extracted},
+        result=cards.mask_value(
+            {"summary": summary, "outcome": outcome, "sentiment": sentiment, "extracted": extracted}
+        ),
     )
     _close_attempt(call, attempt, sip_call_id=sip_call_id)
     if source == FinalSource.REPORTED and answered:

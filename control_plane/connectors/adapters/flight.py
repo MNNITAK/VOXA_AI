@@ -26,6 +26,7 @@ class FlightStatus(ConnectorTool):
     name = "flight.status"
     description = "Live status of a flight by its number: departure, arrival, delay, terminal and gate."
     tier = RiskTier.READ
+    deferrable = True
     personal = False
     third_party_opt_in = True
     daily_quota = 20

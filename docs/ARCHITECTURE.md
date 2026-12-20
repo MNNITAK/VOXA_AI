@@ -386,7 +386,7 @@ System keys: `recall:{lead}:{rule}:{step}`, `snooze:{brief}:{n}`, `occ:{series}:
    - Calls without a brief (legacy `launch()`, web, inbound) get a plan from `services/plans.py`, with `direction` set. `POST /internal/v1/numbers/inbound/resolve` returns `{call_id, call_token, plan}` to save a round trip.
    - A worker that cannot get a plan, or gets one setting a field it does not support, reports the call failed and deletes the room so nobody is left in silence.
    - The worker parses it with `CallPlan.from_wire()`, which ignores unknown fields. Constructing a `CallPlan` is strict. Only guards that differ from their default are serialised, and a worker rejects a guard it does not know. A new guard's default must therefore mean "not requested", and a default must never change.
-4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker spools its report, then deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `guards`, `tools` or `transfer_targets` are still refused.
+4. **Worker** builds `VoiceSession(..., extra_context=plan.extra_context)` and installs guards. `plan.first_message` replaces the agent's own, and `plan.max_duration_s` caps its `max_call_duration_s`. When the engine ends the call, the worker spools its report, then deletes the room once the closing line has played, except after a transfer. Plans that set `mode`, `tools` or `transfer_targets`, or guards it cannot enforce (`confirm_actions=False`, an unreadable price), are still refused.
 
 **Brief block template** (unchanged content; placed before the `# Non-negotiable` section):
 ```
@@ -443,7 +443,7 @@ This only proposes. Each brief is then decided in its own transaction, inside `w
 - **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `costguard` calls it for browser and inbound calls, and refuses when only reserved lines are left. New ways in must go through it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
-   - **defer** → `next_attempt_at = retry_at`. A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
+   - **defer** → `next_attempt_at = retry_at`; a daily limit fails a single brief without a window instead (§6.7). A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
    - **block** → `failed`.
    - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`dialing`), set brief `status='dialing'`. COMMIT.
 3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks. It skips the brief's schedule and window, never the gate, and answers `dialing`, `deferred`, `failed`, `full` or `skipped`.
@@ -474,7 +474,7 @@ The worker independently reports `call_started` (answered) or `not_answered{reas
 | `dispatching` / `dispatched` | No SIP was requested. Delete the room (idempotent; this kills the waiting worker job) → `abandoned` → reschedule. |
 | `sip_requested` / later, no outcome | Wait for the worker report (`call_started` / `not_answered` / `call_ended` / heartbeat). With nothing after 10 min → state `unknown`: it **counts as an attempt** and the brief follows `only_if` (`unknown` is included by default only for `wakeup` and `reminder`, where a second ring to yourself beats a missed alarm). |
 | Worker died mid-call | Heartbeat older than 90 s and LiveKit reports the room gone → finalise `final_source='reconciled'`, `worker_lost`. |
-| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. Each retry of a personal kind has the same 15 min, and is not made when hours or the window would move it. |
+| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. For a personal kind all retries share those 15 min, counted from the first planned time, and none is made when hours or the window would move it. |
 
 Rule: **a missing room never proves "not dialed".** Only the journal state decides.
 
@@ -634,7 +634,7 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 
 | Class | Calls/day | Minutes/day | USD/day | Notes |
 |---|---|---|---|---|
-| Self (`personal_self`) | 20 | 40 | 0.15 | |
+| Self (`personal_self`) | 20 | 40 | 0.15 | calls without a PIN to one's own business agent (§10) may use half of it, of the pool and of the global calls (`SELF_RESERVE`); the rest stays for reminders and wake-ups |
 | Sandbox: other LLM use (web calls, sims, builder, ingest) | — | — | 0.25 | web calls ≤ 10/day; builder drafts ≤ 5/day |
 | Approved: third-party | 50 | 120 | 3.00 | |
 
@@ -646,6 +646,9 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 - **Who is charged:** a tenant `Scope` is charged itself. A `SystemScope` is charged to the `platform` workspace and may use only the `platform` pool; work for a tenant must enter `with_scope(ws)` first.
 - Direct use of provider chains outside `metering/` and the worker is banned (import-linter).
 - Embeddings are local and counted in units, not USD.
+
+**Daily limits and other calls.** A call that a limit of the day stops (`gate.DAILY_LIMITS`) never moves to midnight, when the limits start again. One with a `schedule.window` waits for the next day's window. One of a list (campaign, intent list, batch, bulk retry: `briefs/lists.py`) goes on in the next day's calling hours, and the first of them tells the owner once a day for the whole list how many wait and from when (`usage.cap_reached` with `count`). Any other fails with the limit as its reason, and its owner gets a notice.
+`briefs/why.py` says why a call was or will be stopped, with used, limit and reset time: `why` of `POST /calls`, `GET /calls/{id}`, of every brief route that answers with one brief, and of list entries. Before the first try it asks `preview_dial` for the planned moment.
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
 
@@ -724,7 +727,7 @@ Adding a connector takes one file and one registry line.
    - The worker posts the caller's transcribed reply to `/internal/v1/tools/confirm`, where a lexicon (`core/nlp/affirm.py`) judges it. The lexicon is an allow-list: one word it does not know, a digit or a name makes the reply unclear, and unclear means ask again (3 read-backs at most).
    - Each read-back has its own id. A reply counts only if the caller began it after that read-back had played to its end and before the agent said anything else. Later words cannot become a yes, only take one back. Speech over it is discarded and the question asked again, except a "no", which cancels. If the audio failed, nothing was asked.
    - Until it is settled, the question is the only thing said: the engine drops what a model says, and passes a plain yes or no on without asking a model (`VoiceSession.question_gate`). A yes heard just before the line closed is carried out before the call is reported; without one, the owner gets a notice for a reminder.
-   - The worker sends the caller's last 8 lines (`heard`). A time in a tool call counts only if it is in them, and their reading wins (`core/nlp/heard.py`). The settled arguments come back with the token and are what runs.
+   - The worker sends the caller's last 30 lines (`heard`); a reminder looks at 8 of them, an overnight list at all. The minutes of `snooze` are checked in the same way. A time in a tool call counts only if it is in them, and their reading wins (`core/nlp/heard.py`). The settled arguments come back with the token and are what runs.
    - The question holds no "yes" or "no": on a phone line the engine drops words it has just spoken as its own echo.
    - A token is for one call, tool and set of arguments, once, within 3 minutes of the end of its read-back (15 in all).
    - Once a tool that returns other people's text has answered in a call, or if the agent has webhook tools of its own (the worker runs those, so their answers are not seen here), `auto` becomes `confirm` for `write` and above, so injected text cannot act.
@@ -756,7 +759,7 @@ Per-user accounts unless noted.
 | W2-13 | `notion` | User token | read/write | none |
 | W2-14 | `slack` | User token | external_send | none |
 | W2-15 | `swiggy` | Account linking | read / money | Flag `CONNECTOR_SWIGGY=false` |
-| int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3); defer (P4) | — |
+| int | `voxa_personal` | Principal + PIN | `note.add\|search`, `task.add\|list\|complete`, `reminder.create\|cancel`, `wakeup.create` (P3), `overnight.add` (P4) | — |
 | int | `voxa_business` | — | `knowledge.search`, `callback.request` (B1) | — |
 
 **Google tools**
@@ -867,11 +870,11 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   - The pages that predate this list keep a place in it: Contacts, Campaigns and Voices under Business; Logs and System settings under Admin.
 - `lib/nav.ts` is the single source for the menu. Pages that are not built are not in the menu and answer 404. To ship one, add `app/<href>/page.tsx` and its id to `pages` in `features/<id>.ts` (§15.3), or set its status to `existing`.
 - The menu shows Admin when `GET /me` says `is_platform_admin`. Everyone else gets a notice on admin pages, which then send no request. The platform supplies provider keys, so other users see no provider setup. The API enforces access either way.
-- `GET /me` is `Me` in `dashboard/lib/types.ts`. `GET /usage` is not built; `Usage` there is the shape the page expects.
+- `GET /me` is `Me` in `dashboard/lib/types.ts`, `GET /usage` is `Usage`. Its `reached` names the meters that leave no room for another call.
 - i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both languages in `dashboard/messages/` must have the same keys; a feature's texts are in `messages/features/`; the type check enforces it.
 - Times are shown and entered in the browser's time zone. Every API request carries it as `X-Timezone`; a new workspace takes its `timezone` from that header.
 - A person signed in without an account (403 `signup_closed`, 429 `signup_limit`) gets a screen that says why, instead of the shell.
-- `/legal` is a public placeholder that says no terms or privacy policy are published yet.
+- `/legal`, `/legal/terms` and `/legal/privacy` are public. Their text states what the code stores, for how long and who processes it, so change it with the code.
 - The sign-up steps that sold plans (`/start/buy`, `/start/index`) are gone: the beta has no billing. They redirect to `/`.
 
 ---
@@ -888,6 +891,12 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Caller is a verified, non-cooling-off `user_phones` row → that user's workspace and personal agent (route `personal`):
   - `principal='user'`, `guards.pin_required`, whatever `require_pin_inbound` says;
   - neutral pre-PIN plan (§7.3), 120 s, platform pool, 5 a day per caller number (§6.7).
+- If that user chose a business agent for their own calls (`user_profile.inbound_agent_id`, `PUT /personal/inbound`), it answers first (route `demo`, B8): no PIN, `principal='third_party'` and no user, so every personal tool is denied whatever is said; AI disclosure before its greeting; demo lead; `self` pool. A forged caller ID therefore reaches only what a customer may hear, and can use at most half of that user's `self` budget (`SELF_RESERVE`).
+  - If that agent is deleted, disabled, unready, of another workspace, or its budget is used up, the assistant answers (`choose()` gives the routes in order).
+  - `*` on the keypad → `POST /internal/v1/calls/{id}/assistant`: the call becomes a `personal` one with the pre-PIN plan, counted like one, and keeps the agent's voice and providers. The worker plays the PIN greeting over whatever is being said.
+- Otherwise, while a platform admin has one open, their agent (route `open`, `services/open_line.py`, `/admin/open-line`): an ordinary business call with disclosure, lead and the `approved` pool, 5 minutes at most.
+  - One row, `system_flags.open_line`: agent, end (default 24 h, at most 7 days) and limits per day (calls per caller, calls, minutes, US$), checked under the line lock against the ledger. It needs an admin owner and an approved workspace on every call.
+  - Never for a number that any user has verified, nor for people who opted out (platform, workspace or contact): these keep the route below.
 - Otherwise `unknown_caller_policy`:
   - `reject`, or
   - the platform "Voxa info" agent (route `info`), defined in code, so `agent_id` is null: explains sign-up, can look nothing up, takes re-consent (§6.3). Same caps.
@@ -943,10 +952,15 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - The read-back is always **absolute**: weekday, date, time and tz ("Shukravaar, 19 December, subah 7 baje"). The user confirms before the brief exists.
 
 **P4 — Deferred tasks**
-- Authorization quotes are verified against the caller's own transcript.
-- The planner uses the metered LLM, max 6 steps, scoped connectors only.
-- Read/draft run automatically. Sends run only if authorized. Ambiguous items → `needs_input`. Everything is audited.
-- The morning report goes to the dashboard, Telegram and optionally a call.
+- Code: `control_plane/personal/overnight/`; tables `deferred_batches` (a list) and `deferred_task_runs` (its items, each also a task).
+- **An item holds one exact action** (`{tool, args}`) and the sentence that describes it. The user's yes (`allowed_at`) belongs to that sentence: in a call it is the confirmation of `overnight.add`, on the dashboard a tick or "Yes, do this" with the action's hash. The model cannot set it.
+- Permission quotes are verified against the caller's own transcript before the list starts. One that is not there does not count.
+- `connectors/deferred.py` is the executor's way in by `run_id`: same accounts, tool policies, argument checks, limits and audit. Only `deferrable` tools. `read` runs by itself; every other tier runs only with an unused yes to the same action, which is spent (`spent_at`) in the commit before the provider is contacted.
+- An item without an exact action is looked into with the metered LLM, max 6 steps. If it asks for more than a lookup, that becomes a suggestion for the user, so text it has read can at worst make a bad suggestion.
+- Job `overnight.run` (slow runner) begins 10 minutes after a call and not before it has ended; items that need no model go first. After a restart a spent item without a result is reported as "may have gone through".
+- Reports (page, notice, `overnight.report` in a call) group items by `outcomes.py`, from the `tool_audit` rows of the item: "sent or created" needs an `executed` row and a spent yes. Only such an item completes its task.
+- It ends at `OVERNIGHT_RUN_USD` per list, `OVERNIGHT_DAILY_USD` per workspace, the kill switch, "Stop", or the report.
+- Job `overnight.report` closes the list at the end of quiet hours, or 7:00, and emits `deferred.report_ready`: dashboard, Telegram, email. No calls in this version.
 
 **P5 — Reminders and wake-ups**
 - `personal_self` briefs with retries every N minutes, M attempts. `unknown` is included in `only_if`.
@@ -954,6 +968,8 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Pre-dial health check at T−5 min. Cap or pause → fail and notify (§6.7). Dead-man alert.
 
 **P6 — Briefings:** series briefs. The hydrator runs only on **outbound** self calls (trusted path) or after a successful PIN on inbound.
+- `user_profile.daily_calls` holds what the user wants; `control_plane/personal/daily.py` keeps one daily `reminder` series per call that is on. The spec and the plan hold nothing private.
+- Until `daily_briefing` hears a plain yes to "is that you?" (`core/nlp/identity.py`), the executor refuses every tool of the call. Then the day is gathered and given to the model as data.
 
 ### 11.2 Business
 
@@ -990,8 +1006,17 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Per-rule caps: hot recall max 2, warm sequence max 3. `leads.auto_recalls_total` ≤ 4 per lead overall. After that the lead is parked.
 - **Manual actions supersede automation.** `call-now`, `schedule`, `mark-lost` and `pause` cancel pending `system:lead_engine` briefs for the lead and set `followup_step` accordingly.
 - Recalls are `promotional` → approved workspace, registered DID and the full gate. In sandbox, use self-demo.
+- Off until the workspace switches it on; the next conversation then starts it. A recall rings once, without retries. A step that never rang (superseded) can be taken again; one the gate refused parks the lead. A new conversation moves the recall that waits. One waiting recall per lead.
+- Any do-not-call list, the platform's included, stops the lead at once and refuses resume.
+- The dialer calls `followup.recheck` as it claims a lead's call (setting, state, caps, opt-out, an analysis still to come) and counts the recall there. The lead stays locked until the claim is stored; a lead that is locked already is asked about again in 5 s.
+- `leads.halted_at` (0032) is when the lead last declined, booked, or was closed or paused. Calls the owner planned before it are cancelled with a notice; later ones stand.
+- After a rejected call (603) the next automatic one is on another day.
+- Known limits: deleting a contact that only its own flag blocks forgets the block (a number on the do-not-call list stays there). A recall the gate refuses parks the lead until the next conversation or resume. "Call now" outside calling hours waits for the morning. Answered calls whose analysis fails are not counted as interactions, and hold a recall for an hour at most. Campaign rows are not removed with a contact.
 
 **B5 — Owner dashboard:** board, detail, actions, digest at 20:00 local, analytics (demo leads filterable).
+- `control_plane/business/`: every figure counts phone calls with customers only. Calls with the owner, browser tests, redacted calls and the personal assistant's are left out; self-demos are shown apart.
+- Answer rate = answered by a person / outgoing calls that rang. Conversion = booked or won / new leads of the period that an agent talked to. Cost per lead = cost of the period's calls / the same leads.
+- The digest has no loop: what happens in a day plans that day's (`digest.plan` → `digest.send`), and a digest plans the next while something is coming up. Off = `digest.ready` in `notify_prefs.muted`.
 
 **B6 — Scheduled intent calls**
 - Form or CSV → `intent_batch`. Presets: bargain, console (helpline label), pickup_ready, payment_reminder, survey, custom.
@@ -1029,16 +1054,17 @@ All routes are under `/api/v1` except `/internal`.
 | compliance | `GET/POST/DELETE /compliance/dnc` U (workspace entries); `GET /compliance/audit`, `/compliance/consents` U; `POST /compliance/check` U; `GET /usage` U |
 | connectors | `GET /connectors` U; `POST /connectors/{id}/connect` U; `GET /connectors/{id}/oauth/start` U; `POST /connectors/oauth/complete` U (state + cookie); `POST /connectors/{id}/test` U; `DELETE /connectors/{id}/accounts/{acc}` U; `GET/PUT /tool-policies` U; `GET /tool-audit` U |
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
-| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); deferred U; `POST /personal/telegram/link` U |
-| leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) |
+| personal | `GET/PUT /personal/profile` U; `GET/PUT /personal/inbound` U (§10); `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/overnight`, `POST /personal/overnight/{id}/start\|stop`, `POST /personal/overnight/items/{id}/allow\|dismiss` U (P4); `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); `POST /personal/telegram/link` U |
+| leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) **(built)** |
+| intent calls | `GET/POST /intent-batches` U; `GET /intent-batches/{id}`, `POST /intent-batches/{id}/entries\|start\|cancel\|rerun-failed` U; `GET/PUT /intent-batches/entries/{id}` U; `POST /intent-batches/import`, `GET /intent-batches/template` U (B6). Single entries: `/briefs/{id}/…` |
 | knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
 | builder | `GET /builder/templates`, `/builder/personas` U; `POST /builder/draft` U; `GET/POST /builder/quality-checks` U; `GET /builder/quality-checks/{id}`, `POST …/cancel` U (B2) |
-| numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
+| numbers | `GET/PUT/DELETE /admin/open-line` A (§10); `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
 | monitor | `POST /monitor/tickets` U; WS stream (workspace-filtered); `GET /monitor/active` U |
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/reconsent` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `POST /internal/v1/calls/{id}/assistant` S† (the star key, §10); `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/reconsent` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 
@@ -1189,9 +1215,8 @@ A schema may change while its feature is being built; its file says who owns it.
 - **Follow-up calls are `promotional`**, which needs `COMPLIANCE_ALLOW_PROMOTIONAL=true`, an imported DND register and the approved pool. Until then B4 and the recall in B-2 can be shown only as a self-demo.
 - **Transfers are off** (`TRANSFERS_ENABLED=false`). B7's warm transfer waits for a bridged second leg; `console` calls give the helpline number instead.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
-- **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. There are no pages yet for briefs, webhooks or notices, though their APIs are done (B6, B7).
+- B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 

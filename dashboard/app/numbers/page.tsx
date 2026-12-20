@@ -4,7 +4,7 @@ import { Hash, Plus, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
-import { BetaNumberNotice } from "@/components/BetaNumberNotice";
+import { IndianNumberNotice } from "@/components/IndianNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -206,7 +206,7 @@ export default function NumbersPage() {
 
       <Modal open={adding} onClose={() => setAdding(false)} title="Add a phone number">
         <div className="space-y-3">
-          <BetaNumberNotice />
+          <IndianNumberNotice />
           <Field
             label="Number"
             hint="Include the country code, e.g. +918012345678"

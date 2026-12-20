@@ -376,7 +376,8 @@ def should_retry(outcome: RetryOn, policy: RetryPolicy, attempts_made: int) -> b
 def default_retry_policy(kind: BriefKind) -> RetryPolicy:
     """``unknown`` is retried by default only for wake-ups and reminders (§5.3)."""
     if kind in PERSONAL_KINDS:
-        return RetryPolicy(only_if=["no_answer", "busy", "unknown"])
+        # All tries fit into the 15 minutes after which such a call is missed.
+        return RetryPolicy(backoff_s=[300], only_if=["no_answer", "busy", "unknown"])
     return RetryPolicy()
 
 

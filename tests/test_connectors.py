@@ -870,7 +870,8 @@ async def test_every_decision_is_audited_without_secrets(fake):
         ("executed", None),
     ]
     assert page[0]["id"] == rows[1]["id"]
-    assert "4821" not in str(rows) and "4111" not in str(rows)
+    said = str([{k: v for k, v in r.items() if k not in ("id", "call_id", "occurred_at")} for r in rows])
+    assert "4821" not in said and "4111" not in said
     async with system_session() as session:
         kept = (
             await session.execute(select(ToolAudit).where(ToolAudit.workspace_id == person.workspace_id))

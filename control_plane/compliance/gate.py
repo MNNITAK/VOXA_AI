@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs.lists import in_a_list
 from control_plane.compliance import costguard
 from control_plane.compliance.audit import GATE_VERSION, record_decision
 from control_plane.compliance.permit import DialPermit, issue_permit
@@ -39,6 +40,7 @@ from control_plane.db.models import (
     Agent,
     BriefAttempt,
     Call,
+    CallBrief,
     ComplianceAudit,
     ConsentRecord,
     Contact,
@@ -66,7 +68,7 @@ from core.briefs.contract import (
     Purpose,
     derive_purpose,
 )
-from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, UsageSourceKind
+from core.config.enums import CallDirection, ContactStage, StrEnum, TrustLevel, UsagePool, UsageSourceKind
 from core.config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -206,6 +208,13 @@ _E164 = re.compile(r"\+[1-9][0-9]{6,14}")
 _INDIAN = re.compile(r"\+91[2-9][0-9]{9}")
 
 
+#: Used up until the ledger's next day, which starts at midnight in India.
+DAILY_LIMITS = frozenset({
+    ReasonCode.GLOBAL_POOL_EXHAUSTED, ReasonCode.USER_CAP_CALLS, ReasonCode.USER_CAP_MINUTES,
+    ReasonCode.USER_CAP_USD, ReasonCode.USER_CAP_TARGETS, ReasonCode.SELF_CAP,
+})
+
+
 @dataclass
 class _Findings:
     """The checks of one decision, in order."""
@@ -320,8 +329,10 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
                 session, EventType.COMPLIANCE_BLOCKED, subject_type="call", subject_id=req.call_id,
                 payload={"brief_id": req.brief_id, "reasons": reasons},
             )
-        # The user is told once a day: a campaign is refused once per number.
-        if any(reason.startswith("USER_CAP_") for reason in reasons) and await ratelimit.hit(
+        # The user is told once a day. The dialer tells them about a list, with its calls.
+        brief = await get_scoped(session, CallBrief, req.brief_id) if req.brief_id else None
+        listed = brief is not None and in_a_list(brief)
+        if not listed and any(reason.startswith("USER_CAP_") for reason in reasons) and await ratelimit.hit(
             session, f"cap_notice:{req.workspace_id}", limit=1, window_s=ratelimit.DAY_S, now=req.now
         ):
             await notify(
@@ -463,7 +474,7 @@ async def _run_checks(session: AsyncSession, req: DialRequest, found: _Findings,
         found.skip("agent", "scripted call")
     elif preview and req.agent_id is None:
         found.skip("agent", "not asked")
-    elif await _agent_ready(session, req.agent_id):
+    elif await _agent_ready(session, req.agent_id, may_be_off=to_self and req.kind == "scheduled_intent"):
         found.ok("agent")
     else:
         found.block("agent", ReasonCode.AGENT_NOT_READY)
@@ -494,9 +505,10 @@ async def _check_request(session: AsyncSession, req: DialRequest) -> None:
         raise ValueError("the call is to another number")
 
 
-async def _agent_ready(session: AsyncSession, agent_id: str | None) -> bool:
+async def _agent_ready(session: AsyncSession, agent_id: str | None, *, may_be_off: bool) -> bool:
+    """``may_be_off``: its owner tries it on their own phone before they switch it on."""
     agent = await get_scoped(session, Agent, agent_id) if agent_id else None
-    if agent is None or not agent.is_active:
+    if agent is None or not (agent.is_active or may_be_off):
         return False
     return bool((await agent_readiness(session, agent.config or {}))["ready"])
 
@@ -639,14 +651,17 @@ async def _check_concurrency(
         found.ok("concurrency")
 
 
-async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+async def closed_to_everybody(session: AsyncSession, phone: str) -> bool:
+    """On the platform's own list: whoever it is opted out of every workspace."""
     with platform_read():
-        listed = (
-            await session.execute(
-                select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
-            )
-        ).first()
-    if listed is not None:
+        listed = await session.execute(
+            select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
+        )
+    return listed.first() is not None
+
+
+async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+    if await closed_to_everybody(session, phone):
         found.block("dnc", ReasonCode.ON_DNC, list="platform")
         return
     if to_self:
@@ -656,7 +671,10 @@ async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_
     entry = (await session.execute(select(DncEntry.id).where(DncEntry.phone == phone))).first()
     contact = (
         await session.execute(
-            select(Contact.id).where(Contact.phone_number == phone, Contact.do_not_call.is_(True))
+            select(Contact.id).where(
+                Contact.phone_number == phone,
+                or_(Contact.do_not_call.is_(True), Contact.stage == ContactStage.DO_NOT_CALL),
+            )
         )
     ).first()
     if entry is not None or contact is not None:
@@ -1093,6 +1111,7 @@ async def transfer_failed(session: AsyncSession, call: Call, audit_id: int, *, e
 
 
 __all__ = [
+    "DAILY_LIMITS",
     "GATE_VERSION",
     "Decision",
     "DecisionKind",

@@ -54,6 +54,8 @@ class CallGuards(BaseModel):
     confirm_actions: bool = True
     opt_out_confirmation: bool = True
     pin_required: bool = False
+    #: The agent never asks for a card number, PIN or OTP (``core/engine/guards.py``).
+    no_card_details: bool = False
 
     @model_serializer(mode="wrap")
     def _only_requested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

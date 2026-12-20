@@ -19,7 +19,7 @@ from control_plane.connectors import executor
 from control_plane.db.models import Call, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.security.pin import MAX_DIGITS, caller_key, check_pin
-from control_plane.services.inbound import unlock
+from control_plane.services.inbound import to_assistant, unlock
 from control_plane.tenancy import with_scope
 from core.config.enums import Principal
 from core.utils.clock import system_clock
@@ -43,7 +43,7 @@ class ToolExecuteRequest(BaseModel):
     #: From an earlier ``confirm`` answer, after ``/tools/confirm`` said yes.
     confirmation_token: str | None = Field(default=None, max_length=200)
     #: What the caller said last, oldest first. Times are only taken from here.
-    heard: list[Annotated[str, Field(max_length=1_000)]] = Field(default_factory=list, max_length=8)
+    heard: list[Annotated[str, Field(max_length=1_000)]] = Field(default_factory=list, max_length=30)
 
 
 class ToolExecuteResponse(BaseModel):
@@ -93,6 +93,11 @@ class PinResponse(BaseModel):
     context: str | None = None
     #: The plan that replaces a ``pin_required`` one: the user's own assistant.
     plan: dict[str, Any] | None = None
+
+
+class AssistantResponse(BaseModel):
+    #: A ``CallPlan`` that waits for the PIN.
+    plan: dict[str, Any]
 
 
 M = TypeVar("M", bound=BaseModel)
@@ -247,6 +252,22 @@ async def submit_pin(call_id: str, request: Request, x_call_token: CallToken = N
         else:
             answer["plan"] = plan.model_dump(mode="json")
     return answer
+
+
+@router.post(
+    "/calls/{call_id}/assistant", response_model=AssistantResponse, dependencies=[Depends(_no_store)]
+)
+async def switch_to_assistant(call_id: str, x_call_token: CallToken = None) -> dict[str, Any]:
+    """The caller pressed ``*`` while one of their own business agents answered (§10).
+    The plan asks for the PIN and knows nothing about them yet."""
+    try:
+        call = await executor.live_call(call_id, x_call_token)
+    except executor.CallRefused as exc:
+        raise _refuse(exc) from None
+    plan = await to_assistant(call, now=system_clock.now())
+    if plan is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This call cannot go on with the caller's assistant.")
+    return {"plan": plan.model_dump(mode="json")}
 
 
 def personal_context(profile: UserProfile) -> str:

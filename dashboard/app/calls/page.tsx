@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { Suspense, useEffect, useState } from "react";
 
 import { CallLauncher } from "@/components/calls/CallLauncher";
+import { LimitNotice, UsageToday } from "@/components/calls/Limits";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -92,6 +93,9 @@ function CallsView() {
           </Button>
         }
       />
+
+      <LimitNotice className="mb-4" />
+      <UsageToday className="mb-4" refresh={total} />
 
       {/* Filters sit in one row above the table, as a single control group. */}
       <Card className="mb-4" padded={false}>

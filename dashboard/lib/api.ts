@@ -31,6 +31,7 @@ import type {
   VadSegment,
   VadSeries,
   Voice,
+  Why,
 } from "./types";
 
 const BASE = "/api/proxy";
@@ -83,7 +84,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = (payload as { detail?: unknown })?.detail;
     let message = `Request failed (${response.status})`;
     if (response.status === 501) {
-      message = "This is not available in the beta yet.";
+      message = "This is not available.";
+    } else if (response.status === 404 && typeof detail === "string" && /^\S+ \S+ not found$/.test(detail)) {
+      // The API names the row it did not find, which tells the reader nothing.
+      message = "This was not found. It may have been deleted.";
     } else if (typeof detail === "string") {
       message = detail;
     } else if (Array.isArray(detail)) {
@@ -205,7 +209,7 @@ export const api = {
       metadata?: Record<string, unknown>;
       overrides?: Record<string, unknown>;
       scheduled_at?: string | null;
-    }) => post<Call>("/calls", body),
+    }) => post<Call & { why: Why | null }>("/calls", body),
     /**
      * Browser call, step 1: reserve a room and get join credentials.
      *

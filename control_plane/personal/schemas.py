@@ -47,6 +47,25 @@ class ProfileOut(_Out):
     telegram_linked: bool
 
 
+class InboundIn(_In):
+    """Who answers when the user calls the shared number from their own phone."""
+
+    #: One of their business agents. Null: their assistant.
+    agent_id: str | None = Field(max_length=36)
+
+
+class InboundOut(BaseModel):
+    agent_id: str | None
+    #: The chosen agent cannot answer (deleted, switched off, or without a usable
+    #: provider), so the assistant does.
+    unavailable: bool
+    #: The number to call. Null: the platform has none yet.
+    number: str | None
+    #: Only a verified phone is recognised.
+    phone_verified: bool
+    has_pin: bool
+
+
 # -- phones (verification and takeover) ---------------------------------------
 
 

@@ -64,7 +64,9 @@ plan(
     ),
 )
 plan_without_id(
-    ("GET", f"{P}/profile"), ("PUT", f"{P}/profile"), ("POST", f"{P}/phones"), ("PUT", f"{P}/pin"),
+    ("GET", f"{P}/profile"), ("PUT", f"{P}/profile"), ("GET", f"{P}/inbound"), ("PUT", f"{P}/inbound"),
+    ("POST", f"{P}/phones"), ("PUT", f"{P}/pin"),
     ("POST", f"{P}/pin/reset"), ("POST", f"{P}/telegram/link"), ("POST", f"{P}/notes"), ("POST", f"{P}/tasks"),
+    ("GET", f"{P}/daily-calls"), ("PUT", f"{P}/daily-calls"),
     why="the caller's own, whatever is sent",
 )

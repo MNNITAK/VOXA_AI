@@ -198,6 +198,10 @@ def _words(text: str) -> list[_Word]:
         ):
             before.value, before.end, before.raw = before.value + value, found.end(), raw
             continue
+        if before and before.kind == "number" and raw in ("more", "extra"):
+            continue  # five more minutes
+        if kind == "unit" and len(words) > 1 and before.raw in ("aur", "और") and words[-2].kind == "number":
+            words.pop()  # paanch aur minute
         words.append(_Word(kind, value, found.start(), found.end(), raw))
     return words
 
@@ -287,7 +291,7 @@ def _amount(said: _Said, i: int) -> tuple[int, int] | None:
 
 #: Said around a length of time without changing it: "in like ten minutes", "haan, das minute".
 _ROUGHLY = frozenset(
-    "like just maybe say roughly approximately exactly only bas sirf lagbhag karib kareeb takriban बस सिर्फ लगभग करीब "
+    "more another extra like just maybe say roughly approximately exactly only bas sirf lagbhag karib kareeb takriban बस सिर्फ लगभग करीब "
     "yes yeah ok okay please haan ji um uh make it do kar हाँ हां जी".split()
 )
 

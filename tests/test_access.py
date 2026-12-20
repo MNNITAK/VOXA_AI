@@ -749,7 +749,8 @@ def test_worker_refuses_a_plan_it_cannot_honour():
     _check_supported(CallPlan(**base, first_message="Hello.", extra_context="# This call"))
     for extra in (
         {"mode": "scripted_tts"},
-        {"guards": CallGuards(must_not_say=["x"])},
+        {"guards": CallGuards(confirm_actions=False)},
+        {"guards": CallGuards(price={"side": "buyer"})},
         {"tools": [{"name": "x"}]},
         {"transfer_targets": [{"label": "Asha", "kind": "other"}]},
     ):

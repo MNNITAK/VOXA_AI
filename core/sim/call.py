@@ -9,8 +9,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from core.briefs.plan import CallGuards
 from core.config.enums import CallStatus
 from core.config.schemas import AgentConfig, LanguageConfig
+from core.engine import guards as speech_guards
 from core.engine.analysis import analyse_call
 from core.engine.events import Event, EventType
 from core.engine.session import VoiceSession
@@ -115,6 +117,7 @@ class SimCall:
         analyse: bool = True,
         answered: asyncio.Event | None = None,
         ring_s: float = 0.0,
+        guards: CallGuards | None = None,
     ) -> None:
         self.call_id = call_id or str(uuid.uuid4())
         self.config = config
@@ -135,6 +138,7 @@ class SimCall:
         #: None means the line is already up, or rings for ``ring_s`` first.
         self.answered = answered
         self.ring_s = ring_s
+        self.guards = guards or CallGuards()
         self.line = SimLine(self.call_id, brain, latency or Latency())
 
     async def run(self) -> SimResult:
@@ -154,6 +158,7 @@ class SimCall:
                 first_message_interruptible=self.first_message_interruptible,
                 await_answer=self.direction == "outbound",
             )
+            speech_guards.install(session, self.guards)
             for name, handler in self.tools.items():
                 session.tools.register(name, handler)
             session.tools.set_connector_dispatcher(self.connector_dispatcher)

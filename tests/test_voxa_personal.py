@@ -25,11 +25,20 @@ from tests.calls import park_other_dials
 from tests.compliance_world import clean_slate, roomy
 from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
 from tests.db import system_session
+from tests.gate import providers_ready
 from tests.isolation.registry import phone
 
 IST = ZoneInfo("Asia/Kolkata")
 PLAN = {"timezone": "Asia/Kolkata", "agent_config": {"language": {"output_language": "en-IN"}}}
 HINDI = {"timezone": "Asia/Kolkata", "agent_config": {"language": {"output_language": "hi-IN"}}}
+
+
+@pytest.fixture
+async def open_line(monkeypatch):
+    """What the real gate needs before it lets a call to oneself out."""
+    await clean_slate()
+    await providers_ready()
+    roomy(monkeypatch)
 
 
 async def ready_person(*, verified: bool = True):
@@ -38,7 +47,8 @@ async def ready_person(*, verified: bool = True):
 
     person = await new_person(display_name="Asha", language="hi-IN")
     async with system_session() as session:
-        agent = Agent(workspace_id=person.workspace_id, name="Assistant", config={"name": "Assistant"})
+        config = AgentConfig(name="Assistant", goal="Help.").model_dump(mode="json")
+        agent = Agent(workspace_id=person.workspace_id, name="Assistant", config=config)
         session.add(agent)
         await session.flush()
         await session.execute(
@@ -291,7 +301,8 @@ async def test_a_stranger_gets_none_of_it():
 
 
 async def test_the_assistants_prompt_and_tools_stay_small():
-    """They are sent on every turn, and Groq allows 7,000 tokens a minute. They were 8,259 characters."""
+    """They are sent on every turn, and Groq allows 7,000 tokens a minute. Without the two tools for
+    the night they were 8,259 characters."""
     person = await ready_person()
     async with system_session() as session:
         own = await session.scalar(
@@ -306,16 +317,14 @@ async def test_the_assistants_prompt_and_tools_stay_small():
     schemas = ToolRegistry(config.tools, ToolExecutionContext(call_id="x")).schemas()
     assert {s["name"] for s in schemas} == {
         "note_add", "note_search", "task_add", "task_list", "task_complete", "reminder_create",
-        "reminder_cancel", "wakeup_create", "confirm_action",
+        "reminder_cancel", "wakeup_create", "confirm_action", "overnight_add", "overnight_report",
     }
     size = len(build_system_prompt(config, direction="web")) + len(json.dumps(schemas))
-    assert size <= 8_259 / 2, size
+    assert size <= 5_500, size
 
 
 @pytest.mark.parametrize("ahead", ["in one minute", "ek minute baad"])
-async def test_a_reminder_for_the_next_minute_rings_on_time(monkeypatch, ahead):
-    await clean_slate()
-    roomy(monkeypatch)
+async def test_a_reminder_for_the_next_minute_rings_on_time(open_line, ahead):
     person = await ready_person()
     async with http_client() as client:
         call = await call_of(person)
@@ -333,10 +342,8 @@ async def test_a_reminder_for_the_next_minute_rings_on_time(monkeypatch, ahead):
         assert fake.sip_requests == [brief.target_phone]
 
 
-async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(monkeypatch):
+async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(open_line):
     """P-6: from the caller's words to the scheduler's dial, on the simulated line."""
-    await clean_slate()
-    roomy(monkeypatch)
     person = await ready_person()
     async with http_client() as client:
         call = await call_of(person, HINDI)

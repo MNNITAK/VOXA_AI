@@ -19,8 +19,11 @@ export function AuthPage({ children }: { children: ReactNode }) {
         <Link href="/start" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
           {t("about")}
         </Link>
-        <Link href="/legal" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
+        <Link href="/legal/terms" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
           {t("legal")}
+        </Link>
+        <Link href="/legal/privacy" className="underline-offset-4 hover:text-[var(--text)] hover:underline">
+          {t("privacy")}
         </Link>
         <LanguageSwitch />
       </div>

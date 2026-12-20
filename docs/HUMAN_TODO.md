@@ -93,6 +93,12 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
 - [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
       English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
+- [ ] **Have `ANSWERING` in `control_plane/briefs/wording.py` read by native speakers:** how an agent
+      that is called says it is an AI.
+- [ ] **Have the openings of reminder, wake-up and daily calls read by native speakers.** Same file
+      (`_REMINDER`, `_WAKEUP`, `_MORNING`, `_EVENING`), one or two sentences each: Bengali, Gujarati,
+      Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu, and a look at the Hindi. Only people who
+      asked for these calls hear them, so this does not block the beta.
 - [ ] **Restrict the inbound trunk to Vobiz's IPs, before launch.** Inbound works, so do it now:
       1. Ask Vobiz support for the complete list of their SIP *signalling* IP addresses or
          ranges, and to tell you before it changes.
@@ -249,9 +255,12 @@ connector shows as "not set up" and nothing else is affected.
 
 - [ ] DLT/TRAI registration before any promotional calling to third parties.
 - [ ] Privacy policy and consent wording review.
-- [ ] **Text for `/legal`.** Anyone can open it; it now says nothing is published yet.
-      Send Claude the terms of use, the privacy policy (what is stored, for how long,
-      which outside services process calls) and a contact address for requests.
+- [ ] **Read `/legal/terms` and `/legal/privacy`.** They are a DRAFT written from what the code does,
+      not legal advice; have them checked by someone who knows Indian law. They are public once
+      deployed. Set `LEGAL_CONTACT_EMAIL` for the dashboard (on Vercel too); until then they say
+      "contact the person who runs this site". Account deletion is by hand, so someone must read
+      that mailbox. If you change the retention or backup days, change the privacy text too.
+      Agents still say "This call may be recorded" although no audio is saved: decide if that stays.
 
 ## Optional
 

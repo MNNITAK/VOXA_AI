@@ -31,10 +31,9 @@ async def list_templates() -> list[BuilderTemplate]:
 async def draft_agent(payload: WizardAnswers, scope: Scope) -> DraftOut:
     """Write an agent from the answers. Saves nothing. 429 when the day's drafts are used."""
     try:
-        config, notes, left = await draft.write_draft(payload)
+        return await draft.write_draft(payload)
     except draft.DraftLimitReached:
         raise HTTPException(429, "You have used today's drafts. Edit the last one, or come back tomorrow.") from None
-    return DraftOut(config=config, notes=notes, drafts_left_today=left)
 
 
 @router.get("/personas", response_model=list[PersonaOut])

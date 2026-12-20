@@ -23,6 +23,7 @@ from control_plane.compliance.gate import DialRequest, can_transfer, preview_dia
 from control_plane.db.locks import lock_lines
 from control_plane.db.models import ComplianceAudit, ConsentRecord, DncEntry, PlatformDnc, Workspace
 from control_plane.db.session import get_session, session_scope
+from control_plane.leads import followup
 from control_plane.metering import brakes, pools
 from control_plane.metering.ledger import LEDGER_TZ, ledger_day
 from control_plane.security import ratelimit
@@ -95,7 +96,15 @@ async def add_dnc(payload: DncIn, scope: Scope, session: AsyncSession = Depends(
         session, workspace_id=scope.workspace_id, phone=phone, source="manual", reason=payload.reason,
         now=system_clock.now(),
     )
-    return (await session.execute(select(DncEntry).where(DncEntry.phone == phone))).scalar_one()
+    entry = (await session.execute(select(DncEntry).where(DncEntry.phone == phone))).scalar_one()
+    await _leads_follow(session, phone)
+    return entry
+
+
+async def _leads_follow(session: AsyncSession, phone: str) -> None:
+    """The list is stored first: from then on the gate refuses, whatever happens here."""
+    await session.commit()
+    await followup.consent_changed(phone, now=system_clock.now())
 
 
 @router.delete(
@@ -109,7 +118,9 @@ async def remove_dnc(entry_id: str, session: AsyncSession = Depends(get_session)
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This person asked for no more calls. Record their consent to allow them again."
         )
+    phone = entry.phone
     await session.delete(entry)
+    await _leads_follow(session, phone)
 
 
 class FreshConsentIn(BaseModel):
@@ -130,10 +141,13 @@ async def record_consent(
     Reopens the number for this workspace only. Whoever opted out of the whole
     platform stays opted out.
     """
+    entry = await require_scoped(session, DncEntry, entry_id)
+    phone = entry.phone
     await suppression.allow_again(
-        session, await require_scoped(session, DncEntry, entry_id), method=payload.method,
-        evidence=payload.evidence, actor=f"user:{scope.user_id}", now=system_clock.now(),
+        session, entry, method=payload.method, evidence=payload.evidence, actor=f"user:{scope.user_id}",
+        now=system_clock.now(),
     )
+    await _leads_follow(session, phone)
 
 
 # --------------------------------------------------------------------------- #
@@ -269,6 +283,8 @@ class UsageClass(BaseModel):
     calls: UsageMeter
     minutes: UsageMeter
     usd: UsageMeter
+    #: The meters that leave no room for another call today.
+    reached: list[Literal["calls", "minutes", "usd"]]
 
 
 class UsageOut(BaseModel):
@@ -300,15 +316,23 @@ async def usage(scope: Scope, session: AsyncSession = Depends(get_session)) -> U
             )
             for category in UsageCategory
         }
+        calls = costguard.web_calls_per_day() if name == "sandbox" else caps.calls
+        room = {
+            "calls": calls is None or calls - used[UsageCategory.CALLS] >= 1,
+            "minutes": caps.minutes is None or caps.minutes * 60 - used[UsageCategory.SECONDS] >= costguard.MIN_CALL_S,
+            "usd": caps.usd is None
+            or pools.affordable_seconds(caps.usd - used[UsageCategory.USD]) >= costguard.MIN_CALL_S,
+        }
         classes.append(
             UsageClass(
                 id=name,
                 calls=UsageMeter(
                     used=used[UsageCategory.CALLS],
-                    limit=costguard.web_calls_per_day() if name == "sandbox" else caps.calls,
+                    limit=calls,
                 ),
                 minutes=UsageMeter(used=round(used[UsageCategory.SECONDS] / 60, 2), limit=caps.minutes),
                 usd=UsageMeter(used=round(used[UsageCategory.USD], 4), limit=caps.usd),
+                reached=[meter for meter, left in room.items() if not left],
             )
         )
     day = ledger_day(now)

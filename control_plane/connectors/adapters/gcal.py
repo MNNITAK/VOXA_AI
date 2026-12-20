@@ -174,6 +174,7 @@ class ListEvents(ConnectorTool):
     name = "calendar.list_events"
     description = "List events in the account owner's Google Calendar between two times."
     tier = RiskTier.READ
+    deferrable = True
     parameters = {
         "type": "object",
         "properties": {"start": _TIME, "end": _TIME},
@@ -207,6 +208,7 @@ class FreeBusy(ConnectorTool):
     name = "calendar.free_busy"
     description = "Find out whether the account owner is free between two times."
     tier = RiskTier.READ
+    deferrable = True
     returns_content = False
     parameters = ListEvents.parameters
 
@@ -243,6 +245,7 @@ class CreateEvent(ConnectorTool):
     name = "calendar.create_event"
     description = "Add an event to the account owner's Google Calendar."
     tier = RiskTier.WRITE
+    deferrable = True
     returns_content = False
     parameters = {
         "type": "object",

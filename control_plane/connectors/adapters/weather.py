@@ -25,6 +25,7 @@ class Forecast(ConnectorTool):
     name = "weather.forecast"
     description = "Weather now and the forecast for a city or town, for today or up to six days ahead."
     tier = RiskTier.READ
+    deferrable = True
     personal = False
     third_party_opt_in = True
     parameters = {

@@ -73,6 +73,7 @@ class ResolveContact(ConnectorTool):
         "If nobody is found, try the name in the other script, Latin or Devanagari."
     )
     tier = RiskTier.READ
+    deferrable = True
     parameters = {
         "type": "object",
         "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 100}},

@@ -15,6 +15,7 @@ from control_plane.briefs.wording import DISCLOSURE, RECORDING, disclosure  # no
 from control_plane.db.models import Agent, BriefAttempt, CallBrief, PhoneNumber, Workspace  # noqa: E402
 from control_plane.scheduler.dialer import Dialer  # noqa: E402
 from control_plane.sim import fake_telephony  # noqa: E402
+from core.briefs.contract import PERSONAL_KINDS  # noqa: E402
 from core.briefs.plan import CallPlan  # noqa: E402
 from core.config.languages import LANGUAGES, get, spoken_language  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
@@ -69,8 +70,9 @@ def test_other_people_are_told_how_to_stop_the_calls():
 )
 def test_transfers_are_offered_only_where_the_call_may_go(values, labels):
     plan = compiled(**values)
+    reminds = {"snooze", "reminder_done"} if plan.kind in PERSONAL_KINDS else set()
     assert plan.metadata["transfer_policy"]["labels"] == labels
-    assert tools(plan) == {"end_call", "get_current_time"} | ({"transfer_call"} if labels else set())
+    assert tools(plan) == {"end_call", "get_current_time"} | ({"transfer_call"} if labels else set()) | reminds
     assert plan.tools == [] and plan.transfer_targets == [], "the worker refuses plans that set these"
 
 

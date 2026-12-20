@@ -34,6 +34,7 @@ from core.config.enums import CallStatus
 from core.config.prompt import AGENT_NAME
 from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
+from core.engine import guards
 from core.engine.session import VoiceSession
 from core.providers.registry import (
     ChainedCredentialResolver,
@@ -41,7 +42,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import compliance, connector_tools, scripted
+from worker import compliance, connector_tools, reminders, scripted
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
 from worker.heartbeat import start_heartbeat
@@ -92,8 +93,14 @@ _UNSUPPORTED = ("mode", "guards", "tools", "transfer_targets")
 def _check_supported(plan: CallPlan) -> None:
     if plan.mode == "scripted_tts" and plan.script_ciphertext:
         plan = plan.model_copy(update={"mode": "conversational"})  # worker/scripted.py
-    if plan.guards == CallGuards(pin_required=True):
-        # The one guard there is code for: worker/connector_tools.py asks for the PIN.
+    try:
+        guards.for_plan(plan.guards)
+    except ValueError as exc:
+        raise CannotRun(f"the plan's guards cannot be enforced: {exc}") from None
+    # There is code for these: worker/connector_tools.py asks for the PIN, and
+    # core/engine/guards.py keeps the rest.
+    ours = {"pin_required", "price", "must_not_say", "no_card_details"}
+    if plan.guards == CallGuards(**plan.guards.model_dump(include=ours)):
         plan = plan.model_copy(update={"guards": CallGuards()})
     for name in _UNSUPPORTED:
         if getattr(plan, name) != CallPlan.model_fields[name].get_default():
@@ -284,7 +291,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     keypad = connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
+    for name, handler in reminders.handlers(
+        client, plan, call_token, lambda: session.context.transcript
+    ).items():
+        session.tools.register(name, handler)
     compliance.install(session, transport, client, plan, call_token)
+    guards.install(session, plan.guards)
 
     await reporter.attach(session)
 

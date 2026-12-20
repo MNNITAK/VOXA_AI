@@ -10,6 +10,8 @@ after midnight still means the day that was said.
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -19,11 +21,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.connectors.base import CallFacts, Connector, ConnectorContext, ConnectorTool, RiskTier, ToolResult
+from control_plane.connectors.schema import InvalidArguments
 from control_plane.db.models import Call, PendingConfirmation, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import NoteCreate, TaskCreate
-from core.nlp.heard import heard_time
+from core.config.settings import get_settings
+from core.config.tool_names import ToolNameMap
+from core.nlp.affirm import repeats
+from core.nlp.heard import heard_time, was_said
 from core.nlp.timeparse import ParsedTime, parse_time, spoken, spoken_rule
 
 if TYPE_CHECKING:
@@ -47,6 +53,9 @@ async def _facts(session: AsyncSession, ctx: ConnectorContext) -> CallFacts:
     """
     from control_plane.connectors.executor import call_facts
 
+    if ctx.call_id is None:  # an overnight list
+        zone = await session.scalar(select(UserProfile.timezone).where(UserProfile.user_id == ctx.user_id))
+        return CallFacts(ctx.clock.now(), zone or get_settings().default_timezone, "en")
     call = (await session.execute(select(Call).where(Call.id == ctx.call_id))).scalar_one()
     profile = (
         await session.execute(select(UserProfile).where(UserProfile.user_id == ctx.user_id))
@@ -136,8 +145,9 @@ class AddNote(ConnectorTool):
 
 class SearchNotes(ConnectorTool):
     name = "note.search"
-    description = "Find an earlier note by the words it would contain."
+    description = "Find an earlier note by the words it would contain. Answer only from what is found."
     tier = RiskTier.READ
+    deferrable = True
     parameters = {"type": "object", "properties": {"query": _TITLE}, "required": ["query"]}
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
@@ -198,6 +208,7 @@ class ListTasks(ConnectorTool):
     name = "task.list"
     description = "Say what is open on the caller's to-do list."
     tier = RiskTier.READ
+    deferrable = True
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -384,6 +395,173 @@ def _reminder_line(reminder: reminders.ReminderOut, facts: CallFacts) -> str:
     return ", ".join(filter(None, [what, often, at]))
 
 
+#: The caller's own words of permission in the read-back of ``overnight.add``.
+_QUOTED = re.compile(r"\d+\. (?:You said|Aapne kaha): (.+?)\. (?:So|Isliye:) ")
+
+
+class OvernightReport(ConnectorTool):
+    name = "overnight.report"
+    description = (
+        "Say what became of the tasks left for the night. Say only what it returns: something was sent or created "
+        "only if it stands under that heading."
+    )
+    tier = RiskTier.READ
+
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        from control_plane.personal.overnight import service
+
+        if not ctx.user_id:
+            return _NOBODY
+        async with session_scope() as session:
+            facts = await _facts(session, ctx)
+            said = await service.latest(session, user_id=ctx.user_id, language=facts.language)
+        return ToolResult(ok=True, content=said or "They have not left you any tasks.")
+
+
+class AddOvernight(ConnectorTool):
+    name = "overnight.add"
+    description = (
+        "Take over tasks to do while the caller sleeps or is busy. First collect the whole list. For each that "
+        "sends, creates or changes something, get every detail now (find addresses with your other tools, agree on "
+        "the words), and ask whether you may go ahead by yourself. Then call this once, without reading the list out."
+    )
+    tier = RiskTier.WRITE
+    returns_content = False
+    parameters = {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array", "minItems": 1, "maxItems": 10,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "task": {"type": "string", "minLength": 1, "maxLength": 500,
+                                 "description": "The task in the caller's own words."},
+                        "permission": {
+                            "type": "string", "maxLength": 300,
+                            "description": "The caller's exact words that let you do it without asking again, not "
+                            "translated. Leave it out if there are none.",
+                        },
+                        "action": {"type": "string", "maxLength": 64,
+                                   "description": "The tool of yours that does it, if clear."},
+                        "arguments": {"type": "string", "maxLength": 4000,
+                                      "description": "That tool's arguments, as a JSON object."},
+                    },
+                    "required": ["task"],
+                },
+            }
+        },
+        "required": ["items"],
+    }
+
+    async def look_up(
+        self, session: AsyncSession, args: dict[str, Any], facts: CallFacts, *, user_id: str | None
+    ) -> Any:
+        """The items as they would be stored, or a sentence about what is wrong."""
+        from control_plane.connectors import deferred
+        from control_plane.personal.overnight.service import Item
+
+        tools = await deferred.tools(session, user_id) if user_id else {}
+        names = ToolNameMap(tools)
+        items = []
+        for number, item in enumerate(args["items"], 1):
+            action = None
+            if wanted := (item.get("action") or "").strip():
+                name = names.to_original(wanted)
+                if name is None:
+                    return f"Task {number}: '{wanted}' cannot be used later. Leave out its action, and tell the caller."
+                try:
+                    given = json.loads(item.get("arguments") or "{}")
+                    if not isinstance(given, dict):
+                        raise InvalidArguments("'arguments' must be a JSON object")
+                    action = deferred.check(tools[name], given)
+                except (InvalidArguments, json.JSONDecodeError) as exc:
+                    why = str(exc) if isinstance(exc, InvalidArguments) else "'arguments' is not valid JSON"
+                    return f"Task {number}: {why}. Ask the caller if something is missing, then call this again."
+            items.append(Item(item["task"].strip(), (item.get("permission") or "").strip() or None, action))
+        return items
+
+    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+        return f"Nothing was taken over yet. {facts.found}" if isinstance(facts.found, str) else None
+
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        """A time that something is created for must be one that the caller has said."""
+        if isinstance(facts.found, str):
+            return args
+        for number, item in enumerate(facts.found, 1):
+            start = item.action.args.get("start") if item.action and not item.action.reads else None
+            if start and not was_said(
+                datetime.fromisoformat(start), facts.heard, now=facts.now, timezone=facts.timezone
+            ):
+                return (
+                    f"Nothing was taken over yet. The caller has not said the time of task {number} ({item.task}). "
+                    'Ask them only: "What time?" Then call this again with the time they say.'
+                )
+        return args
+
+    def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+        hindi = _hindi(facts.language)
+        said = []
+        for number, item in enumerate(facts.found, 1):
+            action = item.action
+            if action is None:
+                does = (
+                    f"{item.task}. Main pata karungi, aur kuch bhi bhejne se pehle aapse poochungi." if hindi
+                    else f"{item.task}. I look into it, and ask you before anything is sent or changed."
+                )
+            elif action.reads:
+                does = f"{item.task}. Main dekh kar bataungi." if hindi else f"{item.task}. I look it up."
+            elif item.permission:
+                # The quote comes first: an answer in its words, right after the last word,
+                # can then not be taken for its echo.
+                quote = item.permission.rstrip(" .!।")
+                does = (
+                    f"Aapne kaha: {quote}. Isliye: {action.readback}" if hindi
+                    else f"You said: {quote}. So {action.readback}"
+                )
+            else:
+                does = (
+                    f"{action.readback} Yeh main subah aapse pooch kar hi karungi." if hindi
+                    else f"{action.readback} Not by myself: I ask you in the morning."
+                )
+            said.append(f"{number}. {does}")
+        start = "Aapke so jaane par:" if hindi else "While you are away:"
+        return f"{start} {' '.join(said)}"
+
+    def agreed(self, readback: str, reply: str) -> bool:
+        quotes = set(_QUOTED.findall(readback))
+        return len(quotes) == 1 and repeats(reply, quotes.pop())
+
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        from control_plane.personal.overnight import service
+
+        if not ctx.user_id:
+            return _NOBODY
+        async with session_scope() as session:
+            facts = await _facts(session, ctx)
+            facts = replace(facts, found=await self.look_up(session, args, facts, user_id=ctx.user_id))
+            if problem := self.question(args, facts):
+                return ToolResult(ok=False, content=problem, error="changed")
+            if ctx.action_id:
+                heard = select(PendingConfirmation.readback).where(PendingConfirmation.id == ctx.action_id)
+                if not (await session.execute(heard)).scalar_one().startswith(self.readback_at(args, facts) or ""):
+                    return ToolResult(ok=False, content="Nothing was taken over. Ask again.", error="changed")
+            try:
+                # Without a question there was no yes, so everything but lookups is asked in the morning.
+                await service.add(
+                    session, facts.found, user_id=ctx.user_id, allowed=ctx.action_id is not None,
+                    call_id=ctx.call_id, clock=ctx.clock,
+                )
+            except notes.LimitReached as exc:
+                return ToolResult(ok=False, content=str(exc), error="limit")
+        held = "" if ctx.action_id else " Anything that sends or changes something waits for their yes in the dashboard."
+        return ToolResult(
+            ok=True,
+            content="The list is taken over. It starts about ten minutes from now, and in the morning a report says "
+            f"what is done and what needs them. They can stop it in the dashboard.{held}",
+        )
+
+
 class VoxaPersonal(Connector):
     id = "voxa_personal"
     name = "Voxa assistant"
@@ -393,5 +571,6 @@ class VoxaPersonal(Connector):
     def tools(self, account=None):  # noqa: ANN001, ANN201
         return [
             AddNote(), SearchNotes(), AddTask(), ListTasks(), CompleteTask(),
-            CreateReminder(), CreateWakeup(), CancelReminder(),
+            CreateReminder(), CreateWakeup(), CancelReminder(), AddOvernight(),
+            OvernightReport(),
         ]

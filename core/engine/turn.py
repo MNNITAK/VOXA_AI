@@ -599,6 +599,8 @@ class BargeInGate:
     #: 400 ms is roughly a short word - enough to be heard and reacted to,
     #: short enough that a real interruption still feels immediate.
     MIN_AUDIBLE_MS: float = 400.0
+    #: About three seconds of speech.
+    LATE_WORDS: int = 8
 
     def __init__(self, config: BargeInConfig) -> None:
         self.config = config
@@ -692,6 +694,17 @@ class BargeInGate:
         if not agent_words:
             return False
         return len(heard_words & agent_words) / len(heard_words) >= overlap
+
+    @staticmethod
+    def is_late_echo(heard: str, spoken: str) -> bool:
+        """The same once ``spoken`` has been played to its end.
+
+        Only its last words can still be coming back: as many as were heard, and
+        :attr:`LATE_WORDS` more for the time recognition takes. Somebody who
+        repeats what was said before that is answering.
+        """
+        last = len(_WORD.findall(heard)) + BargeInGate.LATE_WORDS
+        return BargeInGate.is_echo(heard, " ".join(_WORD.findall(spoken)[-last:]))
 
     def is_backchannel(self, text: str, *, interim: bool = False) -> bool:
         """Is ``text`` nothing but listening noises ("mm-hm", "accha theek hai")?

@@ -26,6 +26,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.nlp.cards import CardFilter, mask_transcript
+
 logger = logging.getLogger(__name__)
 
 #: Events retained per call for replay to a late-joining dashboard.
@@ -44,6 +46,7 @@ class LiveCall:
     workspace_id: str
     snapshot: dict[str, Any] = field(default_factory=dict)
     events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=EVENT_HISTORY))
+    cards: CardFilter = field(default_factory=CardFilter)
     updated_at: float = field(default_factory=time.time)
     started_at: float = field(default_factory=time.time)
 
@@ -81,7 +84,10 @@ class MonitorHub:
     async def publish_event(
         self, call_id: str, event: dict[str, Any], *, workspace_id: str
     ) -> None:
-        self._live(call_id, workspace_id).events.append(event)
+        call = self._live(call_id, workspace_id)
+        if isinstance(event.get("data"), dict):
+            call.cards.apply(str(event.get("type")), event["data"])
+        call.events.append(event)
         await self._broadcast(
             workspace_id, {"type": "event", "call_id": call_id, "event": event}
         )
@@ -89,6 +95,8 @@ class MonitorHub:
     async def publish_snapshot(
         self, call_id: str, snapshot: dict[str, Any], *, workspace_id: str
     ) -> None:
+        if isinstance(snapshot.get("transcript"), list):
+            snapshot = {**snapshot, "transcript": mask_transcript(snapshot["transcript"])}
         self._live(call_id, workspace_id).snapshot = snapshot
         await self._broadcast(
             workspace_id, {"type": "snapshot", "call_id": call_id, "snapshot": snapshot}

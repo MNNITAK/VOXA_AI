@@ -67,6 +67,9 @@ class DraftOut(BaseModel):
     #: What was assumed and what is still to be filled in.
     notes: list[str]
     drafts_left_today: int
+    #: Why this is the standard script, not one written for the business. Null: it is.
+    #: ``platform_limit`` and ``your_limit`` end at midnight in India.
+    fallback: Literal["platform_limit", "your_limit", "unavailable"] | None = None
 
 
 class QualityCheckCreate(_In):

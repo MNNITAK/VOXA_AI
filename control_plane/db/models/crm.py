@@ -58,7 +58,8 @@ class Contact(Base, TimestampMixin, WorkspaceMixin):
     #: How we first met them: "inbound", "campaign:<id>", "import", "manual".
     source: Mapped[str] = mapped_column(String(64), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
-    #: Suppression list. Checked before any outbound dial.
+    #: Suppression list. Checked before any outbound dial. The same thing as the stage
+    #: ``do_not_call``: change either with the two methods below.
     do_not_call: Mapped[bool] = mapped_column(Boolean, default=False)
     #: IANA zone of the person, for calling hours (§6.2 row 12).
     timezone: Mapped[str | None] = mapped_column(String(64))
@@ -79,6 +80,23 @@ class Contact(Base, TimestampMixin, WorkspaceMixin):
         Index("ix_contacts_next_action", "next_action_at"),
         Index("ix_contacts_last_contacted", "workspace_id", "last_contacted_at"),
     )
+
+    def set_do_not_call(self, blocked: bool) -> None:
+        self.do_not_call = blocked
+        if blocked:
+            self.stage = ContactStage.DO_NOT_CALL
+        elif self.stage == ContactStage.DO_NOT_CALL:
+            self.stage = ContactStage.CONTACTED if self.call_count else ContactStage.NEW
+
+    def move_to(self, stage: str) -> bool:
+        """False: they are not to be called, and only :meth:`set_do_not_call` ends that."""
+        if stage == ContactStage.DO_NOT_CALL:
+            self.set_do_not_call(True)
+        elif self.do_not_call:
+            return False
+        else:
+            self.stage = stage
+        return True
 
 
 class PhoneNumber(Base, TimestampMixin, WorkspaceMixin):

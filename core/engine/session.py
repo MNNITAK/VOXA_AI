@@ -42,6 +42,7 @@ from core.engine.apology import cannot_hear
 from core.engine.audio import PlaybackBuffer, convert
 from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
+from core.engine.guards import SpeechGuard
 from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
 from core.engine.tools.bridge import QuestionGate
@@ -301,6 +302,8 @@ class VoiceSession:
         self._floor_held = False
         #: Part of the current utterance could not be synthesised.
         self._synthesis_failed = False
+        #: Reads every sentence of the model before it is spoken (``guards.install``).
+        self.speech_guard: SpeechGuard | None = None
         #: Who asks fixed questions of the platform (``tools.bridge.ConnectorBridge``), if anybody.
         self.question_gate: QuestionGate | None = None
         self._pin_capture = False
@@ -571,14 +574,16 @@ class VoiceSession:
     def pin_capture(self) -> bool:
         return self._pin_capture
 
-    def take_over(self, config: AgentConfig) -> None:
+    def take_over(self, config: AgentConfig, *, extra_context: str | None = None) -> None:
         """Another agent goes on with this call, once the caller has been verified.
 
-        It brings its instructions, tools and time limit. What the call sounds like
+        It brings its instructions, tools, time limit and ``extra_context``; None keeps what there is. What the call sounds like
         and how it listens was set up at the start and stays, so ``config`` must have
         the same providers and voice. What was said so far stays too.
         """
         self.config = config
+        if extra_context is not None:
+            self._extra_context = extra_context
         self.context.system_prompt = build_system_prompt(
             config, direction=self.direction, extra_context=self._extra_context
         )
@@ -1176,7 +1181,7 @@ class VoiceSession:
                 error="echo suppressed",
                 text=transcript.text,
             )
-            logger.debug("call %s: dropped echo transcript %r", self.call_id, transcript.text)
+            logger.debug("call %s: dropped an echo transcript", self.call_id)
             return
 
         self.turn_detector.on_transcript(transcript)
@@ -1243,6 +1248,10 @@ class VoiceSession:
                 return False
             if (time.perf_counter() - self._agent_audible_at) * 1000 > ECHO_TAIL_MS:
                 return False
+
+        # A question was read out to its end, and people answer in its words.
+        if self._reading_back and not self._floor_held and not self._agent_audible:
+            return BargeInGate.is_late_echo(text, self._attempted_text)
 
         # Both the utterance in progress and the one just finished: echo of the
         # final sentence arrives after the agent has already stopped.
@@ -1499,6 +1508,25 @@ class VoiceSession:
         """
         chunker = SentenceChunker()
         collected: list[str] = []
+        guard = self.speech_guard
+        if guard is not None:
+            guard.begin()
+        allowed: list[str] = []
+
+        def said() -> str:
+            """What goes into history: never a sentence the guard has stopped."""
+            return "".join(collected) if guard is None else " ".join(allowed)
+
+        def speak(sentence: str) -> None:
+            if guard is not None:
+                sentence, stopped = guard.check(sentence, self.context.active_language)
+                if stopped:
+                    logger.warning("call %s: a sentence was not spoken: %s", self.call_id, stopped)
+                    self.events.emit(EventType.AGENT_SPEECH_STOPPED, reason=stopped)
+                if sentence:
+                    allowed.append(sentence)
+            self._enqueue_speech(queue, sentence, generation, turn)
+
         tool_calls: list[ToolCall] = []
         first_token_at: float | None = None
         turn_start = turn.committed_at
@@ -1521,7 +1549,7 @@ class VoiceSession:
             )
         ):
             if generation != self._generation or self._closed:
-                return "".join(collected), tool_calls
+                return said(), tool_calls
 
             assert isinstance(delta, LLMDelta)
 
@@ -1543,17 +1571,17 @@ class VoiceSession:
                     continue
                 collected.append(delta.text)
                 for sentence in chunker.push(delta.text):
-                    self._enqueue_speech(queue, sentence, generation, turn)
+                    speak(sentence)
 
             if delta.tool_call:
                 tool_calls.append(delta.tool_call)
 
         if generation != self._generation:
             self._cancel_synthesis(writer)
-            return "".join(collected), tool_calls
+            return said(), tool_calls
 
         if remainder := chunker.flush():
-            self._enqueue_speech(queue, remainder, generation, turn)
+            speak(remainder)
 
         # Signal end-of-utterance and wait for every sentence to reach playback,
         # so the caller hears the whole reply before the turn is considered done.
@@ -1570,7 +1598,7 @@ class VoiceSession:
         text = "".join(collected)
         self._record_llm_usage(text, messages, turn)
 
-        return text, tool_calls
+        return said(), tool_calls
 
     def _model_for(self, provider: str) -> str | None:
         """The configured model id for whichever LLM link is serving."""

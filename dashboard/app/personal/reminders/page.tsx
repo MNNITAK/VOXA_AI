@@ -19,20 +19,10 @@ import {
   Skeleton,
   Tabs,
   useToast,
-  type Tone,
 } from "@/components/ui";
 import { personal, toIso, when } from "@/features/p1.api";
-import { REPEATS, reminders, repeatOf, type Reminder, type Repeat } from "@/features/p3.api";
+import { REPEATS, TONE, reminders, repeatOf, type Reminder, type Repeat } from "@/features/p3.api";
 import { useAsync } from "@/lib/hooks";
-
-const TONE: Record<Reminder["status"], Tone> = {
-  scheduled: "neutral",
-  dialing: "info",
-  in_progress: "info",
-  done: "ok",
-  failed: "danger",
-  cancelled: "neutral",
-};
 
 interface Draft {
   kind: Reminder["kind"];
@@ -157,7 +147,9 @@ export default function RemindersPage() {
                   </div>
                   {repeat && <Badge tone="info">{t(`repeat.${repeat}`)}</Badge>}
                   {reminder.status !== "scheduled" && (
-                    <Badge tone={TONE[reminder.status]}>{t(`status.${reminder.status}`)}</Badge>
+                    <Badge tone={TONE[reminder.status]}>
+                      {t(reminder.answer ? `answer.${reminder.answer}` : `status.${reminder.status}`)}
+                    </Badge>
                   )}
                   {tab === "upcoming" && (
                     <Button

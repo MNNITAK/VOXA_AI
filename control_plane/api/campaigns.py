@@ -16,7 +16,7 @@ from control_plane.db.session import get_session
 from control_plane.services import calls as call_service
 from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.queries import NotFound, require_scoped
-from core.config.enums import CallStatus, CampaignStatus
+from core.config.enums import CallStatus, CampaignKind, CampaignStatus
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,10 @@ router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 @router.get("", response_model=list[CampaignOut])
 async def list_campaigns(session: AsyncSession = Depends(get_session)) -> list[Campaign]:
-    rows = await session.execute(select(Campaign).order_by(Campaign.created_at.desc()))
+    rows = await session.execute(
+        # Lists of intent calls have a page of their own (``/intent-batches``).
+        select(Campaign).where(Campaign.kind == CampaignKind.CAMPAIGN).order_by(Campaign.created_at.desc())
+    )
     return list(rows.scalars().all())
 
 
@@ -160,6 +163,15 @@ async def list_contacts(
     }
 
 
+async def _dial_list(session: AsyncSession, campaign_id: str) -> Campaign:
+    """A campaign to act on. A list of intent calls has its own routes: deleted here,
+    its calls would still go out."""
+    campaign = await require_scoped(session, Campaign, campaign_id)
+    if campaign.kind != CampaignKind.CAMPAIGN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "this list is managed on the Scheduled calls page")
+    return campaign
+
+
 @router.post("/{campaign_id}/start")
 async def start_campaign(
     campaign_id: str,
@@ -172,7 +184,7 @@ async def start_campaign(
     10,000-row campaign does not try to open 10,000 SIP legs at once. The
     scheduler (or the operator) calls this repeatedly to drain the list.
     """
-    campaign = await require_scoped(session, Campaign, campaign_id)
+    campaign = await _dial_list(session, campaign_id)
     if campaign.status == CampaignStatus.COMPLETED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "campaign is already complete")
     if campaign.status == CampaignStatus.PAUSED:
@@ -242,7 +254,7 @@ async def start_campaign(
 async def pause_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
-    campaign = await require_scoped(session, Campaign, campaign_id)
+    campaign = await _dial_list(session, campaign_id)
     campaign.status = CampaignStatus.PAUSED
     return {"status": campaign.status}
 
@@ -251,7 +263,7 @@ async def pause_campaign(
 async def resume_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
-    campaign = await require_scoped(session, Campaign, campaign_id)
+    campaign = await _dial_list(session, campaign_id)
     campaign.status = CampaignStatus.RUNNING
     return {"status": campaign.status}
 
@@ -260,5 +272,5 @@ async def resume_campaign(
 async def delete_campaign(
     campaign_id: str, session: AsyncSession = Depends(get_session)
 ) -> None:
-    campaign = await require_scoped(session, Campaign, campaign_id)
+    campaign = await _dial_list(session, campaign_id)
     await session.delete(campaign)

@@ -43,6 +43,7 @@ Then `chmod 600 .env`.
 | `SERVICE_TOKEN`, `PROXY_SECRET` | new |
 | `AUTH_ISSUER` | Clerk's Frontend API URL |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | from Clerk |
+| `LEGAL_CONTACT_EMAIL` | the address shown on `/legal/terms` and `/legal/privacy`; set it wherever the dashboard runs (on Vercel too) |
 | `AUTO_PROVISION_WORKSPACE` | `true` |
 | `SIGNUP_OPEN` | `false` until the VM is an e2-standard-4 |
 | `SIGNUP_ALLOWED_USERS` | Clerk user ids that may sign up meanwhile, comma-separated. Yours: see step 6 |

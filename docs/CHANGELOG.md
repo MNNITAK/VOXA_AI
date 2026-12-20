@@ -4,6 +4,44 @@ Newest first.
 
 ## Unreleased
 
+### Changed (launch wording)
+- Nothing that users see or hear calls Voxa a beta or a sandbox: it is free to use, with +91
+  numbers only. The landing page no longer offers transfers or a choice of phone numbers.
+- First steps, on the home page and at `/first-steps`: verify the phone, set a PIN, make an
+  agent, be called by it. Where other people cannot be called yet, one sentence says what it needs.
+- A call that was refused says why in plain words (`compliance/words.py`) instead of reason codes.
+  `calls.error` has the sentence; `ended_reason`, the briefs and the audit keep the codes.
+- The last step of the guided first agent calls the user's verified phone, not a typed number.
+- `tests/test_new_user.py` walks a new, unapproved account through all of it with the default limits.
+
+### Added (terms and privacy)
+- `/legal/terms` and `/legal/privacy`, in English and Hindi, linked from sign-in, the landing page and
+  `/legal`. Contact from `LEGAL_CONTACT_EMAIL` (dashboard), else "the person who runs this site".
+
+### Added (call my agent, B8)
+- "When I call the Voxa number, who answers?": the personal assistant, or one of your business agents
+  (agent page, assistant settings, `GET/PUT /personal/inbound`). The agent treats you like a customer:
+  no PIN, no personal tools or data, AI disclosure, demo lead, `self` budget. If it cannot answer,
+  the assistant does.
+- `*` during such a call brings the assistant, PIN first (`POST /internal/v1/calls/{id}/assistant`).
+- Admins: "Anyone may call this agent" (`/admin/open-line`), off by default. Unknown callers reach one
+  agent of an approved workspace, with daily limits on calls, minutes and money, until it ends by itself.
+- Migration 0043: `user_profile.inbound_agent_id`.
+
+### Fixed (calls over a daily limit)
+- A call stopped by a daily limit no longer rings at midnight. It ends as "Not called: daily limit
+  reached" and its owner is told. A call with calling hours moves into those of the next day, and a
+  list or campaign goes on then too, between 9 and 21; one notice says how many calls wait and from when.
+- Calls to your own business agent use at most half of the `self` budget (`SELF_RESERVE`), so reminders
+  and wake-ups still ring.
+- `why` on calls and briefs: what stops a call, with used, limit and reset time. Shown when you launch
+  it, on its page and, once a limit is reached, on the dashboard. Used today and limits are next to
+  the call buttons (`GET /usage` has `reached`).
+- The personal assistant cannot be deleted (409), and deactivating it asks first.
+- An agent that is switched off can call its owner's own verified phone, to be tried. Elsewhere there
+  is an Activate button.
+- `POST /builder/draft` has `fallback`: why no AI wrote the draft. The page says so and can try again.
+
 ### Fixed (first spoken reminder)
 - The time of a reminder, wake-up call or task comes from what the caller said, not from
   what the model wrote. If they said none, or another one, the assistant asks "What time?".
@@ -14,13 +52,115 @@ Newest first.
 - A yes just before the caller hangs up still counts, unless they had gone on speaking. Without one, the owner is told:
   "Reminder not set: the call ended before you confirmed".
 - Tool descriptions hold no example times: a model had copied one.
-- The personal assistant's prompt and tools are half as long (about 2,100 tokens before), so a
+- The same rules for the tools of reminder calls and overnight lists: the minutes of `snooze` and
+  the time of an event for the night must be what the caller said, or they are asked.
+- The personal assistant's prompt and tools are half as long (5,500 characters at most), so a
   busy minute fits the model's limit. Tools are described once, and `knowledge.search` and
   `callback.request` are left out of a user's own assistant until it has documents.
 - The analysis after a call uses JSON mode where the provider has one, has room for a
   reasoning model to think, finds the JSON inside other text, and tries once more.
 - **Changed:** `/internal/v1/tools/execute` takes `heard` and answers with `arguments`.
   Deploy the control plane and the worker together.
+
+### Added (B6 scheduled intent calls)
+- Lists of people to call, each with their own purpose, details, limits and time, from a form or
+  a CSV. An entry is a call brief, dialled by the scheduler behind the gate. The same list or
+  entry sent twice adds nobody twice; failed entries can be called again, each once.
+- engine: a guard reads every sentence before it is spoken and stops a price past the limit,
+  an agreement to one, a forbidden phrase and any request for a card number, PIN or OTP. After
+  a call the captured price, promises and the transcript are checked again; a breach alarms the owner.
+- **Changed:** price calls note the last offer and close a deal only if the owner allowed it.
+  Payment reminders cannot mention police, courts or other threats.
+- **Deploy the worker before the control plane:** older workers refuse plans with the new guards.
+- An entry is compared with what the others say now, so importing a row that was corrected in
+  the app adds nobody twice. A row that looks like a changed entry is added only after a question.
+- privacy, every call: card numbers (13 to 19 digits with a valid check digit, also as words or in
+  pieces) become `•••• 1111`, and a PIN, OTP or CVV read out where one is mentioned is hidden whole:
+  in the transcript, events, live monitor, results, notices and the model's prompt. Calls stored
+  before this are not changed.
+  The same goes for what a tool stores: call backs, tasks, notes, bookings,
+  overnight lists and their morning report.
+- api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
+- dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
+
+### Added (B5 owner dashboard)
+- Home shows the business today: calls, people to call back, hot leads, planned calls
+  and bookings. A new workspace sees what to do first. With only self-demos, those are
+  shown and marked.
+- Analytics: answer rate, conversion, cost per lead, calls per day, busiest hours and
+  languages, for 7 to 365 days of the owner's calendar. Only phone calls with
+  customers count. The earlier charts are under "Technical details".
+- A daily summary at 20:00 in the owner's time zone, in English or Hindi, through the
+  existing notices. On by default, switched on the home page. Days with nothing to
+  report are skipped. Event `digest.ready`.
+- api: `/business/home`, `/business/analytics`, `/business/digest`,
+  `POST /business/callbacks/{id}/done`. Migration 0040: indexes.
+  `python -m bench.business_queries` measures them with 100,000 calls.
+- A call that asks for the PIN gets the agent's fact sheet once it is unlocked.
+
+### Added (B4 follow-up)
+- Leads can be called again automatically: hot ones after hours (at most twice), warm ones
+  after days (at most three times), four calls to one lead ever. Off for each workspace until
+  `PUT /leads/policy` turns it on. Each call goes through the scheduler and the gate, as
+  `promotional`; a call that the gate refuses is not planned again.
+- api: `POST /leads/{id}/call-now` and `/schedule`. They, pausing, closing a lead and switching
+  follow-up off cancel the automatic call that waits.
+- do-not-call, set by hand or asked for on a call, scores the lead again at once, stops its
+  follow-up and refuses to resume it.
+- fixed: two calls that end before either is analysed count as two; an import and changed
+  weights no longer lock leads in different orders.
+- a lead is checked again as its call is dialled: follow-up still on, not stopped, within the
+  limits, and the last conversation analysed (else it waits a minute). A recall counts from then.
+- a refusal, a booking, closing and pausing also cancel calls that the owner had planned before,
+  and tell them. Who rejects a call gets no automatic one that day.
+- deleting a contact cancels every call planned to them. The contact stage "do not call" and the
+  flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
+- dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
+
+### Added (P6 daily rhythm)
+- A morning briefing and an evening wrap-up by phone, both off until switched on under
+  assistant settings (`/personal/daily-calls`). Each is a daily brief to the user's main
+  verified phone. The assistant first asks whether it is them; only after a yes, judged by a
+  word list, does it get the day's calendar, tasks and reminders, and the use of its tools.
+- A "no" to "is that you?" counts for the rest of the call. Their own name is understood in any
+  Indian script. After the briefing, changes ask for a yes, as after any text that others may have written.
+- Switching a daily call off also cancels one that was put off. Moving it does not ring twice a day.
+- A day with nothing to tell can be skipped.
+- "What did I note about X?" is answered from the user's own notes.
+- Reminder and wake-up calls open in all eleven Indian languages that agents speak.
+- Migration 0042: `user_profile.daily_calls`.
+
+### Added (P5 reminders and wake-ups)
+- A wake-up call rings up to four times, three minutes apart, until somebody answers
+  it. "Hmm" is not an answer: the assistant asks, and rings again after a murmur.
+- In a reminder or wake-up call, "5 minute aur" sets one more call (`snooze`, three times
+  at most) and "ho gaya" marks the reminder and its task as done (`reminder_done`). The
+  next call is a brief, so the scheduler places it and the compliance gate decides.
+- The owner is told when a wake-up call was missed, was picked up but not answered, or
+  rang late, also when the last call was a voicemail or could not be judged. No try is
+  made more than 15 minutes after the first planned time. By default tries are 5 minutes apart.
+- "5 minute aur" and "ho gaya" count even if the worker is lost before its report.
+- Today page: reminders, tasks and calls of the day, in English and Hindi.
+
+### Added (P4 overnight lists)
+- "I'm going to sleep, do these for me": a list given in a call (`overnight.add`) or on
+  `/personal/overnight` (English and Hindi) is stored as tasks and worked through in the
+  background. Each action is read back in full with the user's own words of permission.
+- Looking things up needs no yes. Sending or creating happens only after a yes to exactly that
+  action and those arguments, once; a permission that is not in the call's transcript does
+  not count. Anything else is held and can be allowed in the morning.
+- connectors: `connectors/deferred.py` is a second way in to the executor, by `run_id`, with the
+  same accounts, settings, limits and audit. Only tools marked `deferrable` can be used: none
+  that leads to a phone call or a payment, and no webhooks.
+- A morning report at the end of quiet hours, or 7:00, on the page, as a notice and by voice
+  (`overnight.report`), in the same groups, in English and Hindi. "Sent or created" needs a
+  recorded success; what was only looked up says so, and its task stays open. Event
+  `deferred.report_ready`, with a notice by Telegram and email.
+- It stops at `OVERNIGHT_RUN_USD` and `OVERNIGHT_DAILY_USD`, on the kill switch and on "Stop", and
+  goes on after a restart without sending anything twice.
+- A permission counts in either script ("haan bhej do", "हाँ भेज दो"), and a caller may answer
+  the read-back in its words without being taken for an echo.
+- api: `/personal/overnight`. Migration 0038.
 
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
@@ -68,8 +208,8 @@ Newest first.
 - A passage without the noun the question is about ("hostel fee") is unsure, not an answer.
 - One click adds a sample brochure of a fictional coaching institute, in English and Hindi.
 - The approved fact sheet is in the prompt of every call, scheduled briefs included
-  (`plans.facts_for`); on calls that ask for a PIN first it stays out. Drafts keep only lines whose numbers
-  are in the sources.
+  (`plans.facts_for`); where a PIN is asked for, only after it. Drafts keep only lines
+  whose numbers are in the sources.
 - api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
   `knowledge.failed`, `callback.requested`.
 - Optional `embedder` service (`COMPOSE_PROFILES=embedder`): search by meaning with
@@ -86,6 +226,7 @@ Newest first.
 - api: `/leads`, with CSV import (calls nobody) and export. Events `lead.created`,
   `lead.scored` and `lead.updated`; an import and changed weights send none.
 - dashboard: leads list and lead page, in English and Hindi.
+
 ### Added (B2 agent builder)
 - Describe the business in plain words, or pick one of six templates, and get a draft
   agent to edit (`/agents/new/wizard`, `/start/build`, English and Hindi). The owner's
@@ -160,7 +301,7 @@ Newest first.
 - Every dial of the scheduler (briefs, retries, recurrence, refused wake-ups, run-now) passes
   the real gate. It puts a call off for limits and calling hours; an opt-out ends the brief.
 - A brief that limits have put off for 8 days fails instead of being asked about for ever.
-- No try of a wake-up or a reminder rings more than 15 minutes after it was due. One that calling
+- No try of a wake-up or a reminder rings more than 15 minutes after the first was due. One that calling
   hours or its window would move ends as `MISSED`, and its owner is told.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
 

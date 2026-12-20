@@ -115,6 +115,7 @@ async def test_usage_against_the_caps(a, admin):
     assert mine == {
         "id": "self", "calls": {"used": 2, "limit": settings.self_daily_calls},
         "minutes": {"used": 5, "limit": settings.self_daily_minutes}, "usd": {"used": 0.15, "limit": settings.self_daily_usd},
+        "reached": ["usd"],
     }
     assert sandbox["id"] == "sandbox" and sandbox["calls"]["limit"] == settings.web_daily_calls
     changed = await admin.patch(

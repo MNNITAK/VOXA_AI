@@ -28,6 +28,7 @@ from control_plane.connectors.base import (
 from control_plane.connectors.http import ProviderError, check, json_object
 from core.config.enums import Principal
 from core.config.settings import get_settings
+from core.nlp.cards import MASK
 from core.utils.phone import to_e164
 
 API = "https://api.razorpay.com/v1/payment_links/"
@@ -154,7 +155,7 @@ class CreatePaymentLink(ConnectorTool):
         return self.fixed_description or args["description"]
 
     def problem(self, args: dict[str, Any], now: datetime) -> str | None:
-        if any(CARD_NUMBER.search(args.get(k) or "") for k in ("description", "customer_name")):
+        if any(CARD_NUMBER.search(t := args.get(k) or "") or MASK in t for k in ("description", "customer_name")):
             return "Card numbers must never be taken on a call. Leave it out and tell the caller so."
         return None
 
