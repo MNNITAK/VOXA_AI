@@ -888,6 +888,12 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Caller is a verified, non-cooling-off `user_phones` row → that user's workspace and personal agent (route `personal`):
   - `principal='user'`, `guards.pin_required`, whatever `require_pin_inbound` says;
   - neutral pre-PIN plan (§7.3), 120 s, platform pool, 5 a day per caller number (§6.7).
+- If that user chose a business agent for their own calls (`user_profile.inbound_agent_id`, `PUT /personal/inbound`), it answers first (route `demo`, B8): no PIN, `principal='third_party'` and no user, so every personal tool is denied whatever is said; AI disclosure before its greeting; demo lead; `self` pool. A forged caller ID therefore reaches only what a customer may hear, though it can use up that user's `self` budget.
+  - If that agent is deleted, disabled, unready, of another workspace, or its budget is used up, the assistant answers (`choose()` gives the routes in order).
+  - `*` on the keypad → `POST /internal/v1/calls/{id}/assistant`: the call becomes a `personal` one with the pre-PIN plan, counted like one, and keeps the agent's voice and providers. The worker plays the PIN greeting over whatever is being said.
+- Otherwise, while a platform admin has one open, their agent (route `open`, `services/open_line.py`, `/admin/open-line`): an ordinary business call with disclosure, lead and the `approved` pool, 5 minutes at most.
+  - One row, `system_flags.open_line`: agent, end (default 24 h, at most 7 days) and limits per day (calls per caller, calls, minutes, US$), checked under the line lock against the ledger. It needs an admin owner and an approved workspace on every call.
+  - Never for a number that any user has verified, nor for people who opted out (platform, workspace or contact): these keep the route below.
 - Otherwise `unknown_caller_policy`:
   - `reject`, or
   - the platform "Voxa info" agent (route `info`), defined in code, so `agent_id` is null: explains sign-up, can look nothing up, takes re-consent (§6.3). Same caps.

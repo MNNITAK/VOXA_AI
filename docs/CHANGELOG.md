@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+### Added (call my agent, B8)
+- "When I call the Voxa number, who answers?": the personal assistant, or one of your business agents
+  (agent page, assistant settings, `GET/PUT /personal/inbound`). The agent treats you like a customer:
+  no PIN, no personal tools or data, AI disclosure, demo lead, `self` budget. If it cannot answer,
+  the assistant does.
+- `*` during such a call brings the assistant, PIN first (`POST /internal/v1/calls/{id}/assistant`).
+- Admins: "Anyone may call this agent" (`/admin/open-line`), off by default. Unknown callers reach one
+  agent of an approved workspace, with daily limits on calls, minutes and money, until it ends by itself.
+- Migration 0043: `user_profile.inbound_agent_id`.
+
 ### Fixed (first spoken reminder)
 - The time of a reminder, wake-up call or task comes from what the caller said, not from
   what the model wrote. If they said none, or another one, the assistant asks "What time?".

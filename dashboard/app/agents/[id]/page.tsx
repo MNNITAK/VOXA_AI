@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { AgentEditor } from "@/components/agents/AgentEditor";
+import { AgentCalls } from "@/components/agents/WhoAnswers";
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, Button, ButtonLink, Card, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -96,6 +97,8 @@ export default function EditAgentPage() {
           </>
         }
       />
+
+      <AgentCalls agentId={agent.id} />
 
       <AgentEditor
         key={agent.version}
