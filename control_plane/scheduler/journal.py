@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
 from control_plane.compliance.permit import DialPermit
+from control_plane.compliance.words import OTHER
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.db.session import session_scope
 from control_plane.services.telephony import DialAborted
@@ -173,6 +174,6 @@ async def abandon(
         source=FinalSource.RECONCILED,
         status=CallStatus.FAILED,
         ended_reason=reason,
-        error=f"not dialled: {reason}",
+        error="The call was cancelled." if reason == "cancelled" else OTHER,
         now=clock.now(),
     )

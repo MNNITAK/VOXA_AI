@@ -325,7 +325,7 @@ async def test_a_room_that_did_not_open_costs_nothing(sandbox, livekit):
 
 async def test_a_refused_browser_call_is_on_record(sandbox, livekit):
     await flag("pools", {"sandbox": 0})
-    with pytest.raises(ValueError, match="GLOBAL_POOL_EXHAUSTED"):
+    with pytest.raises(ValueError, match="no calls left for today"):
         await start_web(sandbox)
     (audit,) = await audits(sandbox, "web")
     assert (audit.verdict, audit.reason_codes) == ("block", ["GLOBAL_POOL_EXHAUSTED"])

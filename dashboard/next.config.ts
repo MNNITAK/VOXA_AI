@@ -12,7 +12,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
-  // Steps of the old sign-up funnel that sold plans. The beta has no billing.
+  // Steps of the old sign-up funnel that sold plans. There is no billing.
   async redirects() {
     return ["/start/buy", "/start/index"].map((source) => ({
       source,

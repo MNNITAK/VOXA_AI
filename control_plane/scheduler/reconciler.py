@@ -46,6 +46,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
 from control_plane.briefs import analysis, lifecycle
+from control_plane.compliance.words import why_not
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Job
 from control_plane.db.session import session_scope
 from control_plane.scheduler.dialer import GRACE_LAUNCHED_S
@@ -362,9 +363,9 @@ async def _end(
         status=status,
         ended_reason=reason,
         error={
-            "expired": "not dialled: it waited in the queue for too long",
-            lifecycle.WORKER_LOST: "the voice worker stopped reporting",
-            lifecycle.UNKNOWN_OUTCOME: "nobody reported how this call went",
+            "expired": why_not(("MISSED",)),
+            lifecycle.WORKER_LOST: "The connection to this call was lost.",
+            lifecycle.UNKNOWN_OUTCOME: "It is not known how this call went.",
         }.get(reason),
         ended_at=ended_at or call.last_heartbeat_at,
         now=now,

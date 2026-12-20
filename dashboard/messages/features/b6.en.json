@@ -83,7 +83,7 @@
     "bargain": "Asks for the best price and never goes beyond your limit.",
     "payment_reminder": "Friendly and short. Never threatens and never takes card details.",
     "console": "A warm call that listens more than it talks.",
-    "survey": "Asks your questions one by one. Surveys count as promotional calls, which are off in the test phase.",
+    "survey": "Asks your questions one by one. Surveys count as promotional calls, which are not allowed at the moment.",
     "custom": "Write what the call is for."
   },
   "sides": { "buyer": "I am buying", "seller": "I am selling" },
@@ -136,7 +136,7 @@
     "AUTHORITY": "The agent promised something you had not allowed. Read the conversation before you confirm anything."
   },
   "phase": {
-    "sandbox": "Test phase: your agents can call only your own verified phone. Calls to other people are refused until your workspace is approved.",
+    "sandbox": "Your agents can call your own verified phone. To call other people, your workspace needs Voxa’s approval.",
     "approved": "Your workspace may call other people.",
     "suspended": "Your workspace is suspended: no calls are made.",
     "paused": "All calls are paused at the moment. Planned calls wait.",
@@ -153,9 +153,9 @@
     "DIALING_PAUSED": "All calls are paused at the moment.",
     "WORKSPACE_SUSPENDED": "Your workspace is suspended.",
     "INVALID_NUMBER": "This phone number is not valid.",
-    "COUNTRY_NOT_ALLOWED": "Only Indian numbers (+91) can be called in the test phase.",
+    "COUNTRY_NOT_ALLOWED": "Only Indian numbers (+91) can be called.",
     "CALLER_ID_NOT_REGISTERED": "There is no registered phone number to call from yet.",
-    "NOT_APPROVED": "In the test phase you can call only your own verified phone. Calls to others need an approved workspace.",
+    "NOT_APPROVED": "To call other people, your workspace needs Voxa’s approval. Your own verified phone can be called now.",
     "GLOBAL_POOL_EXHAUSTED": "The platform's calls for today are used up.",
     "USER_CAP_CALLS": "Your calls for today are used up.",
     "USER_CAP_MINUTES": "Your call minutes for today are used up.",
@@ -173,7 +173,7 @@
     "AGENT_NOT_READY": "The agent is not ready. Check its settings and voice.",
     "INVALID_BRIEF": "The details of this call cannot be used. Edit them or add the person again.",
     "DISCLOSURE_REQUIRED": "The agent must say that it is an AI.",
-    "PROMOTIONAL_NOT_ALLOWED": "Surveys and promotional calls are not allowed in the test phase.",
+    "PROMOTIONAL_NOT_ALLOWED": "Surveys and promotional calls are not allowed.",
     "GATE_ERROR": "The rules could not be checked, so no call was made.",
     "NO_FREE_LINE": "It is due and waits for a free line.",
     "LINES_BUSY": "All lines were busy.",
@@ -187,6 +187,6 @@
     "UNKNOWN_OUTCOME": "The connection was lost, so it is not known whether the phone rang. It is not called again by itself.",
     "NOT_DIALLED": "The call could not be placed.",
     "CALL_GONE": "The call could not be placed.",
-    "other": "The call could not be made ({code})."
+    "other": "The call could not be made. Please try again later."
   }
 }

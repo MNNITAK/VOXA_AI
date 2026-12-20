@@ -110,8 +110,8 @@ const AFTER_STEPS = [
   { label: "Describe your business", time: "2 min" },
   { label: "Hear your agent on a real call", time: "1 min" },
   { label: "Configure it yourself", time: "10 min" },
-  { label: "Point a phone number at it", time: "1 min" },
-  { label: "Start receiving calls", time: "today" },
+  { label: "Add your price list and FAQs", time: "5 min" },
+  { label: "Let it call your own phone", time: "1 min" },
 ];
 
 const VOICES = [
@@ -223,17 +223,17 @@ const INDUSTRIES = [
 const STEPS = [
   { title: "Tell us about your business", sub: "A paragraph in plain English is the whole brief." },
   { title: "Get your first call", sub: "VOXA rings your phone so you can hear your agent." },
-  { title: "Make it yours", sub: "Choose its voice and languages, then give it a number." },
+  { title: "Make it yours", sub: "Choose its voice and languages, and tell it your prices." },
   { title: "Let it work", sub: "Calls answered, records written, you get the summary." },
 ];
 
 const BUSINESS_TEXT =
   "We are a dental clinic in Bangalore, open Monday to Saturday, 9 AM to 7 PM. We do cleanings, root canals and cosmetic dentistry. Most callers want to book an appointment or ask about prices.";
 
-const NUMBERS = [
-  { value: "+91 80 4718 2290", city: "Bangalore", chosen: true },
-  { value: "+91 80 4718 3341", city: "Bangalore", chosen: false },
-  { value: "+91 22 6817 0094", city: "Mumbai", chosen: false },
+const DOCUMENTS = [
+  { value: "Price list.pdf", kind: "PDF", chosen: true },
+  { value: "Questions and answers", kind: "Text", chosen: false },
+  { value: "Your website", kind: "Web page", chosen: false },
 ];
 
 const DUTY_STATS = [
@@ -288,8 +288,8 @@ const TOPICS = [
     title: "What it should never do",
     prompt: "Tell your employee what it should avoid saying or doing.",
     example:
-      "Never quote a final treatment price. Never give medical advice. Transfer anything about an ongoing complaint to the clinic manager.",
-    chips: ["No pricing promises", "No advice", "Escalate complaints"],
+      "Never quote a final treatment price. Never give medical advice. Take a message about any ongoing complaint.",
+    chips: ["No pricing promises", "No advice", "Take a message"],
     explain:
       "Hard limits your agent will not cross, even if a caller pushes. This is how you stay safe.",
   },
@@ -304,14 +304,14 @@ const tag = (hue: number) => ({
 const PRODUCTS = [
   {
     name: "Voxa Business",
-    status: "Ready to try",
+    status: "Ready to use",
     hue: 150,
     desc: "Phone agents that answer and call your customers in Indian languages, and keep a transcript, a summary and a contact record for every conversation.",
   },
   {
     name: "Voxa Personal",
-    status: "Coming during the beta",
-    hue: 40,
+    status: "Ready to use",
+    hue: 150,
     desc: "Your own assistant on the phone. Call it to note things down; it calls you with reminders and wake-ups, and works through a list while you sleep.",
   },
 ];
@@ -349,7 +349,7 @@ const CONTROLS = [
   { title: "Memory", help: "What it remembers about callers.", value: "4 fields" },
   { title: "Knowledge", help: "Information about your business.", value: "12 notes" },
   { title: "Call length", help: "When a call ends by itself.", value: "10 minutes" },
-  { title: "Human handoff", help: "When it should transfer to you.", value: "Complaints" },
+  { title: "Appointments", help: "When callers may book a time.", value: "Mon to Sat" },
 ];
 
 const USE_CASES = [
@@ -421,8 +421,8 @@ const TRUST_ITEMS = [
     c: "oklch(62% 0.14 145)",
   },
   {
-    title: "You can always take over",
-    desc: "Watch any call live, hang up from the browser, or set rules for when it should transfer to a human.",
+    title: "You can always step in",
+    desc: "Watch any call live, or hang up from the browser.",
     c: "oklch(66% 0.14 25)",
   },
   {
@@ -696,12 +696,12 @@ export function Landing() {
             </h1>
             <p className="mt-5 max-w-[500px] text-pretty text-xl leading-[1.5] text-[var(--v-body)]">
               Create your own AI calling agent in minutes. Describe your business, listen to it
-              talk, put it on a phone number. That&apos;s the whole setup.
+              talk, let it call your phone. That&apos;s the whole setup.
             </p>
             <p className="mt-3.5 text-base text-[var(--v-muted)]">
-              Free during the beta.{" "}
-              <strong className="text-[var(--v-ink)]">+91 numbers only in this beta</strong>;
-              browser calls work from anywhere.
+              Free to use. <strong className="text-[var(--v-ink)]">+91 numbers only</strong>; browser
+              calls work from anywhere. Calls to your customers start once we have approved your
+              workspace.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <Pill href={SIGNUP} tone="dark">
@@ -944,7 +944,7 @@ export function Landing() {
       <Section
         id="how"
         title="Four steps. No technical words."
-        lede="Describe → try → give it a number → let it work."
+        lede="Describe → try → make it yours → let it work."
       >
         <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
           <div className="flex flex-col gap-2.5">
@@ -1001,7 +1001,7 @@ export function Landing() {
               <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
                 <div className="mb-1.5 text-sm font-bold">Your agent is ready. Want to hear it?</div>
                 <div className="mb-5 text-sm text-[var(--v-muted)]">
-                  Enter your number and VOXA will call you in about ten seconds.
+                  Verify your number, and VOXA will call you.
                 </div>
                 <div className="mb-5 flex flex-wrap gap-2.5">
                   <div className="min-w-[220px] flex-1 rounded-full border border-[rgba(13,12,11,0.12)] bg-[var(--v-surface-3)] px-5 py-3 text-[15px] text-[var(--v-body)]">
@@ -1028,8 +1028,8 @@ export function Landing() {
             {step === 2 && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="rounded-2xl border border-[var(--v-line)] bg-white p-6">
-                  <div className="mb-3.5 text-sm font-bold">Get your business number</div>
-                  {NUMBERS.map((n) => (
+                  <div className="mb-3.5 text-sm font-bold">Give it your documents</div>
+                  {DOCUMENTS.map((n) => (
                     <div
                       key={n.value}
                       className={cx(
@@ -1040,7 +1040,7 @@ export function Landing() {
                       )}
                     >
                       <span className="tabular-nums">{n.value}</span>
-                      <span className="text-xs text-[var(--v-muted)]">{n.city}</span>
+                      <span className="text-xs text-[var(--v-muted)]">{n.kind}</span>
                     </div>
                   ))}
                 </div>
@@ -1288,7 +1288,7 @@ export function Landing() {
       <Section
         id="pricing"
         title="An AI employee costs less than you think."
-        lede="No developer, no setup fee, no maintenance contract. The beta is free."
+        lede="No developer, no setup fee, no maintenance contract. It is free to use."
       >
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="rounded-[22px] bg-[var(--v-surface-4)] p-8">
@@ -1318,7 +1318,7 @@ export function Landing() {
             />
             <div className="relative">
               <div className="mb-5 text-[13px] font-bold uppercase tracking-[0.08em] text-[#8d877e]">
-                During the beta
+                Voxa
               </div>
               <div className="text-[62px] font-extrabold leading-none tracking-[-0.04em]">
                 Free
@@ -1382,7 +1382,7 @@ export function Landing() {
             first AI employee.
           </h2>
           <p className="relative mt-4 text-lg text-[var(--v-body)]">
-            Create one. Train it. Give it a phone. Let it work.
+            Create one. Train it. Let it call you.
           </p>
           <div className="relative mt-8 flex flex-wrap justify-center gap-3">
             <Pill href={SIGNUP} tone="dark">
@@ -1403,7 +1403,7 @@ export function Landing() {
               <span className="text-[17px] font-extrabold tracking-[-0.03em]">VOXA AI</span>
             </div>
             <p className="max-w-[250px] text-[13px] leading-relaxed text-[#8d877e]">
-              An AI employee for your business. Create it, train it, give it a phone number — no
+              An AI employee for your business. Create it, train it, let it call you — no
               developer required.
             </p>
           </div>
@@ -1413,8 +1413,11 @@ export function Landing() {
                 {label}
               </a>
             ))}
-            <Link href="/legal" className="hover:text-black">
-              Terms and privacy
+            <Link href="/legal/terms" className="hover:text-black">
+              Terms
+            </Link>
+            <Link href="/legal/privacy" className="hover:text-black">
+              Privacy
             </Link>
             <Link href="/sign-in" className="hover:text-black">
               Sign in

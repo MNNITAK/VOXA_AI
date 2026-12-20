@@ -874,7 +874,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both languages in `dashboard/messages/` must have the same keys; a feature's texts are in `messages/features/`; the type check enforces it.
 - Times are shown and entered in the browser's time zone. Every API request carries it as `X-Timezone`; a new workspace takes its `timezone` from that header.
 - A person signed in without an account (403 `signup_closed`, 429 `signup_limit`) gets a screen that says why, instead of the shell.
-- `/legal` is a public placeholder that says no terms or privacy policy are published yet.
+- `/legal`, `/legal/terms` and `/legal/privacy` are public. Their text states what the code stores, for how long and who processes it, so change it with the code.
 - The sign-up steps that sold plans (`/start/buy`, `/start/index`) are gone: the beta has no billing. They redirect to `/`.
 
 ---

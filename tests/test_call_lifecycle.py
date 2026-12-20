@@ -437,7 +437,7 @@ async def test_a_refused_dial_is_recorded_and_not_retried(monkeypatch):
         await dial(call_id)
     call, attempt, _ = await rows(call_id)
     assert fake.sip_requests == [] and attempt.state == "abandoned"
-    assert (call.status, call.error) == ("failed", "blocked by the compliance gate: ON_DNC")
+    assert (call.status, call.error) == ("failed", "This person asked not to be called.")
     assert (await campaign_rows(campaign_id))[1].status == "failed"
 
 

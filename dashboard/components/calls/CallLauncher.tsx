@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { ActivateButton } from "@/components/agents/ActivateButton";
 import { UsageToday, WhyBox } from "@/components/calls/Limits";
-import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
+import { IndianNumberNotice, isForeign } from "@/components/IndianNumberNotice";
 import {
   Badge,
   Button,
@@ -55,7 +55,7 @@ export function CallLauncher({
   defaultAgentId?: string;
 }) {
   const toast = useToast();
-  const beta = useTranslations("beta");
+  const numbersOnly = useTranslations("indianNumbers");
   const b8 = useTranslations("b8");
   const times = useTranslations("time");
   const zone = useTimeZone();
@@ -297,12 +297,12 @@ export function CallLauncher({
           </div>
         )}
 
-        {mode !== "retry" && <BetaNumberNotice />}
+        {mode !== "retry" && <IndianNumberNotice />}
 
         {mode === "single" && (
           <div className="space-y-4">
             {agentSelect}
-            <Field label="Phone number" required hint="With the country code." error={isForeign(phone) ? beta("numberWarning") : undefined}>
+            <Field label="Phone number" required hint="With the country code." error={isForeign(phone) ? numbersOnly("warning") : undefined}>
               <Input value={phone} onChange={setPhone} placeholder="+919876543210" />
             </Field>
             <Field
@@ -328,7 +328,7 @@ export function CallLauncher({
         {mode === "batch" && (
           <div className="space-y-4">
             {agentSelect}
-            <Field label="Phone numbers" required hint="One per line, or comma-separated." error={isForeign(numbersText) ? beta("numberWarning") : undefined}>
+            <Field label="Phone numbers" required hint="One per line, or comma-separated." error={isForeign(numbersText) ? numbersOnly("warning") : undefined}>
               <Textarea
                 rows={6}
                 value={numbersText}
@@ -338,7 +338,7 @@ export function CallLauncher({
             </Field>
             <Field
               label="Concurrent calls"
-              hint="How many lines to hold open at once. Keep this under your SIP trunk's channel limit."
+              hint="How many people are called at the same time."
             >
               <Input
                 type="number"

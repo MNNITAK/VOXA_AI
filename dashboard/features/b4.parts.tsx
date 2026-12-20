@@ -14,12 +14,12 @@ import { useAsync } from "@/lib/hooks";
 import { leads, type LeadDetail, type LeadPolicy } from "./b3.api";
 import { leadCalls, type PlannedCall } from "./b4.api";
 
-/** The reason of the gate or of the call, in words; its code if there are none. */
+/** The reason of the gate or of the call, in words. */
 function useReason(): (code: string) => string {
   const t = useTranslations("b4");
   return (code) => {
     const key = `reasons.${code}` as "reasons.NOT_APPROVED";
-    return t.has(key) ? t(key) : t("reasons.other", { code });
+    return t.has(key) ? t(key) : t("reasons.other");
   };
 }
 
