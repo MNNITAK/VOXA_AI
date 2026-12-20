@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
 
 import pytest
+from aiohttp import web
 from httpx import ASGITransport
 from sqlalchemy import delete, select
 
 from bench import llm_cases, llm_compare
-from control_plane.db.models import Credential, UsageLedger
+from control_plane.db.models import Credential, SystemFlag, UsageLedger
 from control_plane.main import app
+from control_plane.metering.brakes import PAUSED_FLAG
 from control_plane.metering.llm import MeteredLLM
 from control_plane.tenancy import system_scope
 from core.config.enums import Modality, UsagePool
@@ -172,6 +175,74 @@ async def test_failures_are_ours(server, model, error, status):
                 assert caught.value.retry_after_s == 17
 
 
+async def test_calls_that_start_together_all_learn(server):
+    """The first refusal teaches one of them; the others were refused for what is already known."""
+    async def one() -> str:
+        async with adapter("picky") as llm:
+            whole, streamed = await asyncio.gather(llm.generate(HI, temperature=0.2), spoken(llm, temperature=0.2))
+        return whole.text + "".join(d.text for d in streamed)
+
+    assert await asyncio.gather(*(one() for _ in range(4))) == ["Hello there." * 2] * 4
+    assert azure._LEARNED[(f"{ENDPOINT}/openai/v1", "picky")] == {"reasoning_effort": "minimal", "temperature": None}
+
+
+async def test_the_key_follows_no_redirect(monkeypatch):
+    reached = []
+
+    async def elsewhere(request):
+        reached.append(request.headers.get("api-key"))
+        return web.json_response({"choices": [{"message": {"content": "x"}}]})
+
+    async def moved(_request):
+        raise web.HTTPTemporaryRedirect("/elsewhere")
+
+    application = web.Application()
+    application.router.add_post("/elsewhere", elsewhere)
+    application.router.add_post("/", moved)
+    runner = web.AppRunner(application, shutdown_timeout=0.2)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(HTTPClient, "_url", lambda *_: f"http://127.0.0.1:{port}/")
+    try:
+        async with adapter("gpt-4o") as llm:
+            for ask in (llm.generate(HI), spoken(llm)):
+                with pytest.raises(ProviderBadRequest, match="redirected"):
+                    await ask
+    finally:
+        await runner.cleanup()
+    assert reached == []
+
+
+async def test_an_agents_extra_body_cannot_make_an_answer_dearer(server):
+    extra = {
+        "max_tokens": 99_999, "max_completion_tokens": 99_999, "n": 9, "data_sources": [1], "model": "other",
+        "stream_options": {}, "service_tier": "priority", "top_p": 0.5,
+    }
+    for options in ({"extra_body": extra}, {"extra_body": "nonsense"}):
+        async with adapter("gpt-4o", **options) as llm:
+            await llm.generate(HI, max_tokens=50)
+            await spoken(llm, max_tokens=50)
+    for sent in server.requests:
+        assert (sent["model"], sent["max_completion_tokens"]) == ("gpt-4o", 50)
+        assert not {"max_tokens", "n", "data_sources", "service_tier"} & set(sent)
+        assert sent.get("stream_options") == ({"include_usage": True} if sent["stream"] else None)
+    assert server.requests[0]["top_p"] == 0.5 and extra["n"] == 9
+
+
+@pytest.mark.parametrize("deployments", [[{"name": "gpt-4o"}], []])
+async def test_only_deployments_on_the_key_are_asked(server, deployments):
+    keys = DictCredentialResolver(
+        {"azure_openai": KEY}, {"azure_openai": {"endpoint": ENDPOINT, "deployments": deployments}}
+    )
+    async with registry.build(Modality.LLM, ProviderLink(provider="azure", model="secret-pro"), keys) as llm:
+        for ask in (llm.generate(HI), spoken(llm)):
+            with pytest.raises(ProviderNotConfigured, match="'secret-pro' is not listed with the Azure key"):
+                await ask
+    assert server.requests == []
+
+
 async def test_a_refused_key_is_not_repeated(server):
     async with adapter("gpt-4o", key="wrong-key-123") as llm:
         with pytest.raises(ProviderAuthError) as caught:
@@ -208,8 +279,13 @@ DEPLOYMENTS = [
 
 
 @pytest.fixture
-async def client():
+async def client(monkeypatch):
     await ready()
+    # What other tests spent is not our business.
+    for name in ("global_hourly_spike_usd", "pool_platform_usd", "lifetime_cap_usd"):
+        monkeypatch.setattr(get_settings(), name, 1_000_000)
+    async with system_session() as session:
+        await session.execute(delete(SystemFlag).where(SystemFlag.key == PAUSED_FLAG))
     async with http_client() as http:
         yield http
     async with system_session() as session:

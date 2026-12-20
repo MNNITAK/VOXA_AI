@@ -81,6 +81,7 @@ class OpenAICompatibleLLM(LLMProvider):
     #: Overridden by subclasses.
     base_url = "https://api.openai.com/v1"
     supports_json_mode = True
+    follow_redirects = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -88,6 +89,7 @@ class OpenAICompatibleLLM(LLMProvider):
             self.id,
             base_url=kwargs.get("base_url") or self.base_url,
             total_timeout_s=120.0,
+            follow_redirects=self.follow_redirects,
         )
         #: Tokens of the last streamed answer, if the provider said.
         self.last_usage: Usage | None = None
