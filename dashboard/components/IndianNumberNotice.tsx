@@ -9,7 +9,7 @@ export function IndianNumberNotice({ className }: { className?: string }) {
   return (
     <p
       className={cx(
-        "flex items-start gap-2 rounded-lg border border-[var(--info-line)] bg-[var(--info-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--text-muted)]",
+        "flex items-start gap-2 rounded-lg border border-[rgba(56,189,248,0.26)] bg-[var(--info-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--text-muted)]",
         className,
       )}
     >

@@ -79,7 +79,7 @@ export function DraftNotes({ notes }: { notes: string[] }) {
   const t = useTranslations("b2");
   if (notes.length === 0) return null;
   return (
-    <div className="rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)] p-4">
+    <div className="rounded-xl border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-4">
       <p className="text-sm font-medium text-[var(--text)]">{t("review.notes")}</p>
       <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-[var(--text-muted)]">
         {notes.map((note) => (
@@ -119,7 +119,7 @@ export function FallbackNotice({
     }
   };
   return (
-    <div className="rounded-xl border border-[var(--danger-line)] bg-[var(--danger-soft)] p-4">
+    <div className="rounded-xl border border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)] p-4">
       <p className="text-sm font-medium">{t("fallback.title")}</p>
       <p className="mt-1 text-sm text-[var(--text-muted)]">{draft.notes[0]}</p>
       <div className="mt-3 flex flex-wrap items-center gap-3">

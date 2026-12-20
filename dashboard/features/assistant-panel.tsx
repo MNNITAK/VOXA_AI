@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { Skeleton, cx } from "@/components/ui";
+import { Button, ButtonLink, Card, Skeleton, cx } from "@/components/ui";
 import { get, post } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 
@@ -26,11 +26,6 @@ const SHORTCUTS = [
   { key: "overnight", href: "/personal/overnight", Icon: MoonStar },
   { key: "daily", href: "/personal/settings", Icon: Sun },
 ] as const;
-
-const BUTTON =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60";
-const SUN = "bg-[var(--sun)] text-[var(--sun-ink)] hover:bg-[var(--sun-hover)]";
-const OUTLINE = "border border-[var(--border-strong)] text-white hover:bg-white/10";
 
 /** `+918071582859` as people read it: `+91 80715 82859`. */
 const spaced = (e164: string) => e164.replace(/^\+91(\d{5})(\d{5})$/, "+91 $1 $2");
@@ -49,26 +44,22 @@ export function AssistantPanel({ shortcuts }: { shortcuts?: boolean }) {
   const ready = line.data?.phone_verified && line.data.has_pin;
 
   return (
-    <section aria-label={t("shortcuts")} className="overflow-hidden rounded-3xl border bg-[var(--surface-1)]">
-      <div className="night dawn grid gap-8 p-6 sm:p-8 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-center">
+    <Card padded={false} className="overflow-hidden">
+      <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_300px] lg:items-center">
         <div className="min-w-0">
-          <h2 className="text-2xl font-bold leading-tight tracking-tight sm:text-3xl">
-            {ready ? t("hello") : t("meet")}
-          </h2>
-          <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-[var(--text-muted)]">
+          <h2 className="text-lg font-semibold tracking-tight">{ready ? t("hello") : t("meet")}</h2>
+          <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--text-muted)]">
             {line.data && !ready ? t("setupBody") : t("body")}
           </p>
-          <div className="mt-6">
+          <div className="mt-5">
             {line.loading && !line.data ? (
-              <Skeleton className="h-11 w-56 rounded-full opacity-20" />
+              <Skeleton className="h-9 w-56 rounded-lg" />
             ) : !line.data ? (
-              <button type="button" onClick={line.reload} className={cx(BUTTON, OUTLINE)}>
-                {t("retry")}
-              </button>
+              <Button onClick={line.reload}>{t("retry")}</Button>
             ) : !ready ? (
-              <Link href="/personal/settings" className={cx(BUTTON, SUN)}>
+              <ButtonLink href="/personal/settings" variant="primary">
                 {line.data.phone_verified ? t("setPin") : t("verify")}
-              </Link>
+              </ButtonLink>
             ) : (
               <Talk number={line.data.number} business={!!line.data.agent_id} />
             )}
@@ -78,23 +69,19 @@ export function AssistantPanel({ shortcuts }: { shortcuts?: boolean }) {
       </div>
 
       {shortcuts && (
-        <ul className="grid grid-cols-2 gap-px bg-[var(--border)] sm:grid-cols-3 xl:grid-cols-6">
+        <ul aria-label={t("shortcuts")} className="grid grid-cols-2 gap-px border-t bg-[var(--border)] sm:grid-cols-3 xl:grid-cols-6">
           {SHORTCUTS.map(({ key, href, Icon }) => (
             <li key={key} className="min-w-0 bg-[var(--surface-1)]">
-              <Link href={href} className="block h-full p-4 transition-colors hover:bg-[var(--sun-soft)]">
-                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--sun-soft)] text-[var(--sun-ink)]">
-                  <Icon aria-hidden className="h-[18px] w-[18px]" />
-                </span>
-                <span className="mt-3 block text-sm font-semibold">{t(key)}</span>
-                <span className="mt-0.5 block text-xs leading-relaxed text-[var(--text-muted)]">
-                  {t(`${key}Body`)}
-                </span>
+              <Link href={href} className="block h-full p-4 transition-colors hover:bg-[var(--surface-2)]">
+                <Icon aria-hidden className="h-[18px] w-[18px] text-[var(--accent-hover)]" />
+                <span className="mt-2.5 block text-sm font-medium">{t(key)}</span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-[var(--text-muted)]">{t(`${key}Body`)}</span>
               </Link>
             </li>
           ))}
         </ul>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -143,17 +130,17 @@ function Talk({ number, business }: { number: string | null; business: boolean }
 
   return (
     <>
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2">
         {number && (
-          <a href={`tel:${number}`} className={cx(BUTTON, SUN)}>
-            <Phone aria-hidden className="h-4 w-4" /> {t("callIt", { number: spaced(number) })}
-          </a>
+          <ButtonLink href={`tel:${number}`} variant="primary">
+            <Phone aria-hidden className="h-3.5 w-3.5" /> {t("callIt", { number: spaced(number) })}
+          </ButtonLink>
         )}
-        <button type="button" onClick={() => void callMe()} disabled={state === "busy" || state === "calling"} className={cx(BUTTON, OUTLINE)}>
-          <PhoneIncoming aria-hidden className={cx("h-4 w-4", state === "calling" && "ringing")} /> {t("callMe")}
-        </button>
+        <Button onClick={() => void callMe()} loading={state === "busy"} disabled={state === "calling"}>
+          <PhoneIncoming aria-hidden className="h-3.5 w-3.5" /> {t("callMe")}
+        </Button>
       </div>
-      <p role="status" className={cx("mt-3 text-[13px]", error ? "text-[var(--warn)]" : "text-[var(--text-muted)]")}>
+      <p role="status" className={cx("mt-3 text-xs", error ? "text-[var(--danger)]" : "text-[var(--text-muted)]")}>
         {error ?? (state === "calling" ? t("calling") : state === "waiting" ? t("waiting") : number && t(business ? "pinStar" : "pin"))}
       </p>
     </>
@@ -169,21 +156,21 @@ function NextUp() {
   const { next, tasks } = data;
 
   return (
-    <div className="rounded-2xl bg-white p-5 text-[#14272a] shadow-xl">
-      <h3 className="text-[13px] font-semibold text-[#4b5c5e]">{t("next")}</h3>
+    <div className="rounded-xl border bg-[var(--surface-2)] p-4">
+      <h3 className="text-xs font-medium text-[var(--text-muted)]">{t("next")}</h3>
       {next ? (
         <Entry href="/personal/reminders" icon={next.kind === "wakeup" ? <AlarmClock /> : <BellRing />}>
-          <span className="block break-words font-semibold">{next.text || kinds(`kind.${next.kind}`)}</span>
-          <span className="block text-[13px] text-[#4b5c5e]">{next.run_at && when(next.run_at, locale)}</span>
+          <span className="block break-words font-medium">{next.text || kinds(`kind.${next.kind}`)}</span>
+          <span className="block text-xs text-[var(--text-muted)]">{next.run_at && when(next.run_at, locale)}</span>
         </Entry>
       ) : (
         <Entry href="/personal/reminders" icon={<BellRing />}>
-          <span className="block text-[13px] text-[#4b5c5e]">{t("nothing")}</span>
-          <span className="block font-semibold">{t("addFirst")}</span>
+          <span className="block text-xs text-[var(--text-muted)]">{t("nothing")}</span>
+          <span className="block font-medium">{t("addFirst")}</span>
         </Entry>
       )}
       <Entry href="/personal/tasks" icon={<ListChecks />}>
-        <span className="font-semibold">{t("openTasks", { count: tasks })}</span>
+        <span className="font-medium">{t("openTasks", { count: tasks })}</span>
       </Entry>
     </div>
   );
@@ -191,10 +178,10 @@ function NextUp() {
 
 function Entry({ href, icon, children }: { href: string; icon: ReactNode; children: ReactNode }) {
   return (
-    <Link href={href} className="mt-4 flex items-center gap-3 rounded-lg text-sm hover:underline">
+    <Link href={href} className="mt-3 flex items-center gap-3 rounded-lg text-sm hover:underline">
       <span
         aria-hidden
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#fff1d2] text-[#2b1c00] [&>svg]:h-[18px] [&>svg]:w-[18px]"
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-hover)] [&>svg]:h-[18px] [&>svg]:w-[18px]"
       >
         {icon}
       </span>

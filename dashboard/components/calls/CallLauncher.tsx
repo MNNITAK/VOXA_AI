@@ -414,7 +414,7 @@ export function CallLauncher({
                 </div>
 
                 {csv.rejected.length > 0 && (
-                  <div className="rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
+                  <div className="rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
                     {csv.rejected.slice(0, 5).map((r) => (
                       <p key={r.row}>
                         Row {r.row}: {r.reason}

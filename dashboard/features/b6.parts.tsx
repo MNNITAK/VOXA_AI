@@ -204,7 +204,7 @@ export function TestPhaseNotice() {
   if (!data) return null;
   const state = data.dialing_paused ? "paused" : data.trust_level;
   return (
-    <p className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--text-muted)]">
+    <p className="mb-4 flex items-start gap-2 rounded-lg border border-[rgba(251,191,36,0.26)] bg-[var(--warn-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--text-muted)]">
       <Info aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
       <span>
         {t(`phase.${state}`)} {t("phase.always")}

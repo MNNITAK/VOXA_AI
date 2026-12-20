@@ -80,7 +80,7 @@ export function Transcript({
                   isAgent
                     ? "rounded-tl-sm bg-[var(--surface-2)]"
                     : "rounded-tr-sm bg-[var(--accent-soft)]",
-                  entry.interrupted && "border border-dashed border-[var(--warn-line)]",
+                  entry.interrupted && "border border-dashed border-[rgba(251,191,36,0.4)]",
                 )}
                 dir={rtl ? "rtl" : "ltr"}
               >

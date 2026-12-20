@@ -100,7 +100,7 @@ export default function NumbersPage() {
           a dispatch rule at LiveKit, and that failure looks like silence on the
           line - so it is surfaced here rather than left to the logs. */}
       {status && !status.configured && (
-        <Card className="mb-4 border-[var(--warn-line)]">
+        <Card className="mb-4 border-[rgba(201,133,0,0.35)]">
           <CardHeader
             title="Inbound is not provisioned"
             subtitle="Numbers below will not ring until this is set up"
@@ -115,7 +115,7 @@ export default function NumbersPage() {
       )}
 
       {status?.configured && !status.rules?.length && (
-        <Card className="mb-4 border-[var(--warn-line)]">
+        <Card className="mb-4 border-[rgba(201,133,0,0.35)]">
           <CardHeader title="No dispatch rule" subtitle="Calls will connect, then drop" />
           <p className="text-xs text-[var(--text-muted)]">
             You have an inbound trunk but no dispatch rule, so nobody joins the call. The caller
