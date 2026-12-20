@@ -1413,8 +1413,11 @@ export function Landing() {
                 {label}
               </a>
             ))}
-            <Link href="/legal" className="hover:text-black">
-              Terms and privacy
+            <Link href="/legal/terms" className="hover:text-black">
+              Terms
+            </Link>
+            <Link href="/legal/privacy" className="hover:text-black">
+              Privacy
             </Link>
             <Link href="/sign-in" className="hover:text-black">
               Sign in

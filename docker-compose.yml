@@ -159,6 +159,7 @@ services:
       CONTROL_PLANE_URL: http://control-plane:8000
       CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
       PROXY_SECRET: ${PROXY_SECRET:-}
+      LEGAL_CONTACT_EMAIL: ${LEGAL_CONTACT_EMAIL:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

@@ -14,6 +14,10 @@ Newest first.
 - The last step of the guided first agent calls the user's verified phone, not a typed number.
 - `tests/test_new_user.py` walks a new, unapproved account through all of it with the default limits.
 
+### Added (terms and privacy)
+- `/legal/terms` and `/legal/privacy`, in English and Hindi, linked from sign-in, the landing page and
+  `/legal`. Contact from `LEGAL_CONTACT_EMAIL` (dashboard), else "the person who runs this site".
+
 ### Added (call my agent, B8)
 - "When I call the Voxa number, who answers?": the personal assistant, or one of your business agents
   (agent page, assistant settings, `GET/PUT /personal/inbound`). The agent treats you like a customer:
