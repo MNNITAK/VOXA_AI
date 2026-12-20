@@ -71,19 +71,19 @@ _MONTHS = """
 """
 _WORDS = {
     "day:0": "today aaj aj आज",
-    "day:1": "tomorrow tmrw tomorow kal कल",
+    "day:1": "tomorrow tmrw tomorow kal कल उद्या",
     "day:2": "parso parson परसों परसो overmorrow",
     "day:3": "tarson narson नरसों तरसों",
     "tonight": "tonight",
-    "part:morning": "morning mornings subah subha savere sawere tadke bhor सुबह सवेरे तड़के भोर",
+    "part:morning": "morning mornings subah subha savere sawere tadke bhor सुबह सवेरे तड़के भोर सकाळी",
     "part:noon": "afternoon afternoons dopahar dophar dopehar दोपहर दुपहर",
-    "part:evening": "evening evenings shaam sham शाम सायं",
+    "part:evening": "evening evenings shaam sham शाम सायं संध्याकाळी",
     "part:night": "night nights raat rat रात",
     "noon": "noon midday",
     "midnight": "midnight",
     "am": "am a.m a.m.",
     "pm": "pm p.m p.m.",
-    "oclock": "baje bajey baj बजे बज o'clock oclock",
+    "oclock": "baje bajey baj बजे बज वाजता o'clock oclock",
     "past_hour": "bajke bajkar bajkr बजकर बजके",
     "half": "half aadha aadhe adha adhe aadhi आधा आधे आधी",
     "quarter": "quarter",
@@ -100,7 +100,7 @@ _WORDS = {
     "unit:10080": "week weeks hafta hafte haftey saptah हफ्ता हफ्ते हफ़्ते हफ़्ता सप्ताह",
     "month": "month months mahina mahine maheene महीना महीने",
     "in": "in within",
-    "after": "after baad bad later hence बाद",
+    "after": "after baad bad later hence बाद नंतर",
     "mein": "mein me main में मे",
     "from": "from",
     "from_now": "now abhi अभी",
@@ -126,6 +126,9 @@ _HABIT = ("mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturday
 #: Abbreviations that are ordinary words too. They need one of these before them.
 _SHORT_DAYS = {"sat": 5, "sun": 6}
 _BEFORE_SHORT = ("on", "next", "this", "every")
+
+
+_DIGITS = {0x966 + n: str(n) for n in range(10)}
 
 
 def _normal(text: str) -> str:
@@ -627,14 +630,17 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     """
     zone = ZoneInfo(timezone)
     local = now.astimezone(zone)
-    text = _normal(text).translate({0x966 + n: str(n) for n in range(10)})
+    text = _normal(text).translate(_DIGITS)
     said = _Said(_words(text))
     _durations(said)
     _habits(said)
     _days(said, local.date())
     whole_days = said.away is not None and said.away > 0 and said.away % 1440 == 0
+    stated = None
     if said.away is None or whole_days:
         _clock(said)
+    elif said.away > 0:
+        stated = _stated(said, now, local)
     used = [word for word in said.words if word.used]
     if said.broken or not used or _contradicts(said):
         return None
@@ -642,7 +648,7 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     if said.away is not None and not whole_days:
         if said.away <= 0:
             return None
-        at: datetime | None = (now + timedelta(minutes=said.away)).astimezone(zone)
+        at: datetime | None = stated or (now + timedelta(minutes=said.away)).astimezone(zone)
         assert at is not None
         if at.second or at.microsecond:  # a whole minute is easier to say
             at = at.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -659,6 +665,50 @@ def parse_time(text: str, *, now: datetime, timezone: str) -> ParsedTime | None:
     if not now < at <= now + MAX_AWAY:
         return None
     return ParsedTime(at, said.rule, ambiguous, text[used[0].start : used[-1].end])
+
+
+#: "In three minutes, around 12:53": the two are the same if they are no further apart.
+_SAME_MINUTES, _SAME_SHARE = 5, 0.1
+
+
+def _stated(said: _Said, now: datetime, local: datetime) -> datetime | None:
+    """The time of day said along with a length of time, if they agree. Else it stays unused, a contradiction."""
+    before, parts = [word.used for word in said.words], list(said.parts)
+    _clock(said)
+    if said.clock is not None and not said.same_time:
+        hour, minute = said.clock
+        first, _ = _resolve(hour, said.part)
+        hours = {first} if said.exact or said.part else {first, (first + 12) % 24}
+        due = now + timedelta(minutes=said.away or 0)
+        near = [
+            datetime.combine(local.date() + timedelta(days=day), time(h, minute), tzinfo=local.tzinfo)
+            for day in (0, 1) for h in hours
+        ]
+        at = min(near, key=lambda one: abs(one - due))
+        if at > now and abs(at - due) <= timedelta(minutes=max(_SAME_MINUTES, (said.away or 0) * _SAME_SHARE)):
+            return at
+    for word, used in zip(said.words, before, strict=True):
+        word.used = used
+    said.parts = parts
+    return None
+
+
+#: Words that say when. The others ("at", "in") only show which number is what.
+_MEANS = frozenset(
+    "number clock decimal date ordinal weekday month_name month day tonight part noon midnight am pm half quarter "
+    "plus fixed unit habit daily weekdays weekends every".split()
+)
+
+
+def meaning(text: str) -> frozenset[tuple[str, Any]]:
+    """The time words of ``text`` by what they mean, so "12:53" is "twelve fifty three"."""
+    found: set[tuple[str, Any]] = set()
+    for word in _words(_normal(text).translate(_DIGITS)):
+        if word.kind == "clock":
+            found |= {("number", part) for part in word.value if part or word.value == (0, 0)}
+        elif word.kind in _MEANS:
+            found.add(("number" if word.kind == "ordinal" else word.kind, word.value))
+    return frozenset(found)
 
 
 def _combine(said: _Said, local: datetime) -> tuple[datetime | None, bool]:

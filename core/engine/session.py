@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from enum import Enum
 from typing import Any
 
@@ -43,6 +44,7 @@ from core.engine.context import ConversationContext
 from core.engine.events import EventBus, EventType
 from core.engine.text import SentenceChunker, strip_markup, truncate_at_played
 from core.engine.tools import CallControl, ToolExecutionContext, ToolRegistry
+from core.engine.tools.bridge import QuestionGate
 from core.engine.turn import BargeInGate, TurnDecision, TurnDetector
 from core.engine import silero
 from core.engine.vad import EnergyVAD, VADProtocol
@@ -75,6 +77,8 @@ SpeechItem = tuple[dict[str, Any], "asyncio.Queue[tuple[bytes, str] | None]", "a
 #: Ceiling on consecutive tool round-trips before we force a spoken answer.
 #: Without it a confused model can loop tool calls while the caller waits.
 MAX_TOOL_ITERATIONS = 5
+#: Times one reply may go back to an open question before the model is heard again.
+MAX_SETTLED = 2
 
 #: How long after the agent's audio stops that its echo can still arrive.
 #:
@@ -297,6 +301,8 @@ class VoiceSession:
         self._floor_held = False
         #: Part of the current utterance could not be synthesised.
         self._synthesis_failed = False
+        #: Who asks fixed questions of the platform (``tools.bridge.ConnectorBridge``), if anybody.
+        self.question_gate: QuestionGate | None = None
         self._pin_capture = False
         #: When capture began or a key was last pressed.
         self._pin_active_at = 0.0
@@ -518,6 +524,33 @@ class VoiceSession:
         the event stream, and stays above the non-negotiable rules.
         """
         self.context.add_system_note(text)
+
+    async def take_last_words(self, within_s: float) -> None:
+        """The caller has gone. What they said last still counts, but gets no reply.
+
+        The speech recogniser only gives its final words after a silence, which no
+        longer comes from the line.
+        """
+        deadline = time.monotonic() + within_s
+        silence = bytes(int(self.input_format.bytes_per_second / 10) & ~1)  # 100 ms
+        detector = self.turn_detector
+        while time.monotonic() < deadline and not self._closed:
+            if detector.has_pending_text and not detector.has_interim:
+                break
+            if not (self._voice or detector.has_interim) or self._stt_stream is None:
+                break
+            with contextlib.suppress(Exception):
+                await self._send_to_stt(self._stt_stream, silence)
+            await asyncio.sleep(0.05)
+        held, self._held_answer = self._held_answer, None
+        text = detector.current_text.strip() or (held.text if held else "")
+        if not text or self._closed or self._pin_capture:
+            return
+        self.events.emit(EventType.TURN_COMPLETED, text=text, reason="caller_left", endpoint_ms=0.0)
+        self.context.add_user(
+            text, language=self.context.active_language, provider=self.stt_chain.active_provider
+        )
+        detector.reset()
 
     @property
     def pin_capture(self) -> bool:
@@ -1362,17 +1395,41 @@ class VoiceSession:
     # ------------------------------------------------------------------ #
 
     async def _run_response(self, generation: int, turn: Any) -> None:
-        """LLM → sentences → TTS, with tool-call round trips."""
+        """LLM → sentences → TTS, with tool-call round trips.
+
+        While a question of the platform is open (:attr:`question_gate`), that question
+        is the only one: what a model says is not spoken, whichever model it is, and a
+        plain answer goes to the platform without asking the model first.
+        """
         started = time.perf_counter()
+        gate, settled = self.question_gate, 0
         try:
             for iteration in range(MAX_TOOL_ITERATIONS):
+                if gate and gate.about_to_ask:
+                    break  # it is spoken as soon as this reply is over
+                waiting = bool(gate and gate.waiting and settled < MAX_SETTLED)
+                if gate and gate.answered and settled < MAX_SETTLED:
+                    settled += 1
+                    await self._settle_question(generation, turn)
+                    if generation != self._generation or self._closed:
+                        return
+                    continue
                 # Force a spoken answer on the final iteration - a model stuck
                 # in a tool loop must not leave the caller in silence.
                 tools = self.tools.schemas() if iteration < MAX_TOOL_ITERATIONS - 1 else None
 
-                spoken, tool_calls = await self._generate_and_speak(generation, turn, tools)
+                spoken, tool_calls = await self._generate_and_speak(
+                    generation, turn, tools, muted=waiting
+                )
                 if generation != self._generation:
                     return
+
+                if not tool_calls and waiting:
+                    settled += 1
+                    await self._settle_question(generation, turn)
+                    if generation != self._generation or self._closed:
+                        return
+                    continue
 
                 if not tool_calls:
                     if spoken:
@@ -1412,10 +1469,19 @@ class VoiceSession:
                 if self._pending_hangup:
                     await self._finish_hangup()
 
+    async def _settle_question(self, generation: int, turn: Any) -> None:
+        """Let the platform act on the answer to its question, as if the model had asked for it."""
+        call = ToolCall(id=f"call_{uuid.uuid4().hex[:24]}", name=self.question_gate.SETTLE, arguments={})
+        self.context.add_agent("", tool_calls=[call])
+        await self._run_tools([call], generation, turn)
+
     async def _generate_and_speak(
-        self, generation: int, turn: Any, tools: list[dict[str, Any]] | None
+        self, generation: int, turn: Any, tools: list[dict[str, Any]] | None, *, muted: bool = False
     ) -> tuple[str, list[ToolCall]]:
-        """Stream one LLM completion, synthesising sentences as they complete."""
+        """Stream one LLM completion, synthesising sentences as they complete.
+
+        ``muted``: only its tool calls count. Its words are neither spoken nor kept.
+        """
         chunker = SentenceChunker()
         collected: list[str] = []
         tool_calls: list[ToolCall] = []
@@ -1458,6 +1524,8 @@ class VoiceSession:
                         ms=round(turn.llm_ttft_ms, 1),
                         provider=provider,
                     )
+                if muted:
+                    continue
                 collected.append(delta.text)
                 for sentence in chunker.push(delta.text):
                     self._enqueue_speech(queue, sentence, generation, turn)
@@ -1769,7 +1837,10 @@ class VoiceSession:
         started = time.perf_counter()
 
         # Speak a filler so the line does not go silent during a slow lookup.
+        gate = self.question_gate
         for call in calls:
+            if gate and gate.waiting and call.name != gate.SETTLE:
+                continue
             if filler := self.tools.filler_for(call.name):
                 await self._speak_text(filler, generation, turn)
                 break

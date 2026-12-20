@@ -109,9 +109,9 @@ async def test_a_reminder_is_made_only_after_a_yes():
         assert f"{tomorrow.day} {tomorrow:%B}, 7:00 pm" in asked["readback"] and "Call the bank" in asked["readback"]
         assert await rows(CallBrief, person) == []
         # Without an answer, or with a no, nothing is made.
-        assert (await run(client, call, "reminder.create", args, asked["confirmation_token"]))["status"] == "failed"
+        assert (await run(client, call, "reminder.create", asked["arguments"], asked["confirmation_token"]))["status"] == "failed"
         assert await answer(client, call, asked["confirmation_token"], "No, leave it") == "no"
-        assert (await run(client, call, "reminder.create", args, asked["confirmation_token"]))["status"] == "failed"
+        assert (await run(client, call, "reminder.create", asked["arguments"], asked["confirmation_token"]))["status"] == "failed"
         assert await rows(CallBrief, person) == []
 
         _, done = await run_confirmed(client, call, "reminder.create", args)
@@ -158,13 +158,13 @@ async def test_a_yes_after_midnight_keeps_the_day_that_was_said():
     clock = FakeClock(midnight - timedelta(seconds=30))
     args = {"when": "kal shaam saat baje"}
 
-    asked = await executor.execute(call, token, "wakeup.create", args, clock=clock)
+    asked = await executor.execute(call, token, "wakeup.create", args, heard=[args["when"]], clock=clock)
     assert f"{midnight.day} {midnight:%B}, shaam 7 baje" in asked.readback
     assert "jagane ke liye" in asked.readback
     clock.advance(60)
     assert await executor.confirm(call, token, asked.confirmation_token, "haan ji", clock=clock) == "yes"
     done = await executor.execute(
-        call, token, "wakeup.create", args, confirmation_token=asked.confirmation_token, clock=clock
+        call, token, "wakeup.create", asked.arguments, confirmation_token=asked.confirmation_token, clock=clock
     )
     assert done.status == "ok", done
     (brief,) = await rows(CallBrief, person)
@@ -176,7 +176,8 @@ async def test_just_after_midnight_kal_subah_is_the_coming_morning():
     call, headers = await call_of(person, HINDI)
     now = (datetime.now(IST) + timedelta(days=1)).replace(hour=0, minute=30, second=0, microsecond=0)
     asked = await executor.execute(
-        call, headers["X-Call-Token"], "wakeup.create", {"when": "kal subah saat baje"}, clock=FakeClock(now)
+        call, headers["X-Call-Token"], "wakeup.create", {"when": "kal subah saat baje"},
+        heard=["kal subah saat baje"], clock=FakeClock(now),
     )
     assert f"{now.day} {now:%B}, subah 7 baje" in asked.readback
 

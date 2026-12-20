@@ -819,7 +819,7 @@ async def test_a_broken_adapter_leaks_nothing(fake, caplog):
             result = await run(client, await new_call(person), "fake.read", {"text": "x"})
     assert result == {
         "status": "failed", "content": "Fake could not do that right now.",
-        "readback": None, "confirmation_token": None, "acted": False,
+        "readback": None, "confirmation_token": None, "acted": False, "arguments": None,
     }
     assert SECRET not in caplog.text
     assert SECRET not in (await get_account(account_id)).last_error

@@ -35,7 +35,7 @@ class FlightStatus(ConnectorTool):
             "flight_number": {
                 # Goes into the URL path, so nothing but letters and digits.
                 "type": "string", "pattern": r"[A-Za-z0-9]{2,3} ?[0-9]{1,4}[A-Za-z]?", "maxLength": 9,
-                "description": "Airline code and number, e.g. 'AI 101' or '6E2341'.",
+                "description": "The airline's two-character code, then the number.",
             },
             "date": {
                 "type": "string", "pattern": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",

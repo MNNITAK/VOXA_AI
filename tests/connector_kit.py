@@ -149,9 +149,13 @@ async def audit_of(person: Person) -> list[tuple[str, str, str | None]]:
         return [(r.tool_name, r.decision, r.reason) for r in rows.scalars()]
 
 
-async def run(client: AsyncClient, call: tuple[str, dict[str, str]], tool: str, arguments=None, token=None) -> dict:
-    """One ``/tools/execute`` request that must be accepted."""
-    body = {"call_id": call[0], "tool": tool, "arguments": arguments or {}}
+async def run(
+    client: AsyncClient, call: tuple[str, dict[str, str]], tool: str, arguments=None, token=None, heard=None
+) -> dict:
+    """One ``/tools/execute`` request that must be accepted. The caller has said the time it names."""
+    arguments = arguments or {}
+    said = [v for k, v in arguments.items() if k in ("when", "due")] if heard is None else heard
+    body = {"call_id": call[0], "tool": tool, "arguments": arguments, "heard": said}
     if token:
         body["confirmation_token"] = token
     response = await client.post(f"{INTERNAL}/tools/execute", json=body, headers=call[1])
@@ -174,7 +178,7 @@ async def run_confirmed(client: AsyncClient, call, tool: str, arguments=None) ->
     asked = await run(client, call, tool, arguments)
     assert asked["status"] == "confirm", asked
     assert await answer(client, call, asked["confirmation_token"], "Yes, go ahead.") == "yes"
-    return asked["readback"], await run(client, call, tool, arguments, asked["confirmation_token"])
+    return asked["readback"], await run(client, call, tool, asked["arguments"], asked["confirmation_token"])
 
 
 class Provider:

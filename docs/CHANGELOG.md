@@ -4,6 +4,18 @@ Newest first.
 
 ## Unreleased
 
+### Fixed (first spoken reminder)
+- The time of a reminder, wake-up call or task comes from what the caller said, not from
+  what the model wrote. If they said none, or another one, the assistant asks "What time?".
+- "After three minutes, around twelve fifty-three" is one time, not a contradiction.
+- The platform's read-back is the only question. While it is open, nothing a model says is
+  spoken, whichever model answers, and a plain yes or no needs no model.
+- A yes just before the caller hangs up still counts. Without one, the owner is told:
+  "Reminder not set: the call ended before you confirmed".
+- Tool descriptions hold no example times: a model had copied one.
+- **Changed:** `/internal/v1/tools/execute` takes `heard` and answers with `arguments`.
+  Deploy the control plane and the worker together.
+
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
   English and Hindi. Notes and tasks are found by word. A number that another

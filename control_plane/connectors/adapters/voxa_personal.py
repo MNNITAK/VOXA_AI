@@ -23,6 +23,7 @@ from control_plane.db.models import Call, PendingConfirmation, UserProfile
 from control_plane.db.session import session_scope
 from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import NoteCreate, TaskCreate
+from core.nlp.heard import heard_time
 from core.nlp.timeparse import ParsedTime, parse_time, spoken, spoken_rule
 
 if TYPE_CHECKING:
@@ -33,7 +34,7 @@ _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _TITLE = {**_TEXT, "maxLength": 200}
 _WHEN = {
     "type": "string", "minLength": 1, "maxLength": 200,
-    "description": "The time in the caller's own words, e.g. 'kal subah saat baje'. Do not convert it.",
+    "description": "Exactly the words the caller used for the time. Never convert, complete or guess it.",
 }
 _NOBODY = ToolResult(ok=False, content="This works only for the owner of the assistant.", error="no_user")
 
@@ -58,7 +59,27 @@ async def _facts(session: AsyncSession, ctx: ConnectorContext) -> CallFacts:
 
 
 def _parse(words: str, facts: CallFacts) -> ParsedTime | None:
-    return parse_time(words, now=facts.now, timezone=facts.timezone)
+    """A settled time, or words as they were sent before there were any."""
+    at, _, rule = words.partition("|")
+    try:
+        return ParsedTime(datetime.fromisoformat(at).astimezone(ZoneInfo(facts.timezone)), rule or None)
+    except ValueError:
+        return parse_time(words, now=facts.now, timezone=facts.timezone)
+
+
+def _settled(time: ParsedTime) -> str:
+    """One moment, so that nothing is read a second time after the yes."""
+    return f"{time.at.isoformat()}|{time.recurrence or ''}"
+
+
+_WHAT_TIME = (
+    "Nothing was set: the caller did not say this time, or said more than one. Ask them only: \"What time?\" "
+    "Then call this again with the words of their answer."
+)
+
+
+def _heard(words: str, facts: CallFacts) -> ParsedTime | None:
+    return heard_time(words, facts.heard, now=facts.now, timezone=facts.timezone)
 
 
 def _say(time: ParsedTime, language: str) -> str:
@@ -74,19 +95,20 @@ def _hindi(language: str) -> bool:
     return language.lower().startswith("hi")
 
 
-def _ask_when(words: str, facts: CallFacts) -> str | None:
-    """What to ask when ``words`` are not one clear time to come."""
-    time = _parse(words, facts)
+def _unclear(words: str, time: ParsedTime | None, facts: CallFacts) -> str | None:
+    """What to ask when the caller has not said one clear time to come."""
     if time is None:
+        if parse_time(words, now=facts.now, timezone=facts.timezone) is not None:
+            return _WHAT_TIME
         return (
-            "Nothing was set: the time was not understood, or two were said, or it has passed. Ask the caller for the day and the "
-            "time, then call this again with their words. It can repeat at most daily."
+            "Nothing was set: the time was not understood, or two were said, or it has passed. Ask them only: \"What "
+            "time?\" Then call this again with the words of their answer. It can repeat at most daily."
         )
     if time.ambiguous:
         return (
             f"Nothing was set: the time is not clear. It could mean {_say(time, facts.language)}. Ask the caller "
             "for the exact time, and whether it is morning or evening. Then call this again with the whole time "
-            "in their words, for example 'kal subah saat baje'."
+            "in their words."
         )
     return None
 
@@ -147,11 +169,13 @@ class AddTask(ConnectorTool):
     parameters = {"type": "object", "properties": {"title": _TITLE, "due": _WHEN}, "required": ["title"]}
     returns_content = False
 
-    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        if not args.get("due"):
+            return args
         # Nobody is rung at a due date, so a day without a time will do.
-        if args.get("due") and _parse(args["due"], facts) is None:
-            return _ask_when(args["due"], facts)
-        return None
+        if (time := _heard(args["due"], facts)) is None:
+            return _unclear(args["due"], None, facts) or _WHAT_TIME
+        return {**args, "due": _settled(time)}
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -225,8 +249,9 @@ class _Timed(ConnectorTool):
     returns_content = False
     kind: str
 
-    def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
-        return _ask_when(args["when"], facts)
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        time = _heard(args["when"], facts)
+        return _unclear(args["when"], time, facts) or {**args, "when": _settled(time)}
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
@@ -257,14 +282,17 @@ class _Timed(ConnectorTool):
 
 class CreateReminder(_Timed):
     name = "reminder.create"
-    description = "Call the caller's own phone at a time and remind them of something."
+    description = (
+        "Call the caller's own phone at a time and remind them of something. Use it at once when you know what "
+        "and when. Do not ask them to confirm: the platform does."
+    )
     parameters = {"type": "object", "properties": {"text": _TEXT, "when": _WHEN}, "required": ["text", "when"]}
     kind = "reminder"
 
     def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         if not args["text"].strip():
             return "Nothing was set. Ask what to remind them of."
-        return super().question(args, facts)
+        return None
 
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         time = _parse(args["when"], facts)
@@ -277,7 +305,10 @@ class CreateReminder(_Timed):
 
 class CreateWakeup(_Timed):
     name = "wakeup.create"
-    description = "Wake the caller with a call to their own phone."
+    description = (
+        "Wake the caller with a call to their own phone. Use it at once when you know the time. Do not ask them "
+        "to confirm: the platform does."
+    )
     parameters = {"type": "object", "properties": {"when": _WHEN}, "required": ["when"]}
     kind = "wakeup"
 

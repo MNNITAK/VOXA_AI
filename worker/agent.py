@@ -369,7 +369,8 @@ async def _wind_down(
     # The engine has drained its closing line; this covers what is still queued
     # in LiveKit (``TARGET_QUEUE_MS``). It also gives the dialer's SIP code, which
     # says why nobody answered, time to arrive first.
-    await asyncio.sleep(SHUTDOWN_GRACE_S)
+    # Meanwhile the caller's last "yes" is carried out, which needs the call still open.
+    await asyncio.gather(asyncio.sleep(SHUTDOWN_GRACE_S), connector_tools.finish(session))
     # We ended the call, so hang up on the other side too. Not after a transfer:
     # then the caller is talking to somebody else.
     if not (not_answered or transport.caller_gone or session.transferred):
