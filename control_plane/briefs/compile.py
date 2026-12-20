@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.presets import AGREE_PRICE, FORBIDDEN, rules_for
-from control_plane.briefs.wording import REMINDER_FACT, disclosure, reminder_opening
+from control_plane.briefs.wording import REMINDER_FACT, daily_opening, disclosure, reminder_opening
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
     Agent,
@@ -33,12 +33,13 @@ from control_plane.db.models import (
 from control_plane.services.plans import facts_for, runnable_config, with_call_rules, without_plan
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
+from core.briefs.daily import DAILY_PRESETS, EVENING, MORNING
 from core.briefs.plan import CallGuards, CallPlan
 from core.config.enums import Principal, TrustLevel
-from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
+from core.config.schemas import AgentConfig, RuntimeOverrides, ToolConfig, merge_variables
 from core.config.settings import get_settings
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
-from core.engine.tools.builtins import snooze
+from core.engine.tools.builtins import briefing, snooze
 
 #: The contract's ceiling (``CallPlan.max_duration_s``).
 MAX_PLAN_S = 900
@@ -56,8 +57,16 @@ _OPT_OUT = (
 )
 
 
-#: What to do in a call to oneself, after its opening line (§11.1 P5).
+_DAILY = (
+    "The opening line has asked whether it is them. As soon as they answer, call daily_briefing, whatever they "
+    "said; it gives you what to tell. Until it does, say nothing about their day and use no other tool. If they "
+    "want it later, call snooze. After telling it, ask if there is anything to add, and note, add or set what "
+    "they say. Then one friendly line and end_call."
+)
+#: What to do in a call to oneself, after its opening line (§11.1 P5, P6). By preset or kind.
 _SCRIPTS = {
+    MORNING: _DAILY,
+    EVENING: _DAILY,
     "wakeup": (
         "Find out that they are awake: a hello or a murmur is not enough. Ask something short that needs an "
         "answer, such as what they have to do first today. If they want more sleep ('5 minute aur'), call snooze. "
@@ -134,8 +143,8 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
     lines += rules_for(spec.preset)
     if not to_self:
         lines.append(_OPT_OUT)
-    elif spec.kind in _SCRIPTS:
-        lines.append(_SCRIPTS[spec.kind])
+    elif script := _SCRIPTS.get(spec.preset or "") or _SCRIPTS.get(spec.kind):
+        lines.append(script)
     return "\n".join(lines)
 
 
@@ -179,17 +188,17 @@ def _transfer_labels(
     return [*labels, "helpline"] if to_self else labels
 
 
-def _with_tools(config: AgentConfig, *, can_transfer: bool, reminds: bool = False) -> AgentConfig:
-    """The agent's tools, as far as this call may use them, and those every call needs.
+def _with_tools(config: AgentConfig, *, can_transfer: bool, own: tuple[ToolConfig, ...] = ()) -> AgentConfig:
+    """The agent's tools, as far as this call may use them, those every call needs, and ``own``.
 
     The owner's connector tools are added by :func:`plan_for`.
     """
     tools = [t for t in config.tools if can_transfer or not (t.kind == "builtin" and t.name == _TRANSFER)]
     present = {tool.name for tool in tools}
     tools += [BUILTIN_TOOL_CONFIGS[name] for name in _ALWAYS if name not in present]
-    if reminds:
-        tools = [t for t in tools if t.name not in (snooze.NAME, snooze.DONE)]
-        tools += [snooze.CONFIG, snooze.DONE_CONFIG]
+    if own:
+        names = {tool.name for tool in own}
+        tools = [*(t for t in tools if t.name not in names), *own]
     return config.model_copy(update={"tools": tools})
 
 
@@ -221,18 +230,22 @@ def compile_call_plan(
     )
     spec.target.name = contact_facts["name"] or None
     labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self) if transfers_enabled else []
-    config = _with_tools(
-        config, can_transfer=bool(labels), reminds=to_self and spec.kind in PERSONAL_KINDS
-    )
+    reminds = to_self and spec.kind in PERSONAL_KINDS
+    daily = reminds and spec.preset in DAILY_PRESETS
+    own = (snooze.CONFIG, briefing.CONFIG if daily else snooze.DONE_CONFIG) if reminds else ()
+    config = _with_tools(config, can_transfer=bool(labels), own=own)
     can_transfer = any(tool.name == _TRANSFER for tool in config.tools)
 
     first_message = None
-    if to_self and spec.kind in PERSONAL_KINDS:
+    if daily:
+        # The plan's own message: it cannot be talked over, and the answer to it counts.
+        first_message = daily_opening(config.language.output_language, preset=spec.preset, owner=owner)
+    elif reminds:
         opening = reminder_opening(
             config.language.output_language, kind=spec.kind, text=_line(spec.context.facts.get(REMINDER_FACT))
         )
         config = config.model_copy(update={"first_message": opening or config.first_message})
-    if limits.disclose_ai or not to_self:
+    if (limits.disclose_ai and not daily) or not to_self:
         first_message = disclosure(
             config.language.output_language, name=config.name, owner=owner, recording=limits.recording_notice
         )

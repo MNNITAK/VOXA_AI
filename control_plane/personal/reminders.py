@@ -32,6 +32,7 @@ from core.briefs.contract import (
     BriefTarget,
     RetryPolicy,
 )
+from core.briefs.daily import DAILY_PRESETS
 from core.briefs.schedule import next_occurrence
 from core.config.settings import get_settings
 from core.nlp.timeparse import spoken
@@ -158,6 +159,11 @@ async def zone_of(session: AsyncSession, profile: UserProfile) -> str:
     return zone or get_settings().default_timezone
 
 
+async def own_phone(session: AsyncSession, user_id: str) -> UserPhone:
+    """Their main verified phone. ``ValueError`` when there is none."""
+    return await _phone(session, None, user_id)
+
+
 async def _phone(session: AsyncSession, phone_id: str | None, user_id: str) -> UserPhone:
     if phone_id:
         phone = await require_scoped(session, UserPhone, phone_id)
@@ -182,7 +188,9 @@ async def _phone(session: AsyncSession, phone_id: str | None, user_id: str) -> U
 
 
 def _mine(user_id: str) -> tuple[Any, ...]:
-    return CallBrief.user_id == user_id, CallBrief.kind.in_(PERSONAL_KINDS)
+    """Not the daily calls, which are a setting (``personal.daily``)."""
+    other = or_(CallBrief.preset.is_(None), CallBrief.preset.not_in(DAILY_PRESETS))
+    return CallBrief.user_id == user_id, CallBrief.kind.in_(PERSONAL_KINDS), other
 
 
 #: A repeating reminder is listed once, not again for each of its calls.
@@ -232,7 +240,8 @@ async def _shown(
                 # One that was made as a brief, not here, has only its objective.
                 text=facts.get(REMINDER_FACT, "" if brief.kind == "wakeup" else brief.spec.get("objective", "")),
                 run_at=run_at, recurrence=brief.recurrence,
-                status="failed" if brief.status == BriefStatus.DONE and brief.failure_reason else brief.status, answer=answers.get(brief.id),
+                status="failed" if brief.status == BriefStatus.DONE and brief.failure_reason else brief.status,
+                answer=answers.get(brief.id),
                 phone_label=labels.get(brief.target_phone) or brief.target_phone,
             )
         )
@@ -282,8 +291,8 @@ async def cancel(session: AsyncSession, reminder_id: str, *, user_id: str, clock
 # -- during the call ----------------------------------------------------------
 
 
-async def _ringing(session: AsyncSession, call_id: str) -> tuple[Call, CallBrief]:
-    """The reminder call in progress and its brief, locked in the order of ``briefs.lifecycle``."""
+async def ringing(session: AsyncSession, call_id: str) -> tuple[Call, CallBrief]:
+    """The call to oneself in progress and its brief, locked in the order of ``briefs.lifecycle``."""
     call = await require_scoped(session, Call, call_id, for_update=True)
     brief = await require_scoped(session, CallBrief, call.brief_id, for_update=True) if call.brief_id else None
     if brief is None or brief.kind not in PERSONAL_KINDS or brief.requested_purpose != "personal_self":
@@ -311,7 +320,7 @@ async def snooze(
     Asked twice in one call, the last time counts. Raises ``ValueError`` with a
     sentence to say.
     """
-    call, brief = await _ringing(session, call_id)
+    call, brief = await ringing(session, call_id)
     spec = load_spec(brief)
     if spec is None:
         raise ValueError("This reminder cannot be read.")
@@ -341,7 +350,7 @@ async def snooze(
 
 async def mark_done(session: AsyncSession, call_id: str, *, clock: Clock = system_clock) -> None:
     """They did it, or are up. Takes back a snooze of this call and finishes the task it is about."""
-    call, brief = await _ringing(session, call_id)
+    call, brief = await ringing(session, call_id)
     *_, again = await _snoozed(session, brief)
     if again is not None and again.status == BriefStatus.SCHEDULED:
         await cancel(session, again.id, user_id=brief.user_id, clock=clock)

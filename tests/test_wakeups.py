@@ -387,8 +387,10 @@ async def talk(person, brief_id, brain, caller):
         client = ControlPlaneClient(
             "http://test", SERVICE["X-Service-Token"], transport=httpx.ASGITransport(app=app)
         )
-        ours = {k: outside_virtual_time(h) for k, h in handlers(client, plan, plan.call_token).items()}
-        fake.worker = sim_worker(brain, caller, tools=ours)
+        sessions: list = []
+        ours = handlers(client, plan, plan.call_token, lambda: sessions[0].context.transcript)
+        ours = {name: outside_virtual_time(handler) for name, handler in ours.items()}
+        fake.worker = sim_worker(brain, caller, tools=ours, on_session=lambda session, _line: sessions.append(session))
         await dialer._dial(claimed, owner=dialer.OWNER, clock=clock)
         result = await fake.room_for(claimed.call_id).worker
         with real_io():

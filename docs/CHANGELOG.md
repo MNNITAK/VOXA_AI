@@ -58,6 +58,19 @@ Newest first.
   flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
 - dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
 
+### Added (P6 daily rhythm)
+- A morning briefing and an evening wrap-up by phone, both off until switched on under
+  assistant settings (`/personal/daily-calls`). Each is a daily brief to the user's main
+  verified phone. The assistant first asks whether it is them; only after a yes, judged by a
+  word list, does it get the day's calendar, tasks and reminders, and the use of its tools.
+- A "no" to "is that you?" counts for the rest of the call. Their own name is understood in any
+  Indian script. After the briefing, changes ask for a yes, as after any text that others may have written.
+- Switching a daily call off also cancels one that was put off. Moving it does not ring twice a day.
+- A day with nothing to tell can be skipped.
+- "What did I note about X?" is answered from the user's own notes.
+- Reminder and wake-up calls open in all eleven Indian languages that agents speak.
+- Migration 0042: `user_profile.daily_calls`.
+
 ### Added (P5 reminders and wake-ups)
 - A wake-up call rings up to four times, three minutes apart, until somebody answers
   it. "Hmm" is not an answer: the assistant asks, and rings again after a murmur.

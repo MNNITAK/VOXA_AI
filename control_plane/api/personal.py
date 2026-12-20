@@ -19,7 +19,7 @@ from control_plane.briefs import service
 from control_plane.compliance.gate import ReasonCode
 from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
 from control_plane.db.session import get_session
-from control_plane.personal import notes, tasks
+from control_plane.personal import daily, notes, tasks
 from control_plane.personal.schemas import (
     NoteCreate,
     NoteList,
@@ -107,7 +107,27 @@ async def update_profile(payload: ProfileUpdate, user_id: UserId, session: Db) -
     for name, value in fields.items():
         setattr(profile, name, value)
     await session.flush()
+    if fields.keys() & {"timezone", "language", "display_name"}:
+        await daily.refresh(session, user_id=user_id)
+        profile = await _profile(session, user_id)
     return await _profile_out(session, profile)
+
+
+# -- the morning briefing and the evening wrap-up --------------------------------
+
+
+@router.get("/daily-calls", response_model=daily.DailyCalls)
+async def get_daily_calls(user_id: UserId, session: Db) -> Any:
+    return daily.settings_of(await _profile(session, user_id))
+
+
+@router.put("/daily-calls", response_model=daily.DailyCalls)
+async def set_daily_calls(payload: daily.DailyCalls, user_id: UserId, session: Db) -> Any:
+    """409 without a verified phone."""
+    try:
+        return await daily.save(session, payload, user_id=user_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 # -- phones -------------------------------------------------------------------
@@ -183,6 +203,9 @@ async def update_phone(phone_id: str, payload: PhoneUpdate, user_id: UserId, ses
             .values(is_primary=False)
         )
         phone.is_primary = True
+        await session.flush()
+        await daily.refresh(session, user_id=user_id)
+        phone = await _phone(session, phone_id, user_id)
     await session.flush()
     return await _phone_out(session, phone)
 
@@ -270,6 +293,8 @@ async def delete_phone(phone_id: str, user_id: UserId, session: Db) -> None:
     )
     await session.delete(phone)
     await verification.promote(session, user_id)
+    await session.flush()
+    await daily.refresh(session, user_id=user_id)
 
 
 # -- PIN and Telegram ---------------------------------------------------------

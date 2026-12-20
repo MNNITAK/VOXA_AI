@@ -43,6 +43,15 @@ export interface Task {
   source: Source;
 }
 
+/** One of the two calls a day; `at` is `HH:MM:SS` in the profile's time zone. */
+export interface DailyCall {
+  enabled: boolean;
+  at: string;
+  skip_empty: boolean;
+}
+
+export type DailyCalls = Record<"morning" | "evening", DailyCall>;
+
 interface List<T> {
   items: T[];
   total: number;
@@ -56,6 +65,9 @@ export const personal = {
     put<Profile>(`${P}/profile`, body),
   setPin: (pin: string, current_pin?: string) => put<void>(`${P}/pin`, { pin, current_pin: current_pin || null }),
   resetPin: () => post<void>(`${P}/pin/reset`),
+
+  dailyCalls: () => get<DailyCalls>(`${P}/daily-calls`),
+  saveDailyCalls: (body: DailyCalls) => put<DailyCalls>(`${P}/daily-calls`, body),
 
   phones: {
     list: () => get<Phone[]>(`${P}/phones`),

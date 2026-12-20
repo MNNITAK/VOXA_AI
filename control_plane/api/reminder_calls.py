@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.api.deps import WorkerCall
 from control_plane.db.session import get_session
-from control_plane.personal import reminders
+from control_plane.personal import daily, reminders
 from core.engine.tools.builtins.snooze import MAX_MINUTES
 
 router = APIRouter(tags=["internal"])
@@ -21,6 +21,11 @@ Db = Annotated[AsyncSession, Depends(get_session)]
 class SnoozeRequest(BaseModel):
     #: The usual time for this kind of call when they did not say.
     minutes: int | None = Field(default=None, ge=1, le=MAX_MINUTES)
+
+
+class BriefingRequest(BaseModel):
+    #: What they said to "is that you?", as it was heard.
+    reply: str = Field(max_length=2_000)
 
 
 class ReminderAnswer(BaseModel):
@@ -47,3 +52,16 @@ async def reminder_done(call: WorkerCall, session: Db) -> ReminderAnswer:
     except ValueError as exc:
         return ReminderAnswer(status="refused", content=str(exc))
     return ReminderAnswer(status="ok", content="It is marked as done. Say goodbye and end the call.")
+
+
+@router.post("/calls/{call_id}/daily-briefing", response_model=ReminderAnswer)
+async def daily_briefing(
+    call: WorkerCall, payload: BriefingRequest, session: Db,
+    x_call_token: Annotated[str | None, Header()] = None,
+) -> ReminderAnswer:
+    """What there is to tell, once they said that it is them. Their words are judged here, not by the model."""
+    try:
+        told, content = await daily.tell(session, call.id, x_call_token, payload.reply)
+    except ValueError as exc:
+        return ReminderAnswer(status="refused", content=str(exc))
+    return ReminderAnswer(status="ok" if told else "refused", content=content)
