@@ -76,3 +76,23 @@ def test_unclear(said):
 def test_one_unknown_word_is_enough(yes, extra):
     for said in (f"{yes} {extra}", f"{extra} {yes}", f"{yes}, {extra}"):
         assert classify(said) is Answer.UNCLEAR
+
+
+@pytest.mark.parametrize("said", [
+    "हाँ जी, हाँ जी, बिल्कुल, धन्यवाद।",  # from a real call, where the question was repeated instead
+    "हाँ। हो। अच्छा जी।", "haan ji thank you", "haan, laga do, shukriya", "ठीक है, धन्यवाद", "theek hai, thank you",
+    "kar do, thank you", "ठीक है थैंक यू", "हाँ, सेट कर दीजिए",
+])
+def test_a_polite_yes_is_a_yes(said):
+    assert classify(said) is Answer.YES
+
+
+@pytest.mark.parametrize("said", [
+    "धन्यवाद", "thank you", "अच्छा", "achha ji", "ok thanks", "okay thank you", "haan thank you but at five",
+])
+def test_thanks_alone_agrees_to_nothing(said):
+    assert classify(said) is Answer.UNCLEAR
+
+
+def test_thanks_do_not_soften_a_no():
+    assert classify("नहीं, धन्यवाद") is Answer.NO and classify("no thank you") is Answer.NO
