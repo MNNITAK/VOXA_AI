@@ -50,7 +50,7 @@ FULL_DAY = "No more appointments can be booked by phone today. Offer to take a m
 _TIME = {
     "type": "string",
     "pattern": r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)",
-    "description": "ISO 8601 with the UTC offset, e.g. 2026-06-05T17:00:00+05:30.",
+    "description": "ISO 8601, date and time with the UTC offset, for the time the caller said.",
 }
 
 
@@ -355,11 +355,11 @@ class FindAppointment(_Appointment):
         "properties": {
             "day": {
                 "type": "string", "pattern": r"\d{4}-\d\d-\d\d",
-                "description": "The day the caller wants, e.g. 2026-06-05. Leave it out for the next free times.",
+                "description": "The day the caller wants, as YYYY-MM-DD. Leave it out for the next free times.",
             },
             "not_before": {
                 "type": "string", "pattern": r"([01]\d|2[0-3]):[0-5]\d",
-                "description": "Earliest time of day, e.g. 15:00 for the afternoon.",
+                "description": "Earliest time of day, as HH:MM on a 24-hour clock.",
             },
         },
     }

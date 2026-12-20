@@ -28,6 +28,11 @@ def last_reply(transcript: Iterable[TranscriptEntry]) -> str:
     return " ".join(said or ())
 
 
+def last_lines(transcript: Iterable[TranscriptEntry]) -> list[str]:
+    """What they said last, oldest first. Enough for "later" and then "ten minutes"."""
+    return [e.text[-1_000:] for e in transcript if e.speaker == Speaker.USER][-2:]
+
+
 def handlers(
     client: ControlPlaneClient, plan: CallPlan, call_token: str,
     transcript: Callable[[], Iterable[TranscriptEntry]] = tuple,
@@ -48,7 +53,7 @@ def handlers(
         minutes = arguments.get("minutes")
         return await ask(
             "snooze",
-            {"minutes": minutes} if type(minutes) is int else {},
+            {**({"minutes": minutes} if type(minutes) is int else {}), "heard": last_lines(transcript())},
             # Somebody who believes in a call that never comes oversleeps.
             "Error: no further call could be set. Say so clearly, and ask them to set an alarm themselves.",
         )

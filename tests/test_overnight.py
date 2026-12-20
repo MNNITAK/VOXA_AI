@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select, update
@@ -420,6 +421,21 @@ async def test_an_item_that_cannot_be_done_as_given_is_asked_about_in_the_call(p
         stranger = await new_call(person, principal="third_party")
         assert (await run(client, stranger, "overnight.add", {"items": [SEND]}))["status"] == "denied"
     assert await rows(DeferredBatch, person) == []
+
+
+async def test_an_event_for_the_night_needs_a_time_that_was_said(provider):  # noqa: F811
+    async with http_client() as client:
+        _, person = await connected(provider, client)
+        start = datetime.now(ZoneInfo(PLAN["timezone"])).replace(hour=17, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        event = {"title": "Lunch", "start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat()}
+        items = {"items": [{
+            "task": "Lunch with Ravi", "action": "calendar_create_event", "arguments": json.dumps(event),
+        }]}
+        call = await new_call(person, call_metadata={"plan": PLAN})
+        asked = await run(client, call, "overnight.add", items, heard=["put lunch with Ravi in my calendar"])
+        assert asked["status"] == "failed" and "What time?" in asked["content"]
+        asked = await run(client, call, "overnight.add", items, heard=["Lunch with Ravi", "tomorrow at five"])
+        assert asked["status"] == "confirm", asked
 
 
 def test_only_these_tools_work_overnight():

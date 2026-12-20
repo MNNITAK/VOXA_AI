@@ -21,6 +21,8 @@ Db = Annotated[AsyncSession, Depends(get_session)]
 class SnoozeRequest(BaseModel):
     #: The usual time for this kind of call when they did not say.
     minutes: int | None = Field(default=None, ge=1, le=MAX_MINUTES)
+    #: What they said last, oldest first. ``minutes`` only count if they are in it.
+    heard: list[Annotated[str, Field(max_length=1_000)]] | None = Field(default=None, max_length=8)
 
 
 class BriefingRequest(BaseModel):
@@ -38,7 +40,7 @@ class ReminderAnswer(BaseModel):
 async def snooze_call(call: WorkerCall, payload: SnoozeRequest, session: Db) -> ReminderAnswer:
     """Schedule the next call. A brief: the scheduler places it and the gate decides."""
     try:
-        at = await reminders.snooze(session, call.id, payload.minutes)
+        at = await reminders.snooze(session, call.id, payload.minutes, heard=payload.heard)
     except ValueError as exc:
         return ReminderAnswer(status="refused", content=f"Error: no further call was set. {exc} Tell them so.")
     return ReminderAnswer(status="ok", content=f"The next call is at {at}. Say this time, then end the call.")

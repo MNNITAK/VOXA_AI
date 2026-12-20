@@ -22,6 +22,7 @@ import re
 import time
 import traceback
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -103,6 +104,8 @@ class Outcome:
     confirmation_token: str | None = None
     #: ``ok`` only: something was changed or sent, so repeating it would do it twice.
     acted: bool = False
+    #: ``confirm`` only: what was read back, to be sent again with the token.
+    arguments: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -134,6 +137,8 @@ class _Go:
     bound: accounts.BoundTool
     #: The confirmation's id, if there was one.
     action_id: str | None
+    #: As settled with what the caller said.
+    args: dict[str, Any]
 
 
 async def live_call(call_id: str, call_token: str | None) -> Call:
@@ -167,16 +172,18 @@ async def execute(
     args: dict[str, Any],
     *,
     confirmation_token: str | None = None,
+    heard: Sequence[str] = (),
     clock: Clock = system_clock,
 ) -> Outcome:
+    """``heard``: the caller's last lines. A time is only taken from these."""
     call = await live_call(call_id, call_token)
     args = mask_value(args)  # tools store what was said: tasks, notes, bookings
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
         async with session_scope() as session:
-            decided = await _decide(session, call, tool_name, args, confirmation_token, clock)
+            decided = await _decide(session, call, tool_name, args, confirmation_token, tuple(heard), clock)
         if isinstance(decided, Outcome):
             return decided
-        return await perform(Origin.of(call), decided.bound, args, decided.action_id, clock)
+        return await perform(Origin.of(call), decided.bound, decided.args, decided.action_id, clock)
 
 
 async def confirm(
@@ -231,6 +238,7 @@ async def _decide(
     tool_name: str,
     args: dict[str, Any],
     confirmation_token: str | None,
+    heard: tuple[str, ...],
     clock: Clock,
 ) -> Outcome | _Go:
     """Everything that can refuse the call, in one transaction."""
@@ -315,7 +323,11 @@ async def _decide(
     facts = call_facts(call, now, profile)
     if confirmation_token is None:
         found = await tool.look_up(session, args, facts, user_id=call.principal_user_id)
-        facts = replace(facts, found=found)
+        facts = replace(facts, found=found, heard=heard)
+        settled = tool.settle(args, facts)
+        if isinstance(settled, str):
+            return deny("unclear_arguments", settled, "failed")
+        args = settled
         if unclear := tool.question(args, facts):
             return deny("unclear_arguments", unclear, "failed")
 
@@ -353,6 +365,7 @@ async def _decide(
                 "When they have answered, call confirm_action.",
                 readback=readback,
                 confirmation_token=token,
+                arguments=args,
             )
         action_id = await confirmations.consume(
             session, call_id=call.id, token=confirmation_token, tool_name=tool.name, args=args, now=now
@@ -365,7 +378,7 @@ async def _decide(
             return deny(limit.reason, limit.text, "failed")
 
     note("allowed", "confirmed" if action_id else decision.reason)
-    return _Go(bound, action_id)
+    return _Go(bound, action_id, args)
 
 
 @dataclass(frozen=True)

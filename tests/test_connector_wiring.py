@@ -154,6 +154,7 @@ class FakeSession:
 
     def __init__(self):
         self.state = SessionState.THINKING
+        self.context = SimpleNamespace(transcript=[])
         self.playback = SimpleNamespace(is_draining=False)
         self.turn_detector = SimpleNamespace(has_pending_text=False)
         self.events = EventBus("c1")

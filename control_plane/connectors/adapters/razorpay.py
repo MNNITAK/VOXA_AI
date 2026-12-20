@@ -97,7 +97,7 @@ class CreatePaymentLink(ConnectorTool):
             },
             "customer_name": {"type": "string", "minLength": 1, "maxLength": 80},
             "customer_phone": {
-                "type": "string", "pattern": r"\+[0-9]{8,13}", "description": "With country code, e.g. +919812345678.",
+                "type": "string", "pattern": r"\+[0-9]{8,13}", "description": "With + and the country code.",
             },
             "customer_email": {"type": "string", "pattern": r"[^@\s]+@[^@\s]+\.[^@\s]+", "maxLength": 120},
         },

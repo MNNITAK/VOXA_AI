@@ -69,7 +69,7 @@ _SCRIPTS = {
     EVENING: _DAILY,
     "wakeup": (
         "Find out that they are awake: a hello or a murmur is not enough. Ask something short that needs an "
-        "answer, such as what they have to do first today. If they want more sleep ('5 minute aur'), call snooze. "
+        "answer, such as what they have to do first today. If they want more sleep, call snooze. "
         "If they are awake, or tell you to stop, do not argue: call reminder_done, one friendly line, then end_call."
     ),
     "reminder": (

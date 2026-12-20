@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,9 +14,13 @@ from control_plane.db.models import Agent, Call, CallBrief, Note, Task, ToolPoli
 from control_plane.db.session import session_scope
 from control_plane.personal import reminders
 from control_plane.scheduler.dialer import Dialer
+from control_plane.services import plans
+from control_plane.services.bootstrap import assistant_config
 from control_plane.sim import fake_telephony
-from core.utils.clock import FakeClock
+from core.config.prompt import build_system_prompt
 from core.config.schemas import AgentConfig
+from core.engine.tools import ToolExecutionContext, ToolRegistry
+from core.utils.clock import FakeClock
 from tests.calls import park_other_dials
 from tests.compliance_world import clean_slate, roomy
 from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
@@ -120,9 +125,9 @@ async def test_a_reminder_is_made_only_after_a_yes():
         assert f"{tomorrow.day} {tomorrow:%B}, 7:00 pm" in asked["readback"] and "Call the bank" in asked["readback"]
         assert await rows(CallBrief, person) == []
         # Without an answer, or with a no, nothing is made.
-        assert (await run(client, call, "reminder.create", args, asked["confirmation_token"]))["status"] == "failed"
+        assert (await run(client, call, "reminder.create", asked["arguments"], asked["confirmation_token"]))["status"] == "failed"
         assert await answer(client, call, asked["confirmation_token"], "No, leave it") == "no"
-        assert (await run(client, call, "reminder.create", args, asked["confirmation_token"]))["status"] == "failed"
+        assert (await run(client, call, "reminder.create", asked["arguments"], asked["confirmation_token"]))["status"] == "failed"
         assert await rows(CallBrief, person) == []
 
         _, done = await run_confirmed(client, call, "reminder.create", args)
@@ -169,13 +174,13 @@ async def test_a_yes_after_midnight_keeps_the_day_that_was_said():
     clock = FakeClock(midnight - timedelta(seconds=30))
     args = {"when": "kal shaam saat baje"}
 
-    asked = await executor.execute(call, token, "wakeup.create", args, clock=clock)
+    asked = await executor.execute(call, token, "wakeup.create", args, heard=[args["when"]], clock=clock)
     assert f"{midnight.day} {midnight:%B}, shaam 7 baje" in asked.readback
     assert "jagane ke liye" in asked.readback
     clock.advance(60)
     assert await executor.confirm(call, token, asked.confirmation_token, "haan ji", clock=clock) == "yes"
     done = await executor.execute(
-        call, token, "wakeup.create", args, confirmation_token=asked.confirmation_token, clock=clock
+        call, token, "wakeup.create", asked.arguments, confirmation_token=asked.confirmation_token, clock=clock
     )
     assert done.status == "ok", done
     (brief,) = await rows(CallBrief, person)
@@ -187,7 +192,8 @@ async def test_just_after_midnight_kal_subah_is_the_coming_morning():
     call, headers = await call_of(person, HINDI)
     now = (datetime.now(IST) + timedelta(days=1)).replace(hour=0, minute=30, second=0, microsecond=0)
     asked = await executor.execute(
-        call, headers["X-Call-Token"], "wakeup.create", {"when": "kal subah saat baje"}, clock=FakeClock(now)
+        call, headers["X-Call-Token"], "wakeup.create", {"when": "kal subah saat baje"},
+        heard=["kal subah saat baje"], clock=FakeClock(now),
     )
     assert f"{now.day} {now:%B}, subah 7 baje" in asked.readback
 
@@ -292,6 +298,48 @@ async def test_a_stranger_gets_none_of_it():
                 ("reminder.create", {"text": "x", "when": "tomorrow at 7 am"}),
             ):
                 assert (await run(client, call, tool, args))["status"] == "denied"
+
+
+async def test_the_assistants_prompt_and_tools_stay_small():
+    """They are sent on every turn, and Groq allows 7,000 tokens a minute. Without the two tools for
+    the night they were 8,259 characters."""
+    person = await ready_person()
+    async with system_session() as session:
+        own = await session.scalar(
+            select(UserProfile.personal_agent_id).where(UserProfile.user_id == person.user_id)
+        )
+        await session.execute(update(Agent).where(Agent.id == own).values(config=assistant_config()))
+    call_id, _ = await call_of(person, agent_id=own)
+    with scoped(person):
+        async with session_scope() as session:
+            config = AgentConfig.model_validate(assistant_config())
+            config = await plans.compile_config(session, await session.get(Call, call_id), config)
+    schemas = ToolRegistry(config.tools, ToolExecutionContext(call_id="x")).schemas()
+    assert {s["name"] for s in schemas} == {
+        "note_add", "note_search", "task_add", "task_list", "task_complete", "reminder_create",
+        "reminder_cancel", "wakeup_create", "confirm_action", "overnight_add", "overnight_report",
+    }
+    size = len(build_system_prompt(config, direction="web")) + len(json.dumps(schemas))
+    assert size <= 5_500, size
+
+
+@pytest.mark.parametrize("ahead", ["in one minute", "ek minute baad"])
+async def test_a_reminder_for_the_next_minute_rings_on_time(open_line, ahead):
+    person = await ready_person()
+    async with http_client() as client:
+        call = await call_of(person)
+        _, done = await run_confirmed(client, call, "reminder.create", {"text": "Call Arshad", "when": ahead})
+        assert done["status"] == "ok"
+    (brief,) = await rows(CallBrief, person)
+    assert timedelta(0) < brief.run_at - datetime.now(UTC) <= timedelta(minutes=2)
+    assert brief.next_attempt_at == brief.run_at
+    await park_other_dials()
+    async with system_session() as session:
+        await session.execute(update(CallBrief).where(CallBrief.id == brief.id).values(next_attempt_at=brief.run_at))
+    clock = FakeClock(brief.run_at)
+    with fake_telephony(clock=clock) as fake:
+        await Dialer(clock=clock).drain()
+        assert fake.sip_requests == [brief.target_phone]
 
 
 async def test_a_wakeup_asked_for_in_a_call_rings_the_phone(open_line):

@@ -80,7 +80,7 @@ class ReadRange(ConnectorTool):
         "properties": {
             "range": {
                 "type": "string", "pattern": r"[A-Z]{1,2}[0-9]{0,5}(:[A-Z]{1,2}[0-9]{0,5})?",
-                "description": "Cells in A1 notation, e.g. 'A1:D20'. Leave out for the first rows.",
+                "description": "Cells in A1 notation, first and last with a colon between. Leave out for the first rows.",
             }
         },
     }

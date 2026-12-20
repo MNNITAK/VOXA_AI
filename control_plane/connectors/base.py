@@ -143,6 +143,8 @@ class CallFacts:
     language: str
     #: What :meth:`ConnectorTool.look_up` found.
     found: Any = None
+    #: The caller's last lines, oldest first, as the worker heard them.
+    heard: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -255,6 +257,12 @@ class ConnectorTool(ABC):
         Runs after every check of who may do this. Reads the user's own data only.
         """
         return None
+
+    def settle(self, args: dict[str, Any], facts: CallFacts) -> dict[str, Any] | str:
+        """The arguments to go on with, once what the model wrote is checked against
+        what the caller said (``facts.heard``), or what to ask them. Once per request:
+        after the read-back the same settled arguments run."""
+        return args
 
     def question(self, args: dict[str, Any], facts: CallFacts) -> str | None:
         """What to ask the caller, when valid arguments still cannot be carried out,

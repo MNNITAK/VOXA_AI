@@ -80,6 +80,7 @@ class OpenAICompatibleLLM(LLMProvider):
 
     #: Overridden by subclasses.
     base_url = "https://api.openai.com/v1"
+    supports_json_mode = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -128,14 +129,14 @@ class OpenAICompatibleLLM(LLMProvider):
         temperature: float = 0.7,
         max_tokens: int = 250,
         tools: list[dict[str, Any]] | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMResponse:
-        data = await self._http.post_json(
-            "/chat/completions",
-            self._payload(
-                messages, temperature=temperature, max_tokens=max_tokens, tools=tools, stream=False
-            ),
-            headers=self._headers(),
+        payload = self._payload(
+            messages, temperature=temperature, max_tokens=max_tokens, tools=tools, stream=False
         )
+        if response_format:
+            payload["response_format"] = response_format
+        data = await self._http.post_json("/chat/completions", payload, headers=self._headers())
 
         choices = data.get("choices") or []
         if not choices:
