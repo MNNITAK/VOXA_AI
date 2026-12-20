@@ -35,18 +35,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
 from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for, unreadable
+from control_plane.briefs.lists import in_a_list, same_list
 from control_plane.briefs.service import BRIEF_DUE
 from control_plane.compliance.gate import DAILY_LIMITS, Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
 from control_plane.db.listen import listen
 from control_plane.db.locks import lock_for_dial
-from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber, UserPhone
+from control_plane.db.models import BriefAttempt, Call, CallBrief, Campaign, Contact, PhoneNumber, UserPhone
 from control_plane.db.session import session_scope
+from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.leads import followup
 from control_plane.metering.lines import free_lines
 from control_plane.scheduler.claim import DueBrief, due_briefs
 from control_plane.scheduler.journal import DatabaseJournal, abandon
+from control_plane.security import ratelimit
 from control_plane.security.calltoken import mint_call_token
 from control_plane.services.telephony import (
     DialUnresolved,
@@ -279,14 +282,20 @@ async def _claim(
         until = decision.retry_at or now + timedelta(seconds=DEFER_S)
         early = not due_only and brief.next_attempt_at is not None and brief.next_attempt_at > now
         if (used_up := [str(r) for r in decision.reasons if r in DAILY_LIMITS]) and not early:
-            # The limits start again at midnight, which is no time to ring. A call with
-            # hours of its own waits for them; any other was meant for now.
-            if settle.schedule_of(brief).window is None:
+            # The limits start again at midnight, which is no time to ring. A list, or a
+            # call with hours of its own, goes on in the morning; any other was meant for now.
+            listed = in_a_list(brief)
+            if not listed and settle.schedule_of(brief).window is None:
                 return await _fail(
                     session, brief, call, used_up[0], f"not called: daily limit reached ({', '.join(used_up)})",
                     now=now,
                 )
-            until = settle.in_hours(brief, until)
+            until = settle.next_day(brief, until)
+            waiting = await _waiting_in_list(session, brief, until) if listed else 0
+            claim = await _defer(session, brief, until, reasons, now=now, due_only=due_only, call=call)
+            if listed and claim.status == "deferred":
+                await _tell_of_list(session, brief, used_up, waiting, until, now=now)
+            return claim
         if personal and set(decision.reasons) == {ReasonCode.CONCURRENCY}:
             until = min(until, now + timedelta(seconds=DEFER_PERSONAL_S))
         return await _defer(session, brief, until, reasons, now=now, due_only=due_only, call=call)
@@ -447,6 +456,38 @@ def _request(
         kind=brief.kind,
         preset=brief.preset,
         max_duration_s=min(constraints.max_duration_s, get_settings().max_call_seconds),
+    )
+
+
+async def _waiting_in_list(session: AsyncSession, brief: CallBrief, until: datetime) -> int:
+    """How many calls of its list were still to be made before ``until``, this one included."""
+    found = await session.execute(
+        select(func.count(CallBrief.id)).where(
+            *same_list(brief), CallBrief.status == BriefStatus.SCHEDULED, CallBrief.paused_at.is_(None),
+            CallBrief.next_attempt_at < until,
+        )
+    )
+    return found.scalar_one()
+
+
+async def _tell_of_list(
+    session: AsyncSession, brief: CallBrief, codes: list[str], waiting: int, until: datetime, *, now: datetime
+) -> None:
+    """Once a day for a list, with the first of its calls: the others meet the same limit."""
+    key = f"list_limit:{brief.workspace_id}:{brief.campaign_id or 'batch'}"
+    if not await ratelimit.hit(session, key, limit=1, window_s=ratelimit.DAY_S, now=now):
+        return
+    name = None
+    if brief.campaign_id:
+        name = (
+            await session.execute(select(Campaign.name).where(Campaign.id == brief.campaign_id))
+        ).scalar_one_or_none()
+    await emit(
+        session, EventType.USAGE_CAP_REACHED, subject_type="brief", subject_id=brief.id, occurred_at=now,
+        payload={
+            "reasons": codes, "campaign_id": brief.campaign_id, "list": name, "count": waiting,
+            "at": now.isoformat(), "continues_at": until.isoformat(), "tz": brief.target_timezone or brief.tz,
+        },
     )
 
 

@@ -443,7 +443,7 @@ This only proposes. Each brief is then decided in its own transaction, inside `w
 - **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `costguard` calls it for browser and inbound calls, and refuses when only reserved lines are left. New ways in must go through it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
-   - **defer** → `next_attempt_at = retry_at`; a daily limit fails a brief without a window instead (§6.7). A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
+   - **defer** → `next_attempt_at = retry_at`; a daily limit fails a single brief without a window instead (§6.7). A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
    - **block** → `failed`.
    - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`dialing`), set brief `status='dialing'`. COMMIT.
 3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks. It skips the brief's schedule and window, never the gate, and answers `dialing`, `deferred`, `failed`, `full` or `skipped`.
@@ -634,7 +634,7 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 
 | Class | Calls/day | Minutes/day | USD/day | Notes |
 |---|---|---|---|---|
-| Self (`personal_self`) | 20 | 40 | 0.15 | |
+| Self (`personal_self`) | 20 | 40 | 0.15 | calls without a PIN to one's own business agent (§10) may use half of it, of the pool and of the global calls (`SELF_RESERVE`); the rest stays for reminders and wake-ups |
 | Sandbox: other LLM use (web calls, sims, builder, ingest) | — | — | 0.25 | web calls ≤ 10/day; builder drafts ≤ 5/day |
 | Approved: third-party | 50 | 120 | 3.00 | |
 
@@ -647,7 +647,7 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 - Direct use of provider chains outside `metering/` and the worker is banned (import-linter).
 - Embeddings are local and counted in units, not USD.
 
-**Daily limits and other calls.** A call that a limit of the day stops (`gate.DAILY_LIMITS`) never moves to midnight, when the limits start again. One with a `schedule.window` waits for the next day's window; any other fails with the limit as its reason, and its owner gets a notice (not for lists and campaigns, which get the one a day of `usage.cap_reached`).
+**Daily limits and other calls.** A call that a limit of the day stops (`gate.DAILY_LIMITS`) never moves to midnight, when the limits start again. One with a `schedule.window` waits for the next day's window. One of a list (campaign, intent list, batch, bulk retry: `briefs/lists.py`) goes on in the next day's calling hours, and the first of them tells the owner once a day for the whole list how many wait and from when (`usage.cap_reached` with `count`). Any other fails with the limit as its reason, and its owner gets a notice.
 `briefs/why.py` says why a call was or will be stopped, with used, limit and reset time: `why` of `POST /calls`, `GET /calls/{id}`, of every brief route that answers with one brief, and of list entries. Before the first try it asks `preview_dial` for the planned moment.
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
@@ -891,7 +891,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - Caller is a verified, non-cooling-off `user_phones` row → that user's workspace and personal agent (route `personal`):
   - `principal='user'`, `guards.pin_required`, whatever `require_pin_inbound` says;
   - neutral pre-PIN plan (§7.3), 120 s, platform pool, 5 a day per caller number (§6.7).
-- If that user chose a business agent for their own calls (`user_profile.inbound_agent_id`, `PUT /personal/inbound`), it answers first (route `demo`, B8): no PIN, `principal='third_party'` and no user, so every personal tool is denied whatever is said; AI disclosure before its greeting; demo lead; `self` pool. A forged caller ID therefore reaches only what a customer may hear, though it can use up that user's `self` budget.
+- If that user chose a business agent for their own calls (`user_profile.inbound_agent_id`, `PUT /personal/inbound`), it answers first (route `demo`, B8): no PIN, `principal='third_party'` and no user, so every personal tool is denied whatever is said; AI disclosure before its greeting; demo lead; `self` pool. A forged caller ID therefore reaches only what a customer may hear, and can use at most half of that user's `self` budget (`SELF_RESERVE`).
   - If that agent is deleted, disabled, unready, of another workspace, or its budget is used up, the assistant answers (`choose()` gives the routes in order).
   - `*` on the keypad → `POST /internal/v1/calls/{id}/assistant`: the call becomes a `personal` one with the pre-PIN plan, counted like one, and keeps the agent's voice and providers. The worker plays the PIN greeting over whatever is being said.
 - Otherwise, while a platform admin has one open, their agent (route `open`, `services/open_line.py`, `/admin/open-line`): an ordinary business call with disclosure, lead and the `approved` pool, 5 minutes at most.

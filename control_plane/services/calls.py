@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
+from control_plane.briefs.lists import PRIORITY_BULK, PRIORITY_SINGLE
 from control_plane.compliance import costguard
 from control_plane.compliance.gate import own_phones
 from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
@@ -45,9 +46,6 @@ from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
 from core.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
-
-#: ``call_briefs.priority``: a call somebody just asked for goes before a batch.
-PRIORITY_SINGLE, PRIORITY_BULK = 50, 100
 
 
 async def launch(

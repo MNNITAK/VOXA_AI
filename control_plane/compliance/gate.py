@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.briefs.lists import in_a_list
 from control_plane.compliance import costguard
 from control_plane.compliance.audit import GATE_VERSION, record_decision
 from control_plane.compliance.permit import DialPermit, issue_permit
@@ -39,6 +40,7 @@ from control_plane.db.models import (
     Agent,
     BriefAttempt,
     Call,
+    CallBrief,
     ComplianceAudit,
     ConsentRecord,
     Contact,
@@ -327,8 +329,10 @@ async def can_dial(session: AsyncSession, req: DialRequest) -> Decision:
                 session, EventType.COMPLIANCE_BLOCKED, subject_type="call", subject_id=req.call_id,
                 payload={"brief_id": req.brief_id, "reasons": reasons},
             )
-        # The user is told once a day: a campaign is refused once per number.
-        if any(reason.startswith("USER_CAP_") for reason in reasons) and await ratelimit.hit(
+        # The user is told once a day. The dialer tells them about a list, with its calls.
+        brief = await get_scoped(session, CallBrief, req.brief_id) if req.brief_id else None
+        listed = brief is not None and in_a_list(brief)
+        if not listed and any(reason.startswith("USER_CAP_") for reason in reasons) and await ratelimit.hit(
             session, f"cap_notice:{req.workspace_id}", limit=1, window_s=ratelimit.DAY_S, now=req.now
         ):
             await notify(

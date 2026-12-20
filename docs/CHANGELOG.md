@@ -16,7 +16,10 @@ Newest first.
 
 ### Fixed (calls over a daily limit)
 - A call stopped by a daily limit no longer rings at midnight. It ends as "not called: daily limit
-  reached" and its owner is told; only a call with calling hours moves, into those of the next day.
+  reached" and its owner is told. A call with calling hours moves into those of the next day, and a
+  list or campaign goes on then too, between 9 and 21; one notice says how many calls wait and from when.
+- Calls to your own business agent use at most half of the `self` budget (`SELF_RESERVE`), so reminders
+  and wake-ups still ring.
 - `why` on calls and briefs: what stops a call, with used, limit and reset time. Shown when you launch
   it, on its page and, once a limit is reached, on the dashboard. Used today and limits are next to
   the call buttons (`GET /usage` has `reached`).
