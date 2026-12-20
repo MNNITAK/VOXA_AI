@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -77,6 +77,95 @@ def test_a_length_of_time_and_the_clock_may_both_be_said(said, when):
 def test_only_a_time_the_caller_said_counts(when, lines, expected):
     found = heard_time(when, lines, now=NOW, timezone=IST)
     assert (found.at if found else None) == expected
+
+
+#: What people say, and the same time as a careful model writes it.
+EVERYDAY = [
+    ("das minute ke baad yaad dilana", "in 10 minutes"),
+    ("remind me in about ten minutes", "in 10 minutes"),
+    ("remind me in two minutes to take 2 tablets", "in 2 minutes"),
+    ("5 minute baad ek goli leni hai", "in 5 minutes"),
+    ("call me back in half an hour", "in 30 minutes"),
+    ("remind me in an hour to drink water", "in 1 hour"),
+    ("remind me after fifteen minutes to check the oven", "in 15 minutes"),
+    ("in like twenty minutes please", "in 20 minutes"),
+    ("could you ring me in around 45 minutes", "in 45 minutes"),
+    ("remind me two hours from now to call 3 people", "in 2 hours"),
+    ("wake me up at six tomorrow morning", "tomorrow at 6 am"),
+    ("remind me tomorrow at 7 pm to call mom", "tomorrow at 7 pm"),
+    ("at quarter past five in the evening remind me to leave", "5:15 pm"),
+    ("tonight at nine remind me to take 2 tablets", "9 pm"),
+    ("remind me at 4:30 pm that 3 people are coming", "4:30 pm"),
+    ("set it for half past eight tonight", "8:30 pm"),
+    ("remind me on Monday at 10 am to pay the bill", "Monday at 10 am"),
+    ("every day at 8 am remind me to take my medicine", "every day at 8 am"),
+    ("remind me at noon tomorrow", "tomorrow at 12 pm"),
+    ("remind me day after tomorrow at 11 am", "day after tomorrow at 11 am"),
+    ("kal subah saat baje uthana", "tomorrow at 7 am"),
+    ("aaj shaam ko paanch baje yaad dilana", "today at 5 pm"),
+    ("aadhe ghante baad phone karna", "in 30 minutes"),
+    ("ek ghante ke baad yaad dila dena", "in 1 hour"),
+    ("do ghante mein call karna", "in 2 hours"),
+    ("raat ko nau baje dawai leni hai", "9 pm"),
+    ("kal dopahar do baje meeting hai, yaad dilana", "tomorrow at 2 pm"),
+    ("parso subah dus baje bank jana hai", "day after tomorrow at 10 am"),
+    ("roz subah chhe baje uthana", "every day at 6 am"),
+    ("saadhe saat baje shaam ko yaad dilana", "7:30 pm"),
+    ("mujhe bees minute ke baad call karo do goli leni hai", "in 20 minutes"),
+    ("sawa paanch baje shaam ko", "5:15 pm"),
+    ("somvaar ko subah 9 baje yaad dilana", "Monday at 9 am"),
+    ("pandrah minute baad teen logon ko phone karna hai", "in 15 minutes"),
+    ("दस मिनट के बाद याद दिलाना", "in 10 minutes"),
+    ("पाँच मिनट बाद एक गोली लेनी है", "in 5 minutes"),
+    ("कल सुबह सात बजे उठाना", "tomorrow at 7 am"),
+    ("आज शाम छह बजे फोन करना", "today at 6 pm"),
+    ("आधे घंटे में याद दिलाना", "in 30 minutes"),
+    ("एक घंटे बाद कॉल करना", "in 1 hour"),
+    ("रात नौ बजे दो गोली लेनी है", "9 pm"),
+    ("परसों दोपहर दो बजे याद दिलाना", "day after tomorrow at 2 pm"),
+    ("रोज़ सुबह आठ बजे दवा याद दिलाना", "every day at 8 am"),
+    ("साढ़े सात बजे शाम को याद दिलाना", "7:30 pm"),
+    ("दो घंटे के बाद तीन लोगों को फोन करना है", "in 2 hours"),
+    ("सोमवार को सुबह नौ बजे याद दिलाना", "Monday at 9 am"),
+]
+
+
+@pytest.mark.parametrize("said,model", EVERYDAY)
+def test_everyday_requests_are_understood_and_never_replaced(said, model):
+    right = parse_time(model, now=NOW, timezone=IST)
+    minute = timedelta(minutes=1)
+    heard = heard_time(model, [said], now=NOW, timezone=IST)
+    assert heard and abs(heard.at - right.at) <= minute and heard.recurrence == right.recurrence
+    assert not heard.ambiguous
+    for invented in (COPIED, "in 25 minutes", "3:40 pm", "tomorrow at 11 pm"):
+        found = heard_time(invented, [said], now=NOW, timezone=IST)
+        assert found is None or abs(found.at - right.at) <= minute, invented
+
+
+@pytest.mark.parametrize("when,said", [
+    ("2 pm", "remind me at 7 pm to take 2 tablets"), ("at 3 pm", "remind me to call 3 people"),
+    ("in 3 minutes", "remind me to call 3 people"), ("tomorrow at 2 am", "tomorrow night I take 2 tablets"),
+    ("at 2", "do goli leni hai yaad dilana"), ("at 3", "तीन लोगों को फोन करना है"),
+])
+def test_a_number_of_things_is_no_time(when, said):
+    assert heard_time(when, [said], now=NOW, timezone=IST) is None
+
+
+def test_two_tablets_do_not_change_the_minutes():
+    said = "remind me in five minutes to take 2 tablets"
+    assert heard_time("in 2 minutes", [said], now=NOW, timezone=IST).at == at(12, 56)
+
+
+@pytest.mark.parametrize("when,lines,expected", [
+    ("in 10 minutes", ["Remind me to call mom", "ten minutes"], at(13, 1)),
+    (COPIED, ["Remind me to call mom", "haan, das minute"], at(13, 1)),
+    ("5 pm", ["Remind me to call mom", "5 baje"], at(17)), ("5 baje", ["Remind me", "5 baje"], at(17)),
+    ("tomorrow 5 pm", ["Remind me tomorrow", "5 baje"], at(17, day=21)),
+    ("tomorrow 7 am", ["wake me tomorrow at seven", "seven"], at(7, day=21)),
+])
+def test_the_answer_to_what_time_is_enough(when, lines, expected):
+    found = heard_time(when, lines, now=NOW, timezone=IST)
+    assert found.at == expected and not found.ambiguous
 
 
 def test_what_is_unclear_stays_unclear():

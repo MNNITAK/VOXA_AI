@@ -85,7 +85,7 @@ class QuestionGate(Protocol):
     @property
     def answered(self) -> bool: ...
 
-    async def finish(self) -> None: ...
+    async def finish(self, *, heard_all: bool = True) -> None: ...
 
 
 @dataclass
@@ -215,10 +215,12 @@ class ConnectorBridge:
             return classify(" ".join(pending.replies)) is not Answer.UNCLEAR
         return pending.doubtful
 
-    async def finish(self) -> None:
-        """The call is over. Carry out what the caller agreed to with their last words, and nothing else."""
+    async def finish(self, *, heard_all: bool = True) -> None:
+        """The call is over. Carry out what the caller agreed to with their last words, and nothing else.
+
+        ``heard_all=False``: they had gone on speaking, so a yes may not be the end of it."""
         pending = self._pending
-        if pending and pending.replies and classify(" ".join(pending.replies)) is Answer.YES:
+        if heard_all and pending and pending.replies and classify(" ".join(pending.replies)) is Answer.YES:
             await self.confirm_action({}, None)
         elif self._judging.locked():
             async with self._judging:

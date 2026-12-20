@@ -256,9 +256,8 @@ async def finish(session: VoiceSession) -> None:
         return
     try:
         async with asyncio.timeout(FINISH_S):
-            if gate.waiting:
-                await session.take_last_words(LAST_WORDS_S)
-            await gate.finish()
+            heard_all = await session.take_last_words(LAST_WORDS_S) if gate.waiting else True
+            await gate.finish(heard_all=heard_all)
     except Exception as exc:  # noqa: BLE001 - the call record must not be lost over this
         logger.warning("call %s: its last answer was not carried out: %s", session.call_id, type(exc).__name__)
 

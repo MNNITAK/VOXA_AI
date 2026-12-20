@@ -9,16 +9,21 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 
-from core.nlp.timeparse import ParsedTime, meaning, parse_time
+from core.nlp.timeparse import ParsedTime, is_only_a_time, meaning, parse_time
 
 #: Caller lines that are looked at: the request may be a few turns back.
 RECENT = 8
 #: A time may come in pieces, over this many lines: "tomorrow", "in the evening", "at seven".
 PIECES = 4
 #: What else than a time of day can be a number of something.
-_BARE = frozenset({"number", "half", "quarter", "unit"})
+_BARE = frozenset({"number", "half", "quarter", "unit"})  # a length of time is none of these
+#: Which half of the day it is. Only these may be the model's.
+_HALVES = frozenset({"part", "am", "pm"})
+#: "At five" is in the afternoon, unless they say otherwise.
+_EARLY = 6
 #: "In three minutes" is a whole minute later than the 12:53 that was said with it.
 _ROUNDING = timedelta(minutes=1)
 #: The time is to be worked out from the one that was said.
@@ -47,6 +52,11 @@ def heard_time(when: str, lines: Sequence[str], *, now: datetime, timezone: str)
     first = max(0, last - PIECES + 1)
     readings = [found for i in range(last, first - 1, -1) if (found := read(", ".join(lines[i : last + 1])))]
     readings.sort(key=lambda found: found.ambiguous)
+    answered = last > 0 and is_only_a_time(lines[last]) and any(kind == "number" for kind, _ in said[last])
+    if readings and readings[0].ambiguous and answered:
+        # "5 baje", the answer to "What time?". The read-back says which five it is, so they
+        # are not asked once more.
+        return _likely(readings, model, wrote, frozenset().union(*said[first : last + 1]))
     if model:
         same = (r for r in readings if abs(r.at - model.at) <= _ROUNDING and r.recurrence == model.recurrence)
         if (found := next(same, None)) is not None:
@@ -60,6 +70,21 @@ def heard_time(when: str, lines: Sequence[str], *, now: datetime, timezone: str)
         return None
     # Nothing of it was said, so the model made it up: what they did say counts.
     return next((r for r in readings if not r.ambiguous), None)
+
+
+def _likely(
+    readings: list[ParsedTime], model: ParsedTime | None, wrote: frozenset[tuple[str, object]],
+    said: frozenset[tuple[str, object]],
+) -> ParsedTime:
+    """Of seven in the morning and in the evening, the one to read back."""
+    found = readings[-1]  # with the most of what they said before: "tomorrow"
+    if model and not model.ambiguous:
+        same = (model.at.hour % 12, model.at.minute) == (found.at.hour % 12, found.at.minute)
+        if same and all(token in said for token in wrote if token[0] not in _HALVES):
+            return model
+    if found.at.hour < _EARLY:
+        found = replace(found, at=found.at + timedelta(hours=12))
+    return replace(found, ambiguous=False)
 
 
 def _is_time(said: frozenset[tuple[str, object]]) -> bool:

@@ -203,6 +203,28 @@ async def test_the_last_words_before_hanging_up_count(last, sent):
             assert _said(line, last)
 
 
+@pytest.mark.parametrize("pause,written_first", [(1200, False), (100, True)])
+async def test_a_yes_does_not_count_when_the_line_closed_on_more_speech(pause, written_first):
+    """"Yeah, but-": the rest was never written down."""
+    async with Line() as line:
+        await line.say("Send milk to my Telegram.", line.send_name, {"text": "Milk"})
+        await line.until(lambda: line.delivered == 1)
+
+        async def push(sound):
+            for at in range(0, len(sound), 640):
+                await line.session.push_audio(sound[at : at + 640])
+                await asyncio.sleep(0.02)
+
+        await push(speech(400) + quiet(pause))
+        if written_first:
+            fakes.FakeSTT.last_stream.inject("Yeah.")
+        await push(speech(600))
+        if not written_first:
+            fakes.FakeSTT.last_stream.inject("Yeah.")
+        await connector_tools.finish(line.session)
+        assert line.sends == 0
+
+
 async def test_typing_a_pin_is_not_silence():
     """Item 7: the caller says nothing while looking for the keypad."""
     async with Line(

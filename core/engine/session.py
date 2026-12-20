@@ -525,8 +525,9 @@ class VoiceSession:
         """
         self.context.add_system_note(text)
 
-    async def take_last_words(self, within_s: float) -> None:
+    async def take_last_words(self, within_s: float) -> bool:
         """The caller has gone. What they said last still counts, but gets no reply.
+        False if they had gone on speaking and nobody knows the words: "yeah, but-".
 
         The speech recogniser only gives its final words after a silence, which no
         longer comes from the line.
@@ -535,7 +536,7 @@ class VoiceSession:
         silence = bytes(int(self.input_format.bytes_per_second / 10) & ~1)  # 100 ms
         detector = self.turn_detector
         while time.monotonic() < deadline and not self._closed:
-            if detector.has_pending_text and not detector.has_interim:
+            if detector.has_pending_text and not detector.has_interim and self._words_fit_voice():
                 break
             if not (self._voice or detector.has_interim) or self._stt_stream is None:
                 break
@@ -544,13 +545,27 @@ class VoiceSession:
             await asyncio.sleep(0.05)
         held, self._held_answer = self._held_answer, None
         text = detector.current_text.strip() or (held.text if held else "")
+        complete = self._words_fit_voice(text)
         if not text or self._closed or self._pin_capture:
-            return
+            return complete
         self.events.emit(EventType.TURN_COMPLETED, text=text, reason="caller_left", endpoint_ms=0.0)
         self.context.add_user(
             text, language=self.context.active_language, provider=self.stt_chain.active_provider
         )
         detector.reset()
+        return complete
+
+    def _words_fit_voice(self, text: str | None = None) -> bool:
+        """Whether the words of this turn can be all of what was said in it: none of
+        the stretches of voice is without a word, and none went on after the last one came."""
+        text = self.turn_detector.current_text if text is None else text
+        if not self._voice:
+            return True
+        came_at = self.turn_detector.last_word_at
+        began, last = self._voice[-1]
+        # Of one stretch, the end counts on a little after the voice does.
+        late = last > came_at + 0.3 or len(self._voice) > 1 and began > came_at
+        return len(self._voice) <= len(text.split()) and not late
 
     @property
     def pin_capture(self) -> bool:
