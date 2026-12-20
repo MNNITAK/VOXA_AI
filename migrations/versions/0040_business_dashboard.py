@@ -4,7 +4,7 @@ ARCHITECTURE §11.2 B5. Additive. ``ix_calls_business`` has every column that th
 figures of a period need, so that a call's wide row is not read.
 
 Revision ID: 0040
-Revises: 0026
+Revises: 0032
 """
 
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0040"
-down_revision: Union[str, Sequence[str], None] = "0026"
+down_revision: Union[str, Sequence[str], None] = "0032"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

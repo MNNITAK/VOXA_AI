@@ -239,7 +239,7 @@ def _advance_stage(contact: Contact, call: Call) -> None:
     from core.config.enums import CallOutcome
 
     if call.outcome == CallOutcome.NOT_INTERESTED:
-        contact.stage = ContactStage.LOST
+        contact.move_to(ContactStage.LOST)
         return
 
     ranked = (

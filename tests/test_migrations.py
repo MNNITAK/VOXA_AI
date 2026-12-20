@@ -251,7 +251,7 @@ def test_numbers_in_the_carriers_form_become_e164_and_their_contacts_merge(scrat
     )
     found = {row[0]: tuple(row[1:]) for row in contacts}
     assert found["both"] == (
-        "+919812300001", "Asha", True, {"city": "Pune", "pet": "cat"}, "qualified", "likes tea", 3, "d1", "",
+        "+919812300001", "Asha", True, {"city": "Pune", "pet": "cat"}, "do_not_call", "likes tea", 3, "d1", "",
     )
     (second,) = [row for id, row in found.items() if id in ("z1", "z2")]
     assert (second[0], second[1], second[6], second[8]) == ("+919812300002", "Ravi", 2, "call back")
@@ -412,6 +412,31 @@ def test_downgrade_to_0006_and_back_is_clean(scratch_url) -> None:
 # --------------------------------------------------------------------------- #
 #  Databases built by create_all and never stamped (§16.3)
 # --------------------------------------------------------------------------- #
+
+
+def test_0031_makes_the_stage_and_the_flag_one(scratch_url) -> None:
+    migrate.upgrade(scratch_url, "0020")
+    _run(
+        scratch_url,
+        _contact("by-stage", "+919800000041", stage="do_not_call"),
+        _contact("by-flag", "+919800000042", stage="qualified", do_not_call="true"),
+        _contact("neither", "+919800000043", stage="lost"),
+        *(
+            "INSERT INTO leads (id, workspace_id, contact_id, source, created_at, updated_at) "
+            f"VALUES ('l-{id}', 'default', '{id}', 'call', now(), now())"
+            for id in ("by-stage", "neither")
+        ),
+    )
+    migrate.upgrade(scratch_url, "head")
+    contacts, leads = _run(
+        scratch_url,
+        "SELECT id, stage, do_not_call FROM contacts ORDER BY id",
+        "SELECT id, followup_state FROM leads ORDER BY id",
+    )
+    assert [tuple(c) for c in contacts] == [
+        ("by-flag", "do_not_call", True), ("by-stage", "do_not_call", True), ("neither", "lost", False),
+    ]
+    assert [tuple(x) for x in leads] == [("l-by-stage", "stopped"), ("l-neither", "active")]
 
 
 def _assert_at_head(url: str) -> None:

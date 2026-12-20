@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Call, CallBrief, Contact, Event, Lead, LeadScoreHistory
 from control_plane.events.types import EventType
-from control_plane.leads import service
+from control_plane.leads import calls, followup, service
 from control_plane.leads.schemas import LeadDetail, LeadOut, TimelineItem
 from control_plane.tenancy.queries import require_scoped
 from core.config.enums import Principal
@@ -23,7 +23,9 @@ _ORDER = {
 
 
 def _shown(lead: Lead, contact: Contact, breakdown: dict[str, Any]) -> dict[str, Any]:
-    fields = LeadDetail.model_fields.keys() - {"name", "phone", "breakdown"}
+    fields = LeadDetail.model_fields.keys() - {
+        "name", "phone", "breakdown", "followup", "followup_enabled", "do_not_call"
+    }
     return {
         **{name: getattr(lead, name) for name in fields},
         "name": contact.name,
@@ -73,7 +75,15 @@ async def detail(session: AsyncSession, lead: Lead) -> LeadDetail:
     contact = await require_scoped(session, Contact, lead.contact_id)
     why = await service.breakdowns(session, [lead.id])
     shown = _shown(lead, contact, why.get(lead.id, {}))
-    return LeadDetail(**{**shown, "signals": service.signals_of(lead)})
+    return LeadDetail(
+        **{
+            **shown,
+            "signals": service.signals_of(lead),
+            "followup": await followup.latest_run(session, lead.id),
+            "followup_enabled": (await service.get_policy(session)).followup.enabled,
+            "do_not_call": await calls.opted_out(session, contact),
+        }
+    )
 
 
 async def scores(session: AsyncSession, lead_id: str) -> list[LeadScoreHistory]:
@@ -89,14 +99,14 @@ async def timeline(session: AsyncSession, lead: Lead) -> list[TimelineItem]:
     items: list[TimelineItem] = []
 
     demo = select(CallBrief.id).where(CallBrief.self_demo.is_(True), CallBrief.contact_id == lead.contact_id)
-    calls = select(Call).where(Call.contact_id == lead.contact_id, Call.redacted.is_(False))
+    spoken = select(Call).where(Call.contact_id == lead.contact_id, Call.redacted.is_(False))
     if lead.is_demo:
-        calls = calls.where(Call.brief_id.in_(demo))
+        spoken = spoken.where(Call.brief_id.in_(demo))
     else:
-        calls = calls.where(
+        spoken = spoken.where(
             Call.principal != Principal.USER, or_(Call.brief_id.is_(None), Call.brief_id.not_in(demo))
         )
-    for call in (await session.execute(calls.order_by(Call.created_at.desc()).limit(_TIMELINE))).scalars():
+    for call in (await session.execute(spoken.order_by(Call.created_at.desc()).limit(_TIMELINE))).scalars():
         outcome = str(call.outcome or "unknown")
         items.append(
             TimelineItem(
@@ -115,7 +125,7 @@ async def timeline(session: AsyncSession, lead: Lead) -> list[TimelineItem]:
         items.append(
             TimelineItem(
                 at=brief.created_at, kind="brief", ref_id=brief.id, title=str(brief.status),
-                detail=str((brief.spec or {}).get("objective") or "") or None,
+                detail=brief.failure_reason,
             )
         )
 

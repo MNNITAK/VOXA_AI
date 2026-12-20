@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import lifecycle, settle
-from control_plane.db.models import Call, CallBrief
+from control_plane.db.models import Call, CallBrief, Contact
 from control_plane.events.types import EventType
 from control_plane.services.telephony import build_room_name, telephony
 from control_plane.tenancy.queries import require_scoped
@@ -94,6 +94,29 @@ async def cancel_brief(
     return rooms
 
 
+async def cancel_waiting(session: AsyncSession, contact: Contact, *, now: datetime) -> list[str]:
+    """Cancel every brief that would still ring ``contact``, by id or by number; not the
+    user's own wake-ups, should it be their phone. A conversation goes on, but is not
+    followed by a retry. Returns the rooms to delete after the commit."""
+    found = await session.execute(
+        select(CallBrief.id, CallBrief.status)
+        .where(
+            or_(CallBrief.contact_id == contact.id, CallBrief.target_phone == contact.phone_number),
+            CallBrief.requested_purpose.is_distinct_from("personal_self"),
+            CallBrief.status.in_((BriefStatus.SCHEDULED, BriefStatus.DIALING, BriefStatus.IN_PROGRESS)),
+        )
+        .order_by(CallBrief.id)
+    )
+    rooms: list[str] = []
+    for brief_id, status in found.all():
+        if status == BriefStatus.IN_PROGRESS:
+            brief = await require_scoped(session, CallBrief, brief_id, for_update=True)
+            brief.retry_max = 0
+        else:
+            rooms += await cancel_brief(session, brief_id, now=now, reason="contact_deleted")
+    return rooms
+
+
 async def _open_rooms(session: AsyncSession, brief_id: str) -> list[str]:
     """Of the calls of a cancelled brief, or series, that nobody has reported the end of."""
     calls = await session.execute(
@@ -122,4 +145,4 @@ async def cancel_and_hang_up(
     return all([await telephony.hangup(room) for room in rooms])
 
 
-__all__ = ["cancel_and_hang_up", "cancel_brief"]
+__all__ = ["cancel_and_hang_up", "cancel_brief", "cancel_waiting"]

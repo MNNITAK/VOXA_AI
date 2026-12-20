@@ -5,11 +5,12 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.compliance.gate import closed_to_everybody
 from control_plane.db.models import Call, CallBrief, DncEntry, Contact, UserPhone, UserProfile
 from control_plane.leads.schemas import LeadSignals
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS
-from core.config.enums import CallOutcome, Principal, Sentiment
+from core.config.enums import CallOutcome, ContactStage, Principal, Sentiment
 
 #: Where ``call.analyze`` leaves the signals, in ``calls.call_metadata``.
 SIGNALS_KEY = "lead_signals"
@@ -67,7 +68,10 @@ def merge(known: LeadSignals, new: LeadSignals) -> LeadSignals:
 
 
 async def opted_out(session: AsyncSession, contact: Contact) -> bool:
-    if contact.do_not_call:
+    """On any list the gate looks at."""
+    if contact.do_not_call or contact.stage == ContactStage.DO_NOT_CALL:
+        return True
+    if await closed_to_everybody(session, contact.phone_number):
         return True
     found = select(DncEntry.id).where(DncEntry.phone == contact.phone_number).limit(1)
     return (await session.execute(found)).first() is not None

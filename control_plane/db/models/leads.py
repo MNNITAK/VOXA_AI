@@ -73,6 +73,9 @@ class Lead(Base, TimestampMixin, WorkspaceMixin):
     )
     followup_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     next_followup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When they last declined, booked or were closed or paused. Calls that the owner had
+    #: planned before that are cancelled.
+    halted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: Never reset: the limit per lead is for good (finding 17).
     auto_recalls_total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Pause, Play } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
@@ -23,6 +23,7 @@ import {
 } from "@/components/ui";
 import { STAGES, leads, type LeadDetail, type Stage, type TimelineItem } from "@/features/b3.api";
 import { Score, Why, useNextAction } from "@/features/b3.parts";
+import { FollowUp } from "@/features/b4.parts";
 import { useAsync } from "@/lib/hooks";
 
 export default function LeadPage() {
@@ -75,7 +76,10 @@ export default function LeadPage() {
             )}
           </Card>
         </div>
-        <Manage lead={data} onChanged={refresh} />
+        <div className="space-y-4">
+          <FollowUp lead={data} onChanged={refresh} />
+          <Manage lead={data} onChanged={refresh} />
+        </div>
       </div>
     </>
   );
@@ -123,9 +127,6 @@ function Manage({ lead, onChanged }: { lead: LeadDetail; onChanged: () => void }
     }
   };
 
-  const closed = lead.stage === "won" || lead.stage === "lost";
-  const active = lead.followup_state === "active";
-
   return (
     <Card className="h-fit space-y-4">
       <Field label={t("stage")}>
@@ -141,23 +142,6 @@ function Manage({ lead, onChanged }: { lead: LeadDetail; onChanged: () => void }
       {lead.lost_reason && (
         <p className="text-xs text-[var(--text-muted)]">{t("lost.because", { reason: lead.lost_reason })}</p>
       )}
-
-      <div className="space-y-1.5">
-        <p className="text-xs font-medium text-[var(--text-muted)]">{t("followup.title")}</p>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm">{t(`followup.${lead.followup_state}`)}</span>
-          {!closed && (
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => run(() => leads.update(lead.id, { followup_state: active ? "paused" : "active" }))}
-            >
-              {active ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              {active ? t("followup.pause") : t("followup.resume")}
-            </Button>
-          )}
-        </div>
-      </div>
 
       <Field label={t("tags")} hint={t("tagsHint")}>
         <Input value={tags} onChange={setTags} />
