@@ -129,7 +129,7 @@ export default function CredentialsPage() {
 
       <ProviderTabs />
 
-      <Card className="mb-4 border-[rgba(56,189,248,0.25)] bg-[var(--info-soft)]">
+      <Card className="mb-4 border-[var(--info-line)] bg-[var(--info-soft)]">
         <p className="text-xs text-[var(--info)] leading-relaxed">
           Keys are encrypted with the <code>MASTER_KEY</code> from your environment and are never
           returned by the API — only a masked hint. Back that key up: without it, stored credentials
@@ -282,8 +282,8 @@ function CredentialCard({
   return (
     <Card
       className={cx(
-        credential.verified === true && "border-[rgba(52,211,153,0.3)]",
-        credential.verified === false && "border-[rgba(248,113,113,0.3)]",
+        credential.verified === true && "border-[var(--ok-line)]",
+        credential.verified === false && "border-[var(--danger-line)]",
       )}
     >
       <CardHeader

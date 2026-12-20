@@ -123,7 +123,7 @@ export default function SettingsPage() {
           )}
 
           {data && data.problems.length > 0 && (
-            <div className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3">
+            <div className="mt-4 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] p-3">
               <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
                 Reported by the control plane
               </p>
@@ -138,7 +138,7 @@ export default function SettingsPage() {
           {warnings.length > 0 && (
             <div
               role="status"
-              className="mt-4 rounded-lg border border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)] p-3"
+              className="mt-4 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] p-3"
             >
               <p className="mb-1.5 text-xs font-medium text-[var(--warn)]">
                 {warn("title")}

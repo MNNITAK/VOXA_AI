@@ -42,7 +42,7 @@ export function Card({
   return (
     <div
       className={cx(
-        "min-w-0 rounded-xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
+        "min-w-0 rounded-2xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(20,39,42,0.05)]",
         padded && "p-5",
         className,
       )}
@@ -102,8 +102,8 @@ const VARIANTS: Record<Variant, string> = {
   secondary:
     "bg-[var(--surface-3)] text-[var(--text)] hover:bg-[var(--border-strong)] border-[var(--border-strong)]",
   ghost: "bg-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] border-transparent",
-  danger: "bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[rgba(248,113,113,0.22)] border-[rgba(248,113,113,0.3)]",
-  success: "bg-[var(--ok-soft)] text-[var(--ok)] hover:bg-[rgba(52,211,153,0.22)] border-[rgba(52,211,153,0.3)]",
+  danger: "bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[#fbd5d0] border-[var(--danger-line)]",
+  success: "bg-[var(--ok-soft)] text-[var(--ok)] hover:bg-[#c5ead7] border-[var(--ok-line)]",
 };
 
 type Size = "sm" | "md";
@@ -184,11 +184,11 @@ export type Tone = "neutral" | "ok" | "warn" | "danger" | "info" | "accent";
 
 const TONES: Record<Tone, string> = {
   neutral: "bg-[var(--surface-3)] text-[var(--text-muted)] border-[var(--border-strong)]",
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[rgba(52,211,153,0.26)]",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[rgba(251,191,36,0.26)]",
-  danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-[rgba(248,113,113,0.26)]",
-  info: "bg-[var(--info-soft)] text-[var(--info)] border-[rgba(56,189,248,0.26)]",
-  accent: "bg-[var(--accent-soft)] text-[#a5a8ff] border-[rgba(99,102,241,0.3)]",
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]",
+  danger: "bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger-line)]",
+  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]",
+  accent: "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-line)]",
 };
 
 export function Badge({
@@ -462,10 +462,10 @@ export function Slider({
           className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full
             [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5
             [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full
-            [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow
+            [&::-webkit-slider-thumb]:bg-[var(--accent)] [&::-webkit-slider-thumb]:shadow
             [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:w-3.5
             [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0
-            [&::-moz-range-thumb]:bg-white"
+            [&::-moz-range-thumb]:bg-[var(--accent)]"
           style={{
             background: `linear-gradient(to right, var(--accent) ${percent}%, var(--surface-3) ${percent}%)`,
           }}
@@ -512,7 +512,7 @@ export function Toggle({
         onClick={() => onChange(!checked)}
         className={cx(
           "relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors",
-          checked ? "bg-[var(--accent)]" : "bg-[var(--surface-3)]",
+          checked ? "bg-[var(--accent)]" : "bg-[#8c9593]",
         )}
       >
         <span
@@ -593,7 +593,7 @@ export function Modal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-[#062a2d]/55 backdrop-blur-sm" onClick={onClose} />
       <div
         ref={ref}
         role="dialog"
@@ -601,7 +601,7 @@ export function Modal({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cx(
-          "fade-up relative w-full rounded-xl border bg-[var(--surface-1)] shadow-2xl",
+          "fade-up relative w-full rounded-2xl border bg-[var(--surface-1)] shadow-2xl",
           width,
         )}
       >

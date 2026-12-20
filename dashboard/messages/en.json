@@ -82,15 +82,38 @@
   "home": {
     "title": "Welcome to Voxa AI",
     "titleNamed": "Welcome, {name}",
-    "description": "AI that talks on the phone, for you and for your business. This workspace is yours alone.",
+    "assistant": {
+      "hello": "Your assistant is ready",
+      "meet": "Meet your assistant",
+      "body": "Call it and just talk: “remind me at six”, “note this down”, “wake me tomorrow”. It calls you back when it’s time.",
+      "callIt": "Call {number}",
+      "pin": "Then type your PIN and press #.",
+      "pinStar": "Press * during the greeting, then type your PIN and press #.",
+      "callMe": "Call me now",
+      "calling": "Calling your phone. Pick up!",
+      "callFailed": "The call could not be made. Please try again.",
+      "setupBody": "It can ring you with reminders and wake-ups, and take notes while you talk. Two quick steps and it is yours.",
+      "verify": "Verify your phone",
+      "setPin": "Set your PIN",
+      "next": "Next up",
+      "nothing": "Nothing planned yet.",
+      "addFirst": "Set your first reminder",
+      "openTasks": "{count, plural, =0 {No open tasks} one {# open task} other {# open tasks}}",
+      "shortcuts": "What it can do for you",
+      "reminders": "Reminders",
+      "remindersBody": "It rings you at the time",
+      "wakeups": "Wake-up calls",
+      "wakeupsBody": "Until you are really up",
+      "notes": "Notes",
+      "notesBody": "Say it, find it here",
+      "tasks": "Tasks",
+      "tasksBody": "Your list, by voice",
+      "overnight": "Overnight",
+      "overnightBody": "Work done while you sleep",
+      "daily": "Daily calls",
+      "dailyBody": "Morning plan, evening wrap-up"
+    },
     "products": {
-      "personalTitle": "Voxa Personal",
-      "personalBody": "An assistant you call, and that calls you. Say what to note, when to wake you and what to get done.",
-      "personalPoints": {
-        "a": "Notes, tasks and reminders by voice",
-        "b": "Wake-up calls that keep trying until you answer",
-        "c": "Jobs done overnight, with a morning report"
-      },
       "businessTitle": "Voxa Business",
       "businessBody": "Phone agents that answer and call customers in Indian languages, and keep a record of every conversation.",
       "businessPoints": {
@@ -99,8 +122,7 @@
         "c": "Transcripts, summaries and contacts after each call"
       },
       "businessCta": "Open your agents",
-      "ready": "Ready to use",
-      "personalCta": "Open your assistant"
+      "ready": "Ready to use"
     },
     "start": {
       "title": "First steps",

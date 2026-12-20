@@ -131,7 +131,7 @@ export default function CallDetailPage() {
       {call.why && <WhyBox why={call.why} className="mb-4" />}
 
       {call.error && !call.why && (
-        <Card className="mb-4 border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)]">
+        <Card className="mb-4 border-[var(--danger-line)] bg-[var(--danger-soft)]">
           <p className="text-sm text-[var(--danger)]">{call.error}</p>
         </Card>
       )}

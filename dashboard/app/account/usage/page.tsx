@@ -88,7 +88,7 @@ function Limits({ usage }: { usage: Usage }) {
   return (
     <>
       {usage.dialing_paused && (
-        <Card className="border-[rgba(251,191,36,0.3)] bg-[var(--warn-soft)]">
+        <Card className="border-[var(--warn-line)] bg-[var(--warn-soft)]">
           <p className="text-sm text-[var(--warn)]">{t("paused")}</p>
         </Card>
       )}

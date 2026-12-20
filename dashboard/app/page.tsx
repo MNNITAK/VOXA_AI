@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * Home: what Voxa is, what to do first, then the business at a glance.
+ * Home: your assistant, what to do first, then the business at a glance.
  *
  * The steps are ticked from real data (`features/first-steps.tsx`).
  */
 
-import { AlarmClock, Headset, PhoneCall } from "lucide-react";
+import { Headset, PhoneCall } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
@@ -14,6 +14,7 @@ import { LimitNotice } from "@/components/calls/Limits";
 import { IndianNumberNotice } from "@/components/IndianNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, ButtonLink, Card, ErrorState, Skeleton } from "@/components/ui";
+import { AssistantPanel } from "@/features/assistant-panel";
 import { BusinessHome } from "@/features/b5.home";
 import { FirstSteps, doneSteps, useFirstSteps } from "@/features/first-steps";
 import { useSession } from "@/lib/session";
@@ -31,13 +32,11 @@ export default function HomePage() {
 
   return (
     <>
-      <PageHeader
-        title={firstName ? t("titleNamed", { name: firstName }) : t("title")}
-        description={t("description")}
-      />
+      <PageHeader title={firstName ? t("titleNamed", { name: firstName }) : t("title")} />
 
       <div className="space-y-5">
         <LimitNotice />
+        {me?.user && <AssistantPanel shortcuts />}
         {(steps.loading && !steps.data) || !settled ? (
           <Skeleton className="h-56" />
         ) : !data ? (
@@ -60,24 +59,14 @@ export default function HomePage() {
 
         {data && <BusinessHome />}
 
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Product
-            icon={<Headset aria-hidden className="h-5 w-5" />}
-            title={t("products.businessTitle")}
-            body={t("products.businessBody")}
-            points={(["a", "b", "c"] as const).map((k) => t(`products.businessPoints.${k}`))}
-            status={<Badge tone="ok">{t("products.ready")}</Badge>}
-            action={<ButtonLink href="/agents">{t("products.businessCta")}</ButtonLink>}
-          />
-          <Product
-            icon={<AlarmClock aria-hidden className="h-5 w-5" />}
-            title={t("products.personalTitle")}
-            body={t("products.personalBody")}
-            points={(["a", "b", "c"] as const).map((k) => t(`products.personalPoints.${k}`))}
-            status={<Badge tone="ok">{t("products.ready")}</Badge>}
-            action={<ButtonLink href="/personal">{t("products.personalCta")}</ButtonLink>}
-          />
-        </div>
+        <Product
+          icon={<Headset aria-hidden className="h-5 w-5" />}
+          title={t("products.businessTitle")}
+          body={t("products.businessBody")}
+          points={(["a", "b", "c"] as const).map((k) => t(`products.businessPoints.${k}`))}
+          status={<Badge tone="ok">{t("products.ready")}</Badge>}
+          action={<ButtonLink href="/agents">{t("products.businessCta")}</ButtonLink>}
+        />
 
         <IndianNumberNotice />
       </div>

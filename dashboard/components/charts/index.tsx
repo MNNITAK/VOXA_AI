@@ -31,7 +31,7 @@ export const SERIES = [
 export const SERIES_ALL_PAIRS = SERIES.slice(0, 3);
 
 const AXIS = "var(--text-dim)";
-const GRID = "rgba(255,255,255,0.05)";
+const GRID = "var(--grid)";
 
 function niceCeiling(value: number): number {
   if (value <= 0) return 1;
@@ -405,7 +405,7 @@ export function StatTile({
   tone?: string;
 }) {
   return (
-    <div className="rounded-xl border bg-[var(--surface-1)] p-4">
+    <div className="rounded-2xl border bg-[var(--surface-1)] p-4">
       <div className="flex items-start justify-between gap-2">
         <span className="text-xs font-medium text-[var(--text-muted)]">{label}</span>
         {icon && <span className="text-[var(--text-dim)]">{icon}</span>}
