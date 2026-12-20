@@ -192,7 +192,7 @@ export function WhyNot({ entry }: { entry: EntryOut }) {
   const format = useFormatter();
   const { why } = entry;
   if (!why) return null;
-  // A code without words here still gets a sentence, and shows itself.
+  // A code without words here still gets a sentence.
   const known = why.codes.filter((code) => t.has(`reasons.${code}` as "reasons.BUSY"));
   return (
     <div className="space-y-0.5 text-xs leading-relaxed">
@@ -202,7 +202,7 @@ export function WhyNot({ entry }: { entry: EntryOut }) {
       {known.map((code) => (
         <p key={code} className="text-[var(--text-muted)]">{t(`reasons.${code}` as "reasons.BUSY")}</p>
       ))}
-      {!known.length && <p className="text-[var(--text-muted)]">{t("reasons.other", { code: why.codes.join(", ") })}</p>}
+      {!known.length && <p className="text-[var(--text-muted)]">{t("reasons.other")}</p>}
       {why.retry_at && (
         <p className="text-[var(--text-dim)]">
           {t("why.retryAt", { time: format.dateTime(new Date(why.retry_at), { dateStyle: "medium", timeStyle: "short" }) })}
@@ -217,7 +217,7 @@ export function StatusBadge({ status }: { status: Status }) {
   return <Badge tone={STATUS_TONE[status]}>{t(`statuses.${status}`)}</Badge>;
 }
 
-/** What the test phase allows, before anybody wonders why a phone did not ring. */
+/** Whom the agents may call, before anybody wonders why a phone did not ring. */
 export function TestPhaseNotice() {
   const t = useTranslations("b6");
   const { data } = useAsync(() => api.usage.get(), []);

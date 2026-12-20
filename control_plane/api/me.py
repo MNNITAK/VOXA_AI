@@ -34,7 +34,7 @@ async def me(scope: Scope, session: AsyncSession = Depends(get_session)) -> dict
             "timezone": workspace.timezone if workspace else None,
         },
         "personal_agent_id": profile.personal_agent_id if profile else None,
-        #: For the "+91 numbers only in this beta" notice.
+        #: For the "+91 numbers only" notice.
         "allowed_dial_prefixes": [
             p.strip() for p in settings.allowed_dial_prefixes.split(",") if p.strip()
         ],

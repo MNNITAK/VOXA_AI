@@ -1,5 +1,5 @@
 /**
- * The guided first agent: build it, talk to it, tune it, call a phone.
+ * The guided first agent: build it, talk to it, tune it, get a call.
  *
  * The progress line is on every step so people know how much is left. Every
  * step also links to the dashboard: none of them is a gate.
@@ -16,7 +16,7 @@ export const FUNNEL_STEPS = [
   { key: "build", label: "Build" },
   { key: "demo", label: "Talk" },
   { key: "configure", label: "Tune" },
-  { key: "trial", label: "Call a phone" },
+  { key: "trial", label: "Get a call" },
 ] as const;
 
 export type StepKey = (typeof FUNNEL_STEPS)[number]["key"];

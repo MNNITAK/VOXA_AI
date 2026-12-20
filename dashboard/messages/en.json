@@ -71,10 +71,10 @@
     "stt_backup_not_for_language": "Speech recognition has no backup: only {provider} is available, because Deepgram does not cover {language}. If it fails during a call, the agent apologises and hangs up.",
     "stt_backup_off": "Speech recognition has no backup: only {provider} is available, because Deepgram is switched off for this agent. If it fails during a call, the agent apologises and hangs up."
   },
-  "beta": {
-    "numbersTitle": "+91 numbers only in this beta",
-    "numbersBody": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",
-    "numberWarning": "This beta is for +91 numbers only. Calls to other countries may be refused."
+  "indianNumbers": {
+    "title": "+91 numbers only",
+    "body": "Voxa calls and answers Indian phone numbers. Browser calls work from anywhere.",
+    "warning": "Voxa calls +91 numbers only. Calls to other countries are refused."
   },
   "time": {
     "shownIn": "Times are in your browser's time zone, {zone}."
@@ -99,47 +99,55 @@
         "c": "Transcripts, summaries and contacts after each call"
       },
       "businessCta": "Open your agents",
-      "ready": "Ready to try",
-      "coming": "Being built"
+      "ready": "Ready to use",
+      "personalCta": "Open your assistant"
     },
     "start": {
-      "title": "Get started",
-      "subtitle": "Two steps you can do right now, in about five minutes",
+      "title": "First steps",
+      "subtitle": "Four steps, about five minutes",
+      "description": "From a new account to your phone ringing.",
       "progress": "{done} of {total} done",
       "hide": "Hide",
+      "show": "First steps",
       "done": "Done",
-      "agentTitle": "Create an agent",
-      "agentBody": "Pick a kind of business and answer a few questions. Invented details are fine.",
-      "agentCta": "Create an agent",
-      "talkTitle": "Talk to it in your browser",
-      "talkBody": "Uses your microphone. No phone needed. Interrupt it, change language, ask it something odd.",
-      "talkCta": "Start talking",
-      "talkWait": "Create an agent first",
-      "talkNotReady": "Not available: your agents have no working voice service",
-      "soonTitle": "Next in the beta",
       "phoneTitle": "Verify your phone",
-      "phoneBody": "A short call reads you a code. After that the assistant knows you when you ring.",
-      "demoTitle": "Run the business self-demo",
-      "demoBody": "Your agent calls your own phone and you play the customer."
+      "phoneBody": "A short call reads you a code. After that, reminders and your agents can ring this phone.",
+      "phoneCta": "Verify phone",
+      "pinTitle": "Set your PIN",
+      "pinBody": "You type it on the keypad when you call your assistant, so that nobody else can hear your notes.",
+      "pinCta": "Set PIN",
+      "agentTitle": "Make an agent",
+      "agentBody": "Pick a kind of business and answer a few questions. Invented details are fine.",
+      "agentCta": "Make an agent",
+      "talkCta": "Try it in the browser",
+      "callTitle": "Get a call from it",
+      "callBody": "Your agent calls your own phone and you play the customer.",
+      "callCta": "Call my phone",
+      "callNeedsPhone": "Verify your phone first",
+      "callNeedsAgent": "Make an agent first",
+      "callNotReady": "Not available right now: the voice service for your agents is not working",
+      "calling": "Calling {number}. Pick up!",
+      "others": "To call other people, your workspace needs Voxa’s approval. Everything with your own phone works without it.",
+      "failed": "That did not work. Please try again."
     },
     "overviewFailed": "Could not load your workspace"
   },
   "usage": {
-    "description": "What you have used today and what the beta allows.",
-    "notBuiltTitle": "Limits are not shown yet",
-    "notBuiltBody": "Daily limits for calls, minutes and spending are still being built. The figures below are your recorded calls, not a limit.",
+    "description": "What you have used today, and your daily limits.",
+    "notBuiltTitle": "Your limits cannot be shown",
+    "notBuiltBody": "The figures below are your recorded calls, not a limit.",
     "activityTitle": "Your recorded activity",
     "callsToday": "Calls today",
     "calls7": "Calls, last 7 days",
     "minutes7": "Minutes, last 7 days",
     "cost7": "Cost, last 7 days",
-    "costNote": "Estimated provider cost. The beta does not charge you.",
+    "costNote": "Estimated provider cost. Voxa is free to use: you are not charged.",
     "noCalls": "No calls in the last seven days. Figures appear after your first call.",
     "paused": "All dialling is paused by the platform. Your limits are not the cause.",
     "resets": "Limits reset at {time}.",
     "trust": {
-      "sandbox": "Sandbox: calls to your own verified phone",
-      "approved": "Approved: calls to other people allowed",
+      "sandbox": "Calls to your own verified phone",
+      "approved": "Calls to other people allowed",
       "suspended": "Suspended"
     },
     "classes": {
@@ -148,9 +156,13 @@
       "sandbox": "Trying things out",
       "sandboxHint": "Browser calls, agent drafts and quality checks",
       "third_party": "Calls to other people",
-      "third_partyHint": "Needs an approved workspace"
+      "third_partyHint": "Start once Voxa has approved your workspace"
     },
-    "meters": { "calls": "Calls", "minutes": "Minutes", "usd": "Spending" },
+    "meters": {
+      "calls": "Calls",
+      "minutes": "Minutes",
+      "usd": "Spending"
+    },
     "of": "{used} of {limit}",
     "noLimit": "{used}, no limit"
   },
@@ -204,7 +216,11 @@
       "description": "Deployment status and the configuration this platform needs to place calls."
     }
   },
-  "providerTabs": { "label": "Providers and keys", "providers": "Providers", "credentials": "Keys" },
+  "providerTabs": {
+    "label": "Providers and keys",
+    "providers": "Providers",
+    "credentials": "Keys"
+  },
   "auth": {
     "signInTitle": "Sign in to Voxa AI",
     "signInBody": "Use your Google account. New here? The same button creates your workspace.",
@@ -229,7 +245,7 @@
     "intro": "Voxa AI does not have published terms of use or a privacy policy yet. They will appear on this page when they are ready.",
     "meanwhile": "Until then, please know:",
     "points": {
-      "a": "This is a beta for trying the product. Do not enter confidential information or real customer data.",
+      "a": "Do not enter confidential information or real customer data.",
       "b": "You talk to an AI. Speech and text are processed by outside speech and language services.",
       "c": "Transcripts are saved in your workspace. No audio is kept.",
       "d": "An AI writes a summary of each call and picks out details the caller gives, such as a name or a reason for calling. Both are saved with the contact.",

@@ -55,7 +55,7 @@ export default function SignupPage() {
 
       <ul className="mt-8 space-y-2 text-sm text-[var(--text-muted)]">
         <li>· Your own private workspace, created automatically</li>
-        <li>· Free during the beta</li>
+        <li>· Free to use</li>
         <li>· Phone calls work with +91 numbers only; browser calls work from anywhere</li>
       </ul>
     </FunnelPage>

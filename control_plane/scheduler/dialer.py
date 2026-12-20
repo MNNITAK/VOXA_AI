@@ -38,6 +38,7 @@ from control_plane.briefs.compile import CannotCompile, caller_id_for, plan_for,
 from control_plane.briefs.service import BRIEF_DUE
 from control_plane.compliance.gate import Decision, DialRequest, ReasonCode, can_dial
 from control_plane.compliance.permit import DialPermit, PermitInvalid
+from control_plane.compliance.words import why_not
 from control_plane.db.listen import listen
 from control_plane.db.locks import lock_for_dial
 from control_plane.db.models import BriefAttempt, Call, CallBrief, Contact, PhoneNumber, UserPhone
@@ -165,7 +166,7 @@ async def claim_brief(
             brief = await get_scoped(session, CallBrief, brief_id, for_update=True)
             if brief is None or brief.status != BriefStatus.SCHEDULED:
                 return Claim("skipped", brief_id)
-            return await _fail(session, brief, call, code, f"not dialled: {detail}"[:500], now=clock.now())
+            return await _fail(session, brief, call, code, why_not((code,)), now=clock.now())
 
 
 async def _waiting_call(session: AsyncSession, brief_id: str) -> Call | None:
@@ -220,11 +221,11 @@ async def _claim(
         return await _fail(session, brief, None, "CALL_GONE", "its call was deleted", now=now)
 
     if settle.has_lapsed(brief, now):
-        return await _fail(session, brief, call, "EXPIRED", "not dialled: it expired", now=now)
+        return await _fail(session, brief, call, "EXPIRED", why_not(("EXPIRED",)), now=now)
     if due_only:
         if now - _due_since(brief) > timedelta(seconds=_grace(brief, call)):
             return await _fail(
-                session, brief, call, "MISSED", "not dialled: it waited in the queue for too long", now=now
+                session, brief, call, "MISSED", why_not(("MISSED",)), now=now
             )
         if (opens := _window_opens(brief, now)) > now:
             return await _defer(session, brief, opens, (), now=now, due_only=True)
@@ -239,7 +240,7 @@ async def _claim(
     if contact is not None and contact.do_not_call:
         # Checked when the brief was made as well; it may have been set since.
         return await _fail(
-            session, brief, call, ReasonCode.ON_DNC, "not dialled: the contact is on the do-not-call list",
+            session, brief, call, ReasonCode.ON_DNC, why_not((ReasonCode.ON_DNC,)),
             now=now, ended_reason=lifecycle.BLOCKED,
         )
 
@@ -274,7 +275,7 @@ async def _claim(
             call = None
         if brief.kind in PERSONAL_KINDS and _TELL_OWNER & set(decision.reasons):
             return await _fail(
-                session, brief, call, reasons[0], f"not dialled: {', '.join(reasons)}", now=now
+                session, brief, call, reasons[0], why_not(reasons), now=now
             )
         until = decision.retry_at or now + timedelta(seconds=DEFER_S)
         if personal and set(decision.reasons) == {ReasonCode.CONCURRENCY}:
@@ -459,12 +460,12 @@ async def _defer(
     if brief.kind in PERSONAL_KINDS and until - since > timedelta(seconds=GRACE_PERSONAL_S):
         return await _fail(
             session, brief, call, reasons[0] if reasons else "OUTSIDE_WINDOW",
-            f"not dialled: {', '.join(reasons) or 'outside its window'}", now=now,
+            why_not(reasons or ("OUTSIDE_WINDOW",)), now=now,
         )
     if settle.has_lapsed(brief, until):
-        return await _fail(session, brief, call, "EXPIRED", "not dialled: it expired", now=now)
+        return await _fail(session, brief, call, "EXPIRED", why_not(("EXPIRED",)), now=now)
     if reasons and now - max(since, brief.run_at or since) > timedelta(seconds=DEFER_MAX_S):
-        return await _fail(session, brief, call, reasons[0], f"not dialled: {', '.join(reasons)}", now=now)
+        return await _fail(session, brief, call, reasons[0], why_not(reasons), now=now)
     brief.status = next_brief_status(brief.status, BriefEvent.DEFER)
     brief.next_attempt_at, brief.deferred_since, brief.failing_since = until, since, None
     logger.info("brief %s deferred to %s: %s", brief.id, until.isoformat(), ", ".join(reasons))
@@ -507,7 +508,7 @@ async def _blocked(
     reasons = tuple(str(reason) for reason in decision.reasons) or (decision.verdict,)
     await settle.fail(session, brief, reasons[0], now=clock.now(), event=BriefEvent.BLOCK)
     await abandon(session, call, attempt, lifecycle.BLOCKED, clock=clock)
-    call.error = f"blocked by the compliance gate: {', '.join(reasons)}"
+    call.error = why_not(reasons)
     return Claim("failed", brief.id, call.id, reasons=reasons)
 
 

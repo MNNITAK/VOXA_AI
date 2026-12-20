@@ -914,7 +914,7 @@ function ToolsTab({
             subtitle={
               isAdmin
                 ? "Point the agent at your own API — no code required."
-                : "Not available in the beta. Remove these to save the agent."
+                : "Not available. Remove these to save the agent."
             }
             action={
               isAdmin && (

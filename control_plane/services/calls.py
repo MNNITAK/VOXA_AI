@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from control_plane.briefs.cancel import cancel_and_hang_up
 from control_plane.briefs.lifecycle import RETRYABLE_STATUSES, finalise
 from control_plane.compliance import costguard
+from control_plane.compliance.words import why_not
 from control_plane.db.models import Agent, Call, CallBrief, Contact, UserProfile, Workspace
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
@@ -239,7 +240,7 @@ async def _require_ready(session: AsyncSession, agent: Agent) -> None:
 # reason - see `telephony.dispatch_agent`.
 
 
-ALL_BUSY = "every line is busy, or calls are paused; try again in a few minutes"
+ALL_BUSY = "Every line is busy, or calls are paused. Try again in a few minutes."
 
 
 async def start_web_call(
@@ -277,7 +278,7 @@ async def start_web_call(
     if not admission:
         await session.commit()  # the refusal is on record
         busy = admission.reason == "CONCURRENCY"
-        raise ValueError(ALL_BUSY if busy else f"No browser call right now ({admission.reason}).")
+        raise ValueError(ALL_BUSY if busy else why_not((admission.reason,)))
 
     call = Call(
         id=call_id,
@@ -357,7 +358,7 @@ async def connect_web_call(session: AsyncSession, call_id: str) -> Call:
 
     granted = await costguard.granted_seconds(session, call.id)
     if granted < 30:
-        raise ValueError("this call was never admitted; start a new one")
+        raise ValueError("This call can no longer start. Start a new one.")
     config.max_call_duration_s = min(config.max_call_duration_s, granted)
 
     token = await attach_plan(session, call, config)

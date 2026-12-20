@@ -18,11 +18,14 @@ os.environ.setdefault("MASTER_KEY", "3Zx9Qq0j5m3Yb7c1nP8vJ4hK6sT2wR5aE9dF0gL1uI0
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 
+from control_plane.db.models import BriefAttempt  # noqa: E402
 from control_plane.db.session import init_db  # noqa: E402
 from control_plane.main import app  # noqa: E402
 from core.config.schemas import AgentConfig  # noqa: E402
 from tests.calls import run_dials  # noqa: E402
+from tests.db import system_session  # noqa: E402
 
 API = "/api/v1"
 
@@ -318,7 +321,10 @@ async def test_launching_a_call_records_a_dispatch_failure(client, monkeypatch):
     await run_dials(response.json()["id"])
     body = (await client.get(f"{API}/calls/{response.json()['id']}")).json()
     assert body["status"] == "failed"
-    assert "simulated" in (body["error"] or "")
+    assert body["error"] == "The call could not be made. Please try again later."
+    async with system_session() as session:
+        kept = await session.execute(select(BriefAttempt.error).where(BriefAttempt.call_id == body["id"]))
+    assert "simulated" in kept.scalar_one(), "the carrier's words are kept for us"
 
 
 async def test_invalid_phone_number_is_rejected(client):

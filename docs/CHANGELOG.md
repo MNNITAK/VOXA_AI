@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+### Changed (launch wording)
+- Nothing that users see or hear calls Voxa a beta or a sandbox: it is free to use, with +91
+  numbers only. The landing page no longer offers transfers or a choice of phone numbers.
+- First steps, on the home page and at `/first-steps`: verify the phone, set a PIN, make an
+  agent, be called by it. Where other people cannot be called yet, one sentence says what it needs.
+- A call that was refused says why in plain words (`compliance/words.py`) instead of reason codes.
+  `calls.error` has the sentence; `ended_reason`, the briefs and the audit keep the codes.
+- The last step of the guided first agent calls the user's verified phone, not a typed number.
+- `tests/test_new_user.py` walks a new, unapproved account through all of it with the default limits.
+
 ### Fixed (first spoken reminder)
 - The time of a reminder, wake-up call or task comes from what the caller said, not from
   what the model wrote. If they said none, or another one, the assistant asks "What time?".

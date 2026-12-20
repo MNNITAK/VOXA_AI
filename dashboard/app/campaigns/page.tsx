@@ -4,7 +4,7 @@ import { Megaphone, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
-import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
+import { IndianNumberNotice, isForeign } from "@/components/IndianNumberNotice";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -35,7 +35,7 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "neutral" | "accent"> = {
 
 export default function CampaignsPage() {
   const t = useTranslations("pages.campaigns");
-  const beta = useTranslations("beta");
+  const numbersOnly = useTranslations("indianNumbers");
   const toast = useToast();
   const campaigns = useAsync(() => api.campaigns.list(), [], { pollMs: 10_000 });
 
@@ -268,7 +268,7 @@ export default function CampaignsPage() {
         }
       >
         <div className="space-y-4">
-          <BetaNumberNotice />
+          <IndianNumberNotice />
           <Field label="Campaign name" required>
             <Input value={name} onChange={setName} placeholder="Admissions follow-up, January" />
           </Field>
@@ -284,7 +284,7 @@ export default function CampaignsPage() {
             label="Phone numbers"
             required
             hint="One per line. Invalid and duplicate numbers are reported rather than dialled."
-            error={isForeign(numbers) ? beta("numberWarning") : undefined}
+            error={isForeign(numbers) ? numbersOnly("warning") : undefined}
           >
             <Textarea
               rows={6}
