@@ -36,9 +36,11 @@ from control_plane.services import vad as vad_service
 from control_plane.services.inbound import InboundRejected, resolve_inbound
 from control_plane.services.monitor import hub
 from control_plane.tenancy import require_tenant_scope, system_scope, with_scope
-from control_plane.tenancy.queries import locate
+from control_plane.tenancy.queries import locate, require_scoped
+from control_plane.verification import service as verification
 from core.briefs.outcome import call_status_for_disconnect
 from core.briefs.plan import CallPlan
+from core.briefs.script import STOP_KEY
 from core.config.enums import CallStatus, FinalSource
 from core.utils.clock import system_clock
 from core.utils.jsonsafe import json_safe
@@ -335,6 +337,18 @@ def _when(epoch: Any) -> datetime | None:
     return now if epoch >= now.timestamp() else datetime.fromtimestamp(epoch, timezone.utc)
 
 
+async def _stop_calls(call_id: str) -> None:
+    """They pressed the key that a verification call offers to end all calls (§11.1)."""
+    now = system_clock.now()
+    async with session_scope() as session:
+        call = await require_scoped(session, Call, call_id)
+        if not call.redacted or call.answered_at is None:
+            logger.error("call %s: a key to stop calls that it never offered; ignored", call_id)
+            return
+        await verification.forget_code(session, call)
+    await suppression.opt_out_by_key(call_id, key=STOP_KEY, now=now)
+
+
 async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
     """Commit the durable record, then drop the live entry. Needs the call's scope.
 
@@ -362,7 +376,9 @@ async def _record_end(call_id: str, result: dict[str, Any]) -> dict[str, str]:
                 ended_at=_when(result.get("ended_at")),
                 **fields,
             )
-        if fields.get("transcript"):
+        if result.get("stop_calls") is True:
+            await _stop_calls(call_id)
+        elif fields.get("transcript"):
             await suppression.settle_transcript(call_id, now=system_clock.now())
     finally:
         await hub.end_call(

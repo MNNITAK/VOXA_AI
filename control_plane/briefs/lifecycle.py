@@ -69,6 +69,9 @@ logger = logging.getLogger(__name__)
 
 ANALYSIS_JOB = "call.analyze"
 
+#: All that is kept of what a verification call said (§11.1).
+VERIFICATION_TRANSCRIPT = "[verification call]"
+
 #: ``calls.ended_reason``: the worker died with the caller on the line.
 WORKER_LOST = "worker_lost"
 
@@ -234,6 +237,12 @@ async def finalise(
 
     if rang:
         call.call_metadata = {**(call.call_metadata or {}), "rang": True}
+    if call.redacted:
+        # It spoke a code. Whatever a worker says about that is not kept, nor is the script.
+        transcript = events = summary = outcome = sentiment = extracted = recording_path = None
+        meta = call.call_metadata or {}
+        if (meta.get("plan") or {}).get("script_ciphertext"):
+            call.call_metadata = {**meta, "plan": {**meta["plan"], "script_ciphertext": None}}
     first = call.final_source == FinalSource.NONE
     if not first and (source == FinalSource.RECONCILED or call.final_source == FinalSource.REPORTED):
         if sip_status_code is not None:
@@ -280,6 +289,8 @@ async def finalise(
 
     if transcript is not None:
         call.transcript = transcript
+    elif call.redacted and answered:
+        call.transcript = [{"speaker": "agent", "text": VERIFICATION_TRANSCRIPT}]
     if events is not None:
         # Cap stored events - a long call can generate thousands, and the
         # detail view only ever renders a window of them.

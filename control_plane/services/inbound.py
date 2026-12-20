@@ -26,7 +26,7 @@ from control_plane.db.session import session_scope
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services import routing
-from control_plane.services.plans import attach_plan, compile_config
+from control_plane.services.plans import attach_plan, compile_config, own_zone
 from control_plane.services.routing import InboundRejected, Route
 from control_plane.services.telephony import TelephonyError, new_call_id, normalise_number
 from control_plane.tenancy import with_scope
@@ -220,6 +220,7 @@ async def unlock(call: Call, *, now: datetime) -> CallPlan | None:
                 return plan
             config = await compile_config(session, row, config)
             plan.guards = CallGuards()
+            plan.timezone = await own_zone(session, row) or plan.timezone
             # A refusal leaves the call what was booked for it.
             if admission:
                 plan.max_duration_s = max(plan.max_duration_s, admission.seconds)

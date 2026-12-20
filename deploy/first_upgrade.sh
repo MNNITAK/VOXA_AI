@@ -89,7 +89,7 @@ build() {
   require_tenancy
   VOXA_RELEASE="$(current_release)"
   export VOXA_RELEASE
-  python3 deploy/preflight.py --first </dev/null
+  python3 deploy/preflight.py </dev/null
   [ "$(env_get MASTER_KEY)" = "$(ENV_FILE="$STATE/old/.env" env_get MASTER_KEY)" ] ||
     die "MASTER_KEY differs from the old .env: every stored provider key would become unreadable."
   require_no_active_calls

@@ -240,7 +240,7 @@ class ConnectorTool(ABC):
         return None
 
     def readback_at(self, args: dict[str, Any], facts: CallFacts) -> str | None:
-        """:meth:`readback`, for a tool whose sentence depends on when it is said."""
+        """:meth:`readback`, for a tool whose sentence depends on the moment it is made."""
         return self.readback(args)
 
     async def look_up(

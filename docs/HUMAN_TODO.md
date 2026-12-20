@@ -77,8 +77,9 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       If it ever stops: `scripts/diagnose_inbound.md`.
 - [ ] **Set up the shared number, after deploying F8.** It then brings each user to their own
       assistant, so your own calls to it are refused until you have done this:
-      1. Your phone must be a verified phone of your account, and you need a PIN. The pages for
-         both come with P1; until then use call-me or a browser call.
+      1. Your phone must be a verified phone of your account, and you need a PIN. Set both under
+         Personal, Settings: we call you and speak a code. That needs `SHARED_DID` and
+         `SERVICE_TOKEN` in `.env`, and works between 9 in the morning and 9 at night.
       2. Decide who answers strangers. They are refused unless you let the Voxa info agent do it.
          On the server, in `~/voxa_ai`:
          `docker compose exec control-plane python -m scripts.inbound_number strangers +918071582859 info_agent`

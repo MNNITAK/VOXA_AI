@@ -255,7 +255,7 @@ function Phones() {
                     }
                   }}
                 >
-                  <Field label={t("phones.code")}>
+                  <Field label={t("phones.code")} hint={t("phones.codeHint")}>
                     <Input value={code} onChange={(v) => setCode(v.replace(/\D/g, "").slice(0, 6))} />
                   </Field>
                   <Button type="submit" variant="primary" loading={busy} disabled={code.length !== 6}>
@@ -267,6 +267,7 @@ function Phones() {
           ))}
         </ul>
       )}
+      <p className="mt-3 text-xs text-[var(--text-dim)]">{t("phones.unasked")}</p>
       <form
         className="mt-3 flex flex-wrap items-end gap-3 border-t pt-4"
         onSubmit={async (event) => {

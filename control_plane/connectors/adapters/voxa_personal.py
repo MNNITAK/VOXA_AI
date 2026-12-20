@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -23,11 +23,15 @@ from control_plane.connectors.base import CallFacts, Connector, ConnectorContext
 from control_plane.connectors.schema import InvalidArguments
 from control_plane.db.models import Call, PendingConfirmation, UserProfile
 from control_plane.db.session import session_scope
-from control_plane.personal import notes, reminders, tasks
+from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import NoteCreate, TaskCreate
 from core.config.settings import get_settings
 from core.config.tool_names import ToolNameMap
 from core.nlp.timeparse import ParsedTime, parse_time, spoken, spoken_rule
+
+if TYPE_CHECKING:
+    # Imported where it is used: a reminder is a brief, and compiling a brief needs the connectors.
+    from control_plane.personal import reminders
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _TITLE = {**_TEXT, "maxLength": 200}
@@ -39,7 +43,11 @@ _NOBODY = ToolResult(ok=False, content="This works only for the owner of the ass
 
 
 async def _facts(session: AsyncSession, ctx: ConnectorContext) -> CallFacts:
-    """What the read-back was made from, with the moment it was said."""
+    """What the read-back was made from, with the moment it was made.
+
+    Only for what its times mean. When it had been heard is the worker's to say
+    (``waited_s``, ``confirmations.too_late``).
+    """
     from control_plane.connectors.executor import call_facts
 
     if ctx.call_id is None:  # an overnight list
@@ -236,6 +244,8 @@ class _Timed(ConnectorTool):
             # The user switched the question off. A misheard time would ring them at night.
             text = "A reminder needs the caller's yes to its time. They can set it in the dashboard."
             return ToolResult(ok=False, content=text, error="unconfirmed")
+        from control_plane.personal import reminders
+
         async with session_scope() as session:
             facts = await _facts(session, ctx)
             time = _parse(args["when"], facts)
@@ -300,6 +310,8 @@ class CancelReminder(ConnectorTool):
     async def look_up(
         self, session: AsyncSession, args: dict[str, Any], facts: CallFacts, *, user_id: str | None
     ) -> Any:
+        from control_plane.personal import reminders
+
         coming = await reminders.upcoming(session, user_id=user_id) if user_id else []
         known = [(_reminder_line(r, facts), r) for r in coming]
         likely, clear = reminders.find(args["which"], known)
@@ -324,6 +336,8 @@ class CancelReminder(ConnectorTool):
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         if not ctx.user_id:
             return _NOBODY
+        from control_plane.personal import reminders
+
         async with session_scope() as session:
             facts = await _facts(session, ctx)
             facts = replace(facts, found=await self.look_up(session, args, facts, user_id=ctx.user_id))

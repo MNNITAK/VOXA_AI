@@ -125,7 +125,7 @@ async def test_connector_tools_are_added_to_the_config_that_will_run(monkeypatch
         seen.append([t.name for t in config.tools])
         return config
 
-    monkeypatch.setattr(compiler, "with_connector_tools", add)
+    monkeypatch.setattr(plans, "with_connector_tools", add)
     person = await new_person()
     call_id, _ = await new_call(person)
     config = AgentConfig(name="A", tools=[ToolConfig(kind="webhook", name="crm", description="d", url="https://x.example")])

@@ -12,6 +12,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import Call, User, UserProfile, Workspace
 from control_plane.knowledge.search import approved_facts
 from control_plane.security.calltoken import mint_call_token
@@ -123,12 +124,7 @@ async def compile_config(
     # Voxa's info agent answers strangers: it looks up nothing and leaves no tasks.
     if (call.call_metadata or {}).get("route") == "info":
         connectors = False
-    if not connectors:
-        return config
-    # Imported here: the assistant's own tools make briefs, which make calls, which come here.
-    from control_plane.connectors.compile import with_connector_tools
-
-    return await with_connector_tools(session, call, config)
+    return await with_connector_tools(session, call, config) if connectors else config
 
 
 async def _workspace(session: AsyncSession, call: Call) -> Workspace | None:
@@ -137,7 +133,7 @@ async def _workspace(session: AsyncSession, call: Call) -> Workspace | None:
     ).scalar_one_or_none()
 
 
-async def _own_zone(session: AsyncSession, call: Call) -> str | None:
+async def own_zone(session: AsyncSession, call: Call) -> str | None:
     """Where the user on the call lives, for "now" and "tomorrow". None for anybody else."""
     if not call.principal_user_id:
         return None
@@ -169,7 +165,7 @@ async def attach_plan(session: AsyncSession, call: Call, config: AgentConfig, *,
         principal=call.principal or Principal.THIRD_PARTY,
         direction=str(call.direction),
         purpose="service",
-        timezone=await _own_zone(session, call)
+        timezone=(None if pin_first else await own_zone(session, call))
         or (workspace.timezone if workspace else None)
         or get_settings().default_timezone,
         # A browser call has nobody to dial.

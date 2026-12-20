@@ -64,6 +64,9 @@ class Line:
             self._look(participant)
         self._tasks.append(asyncio.create_task(self._time_out(), name="line-timeout"))
 
+    async def wait_answered(self) -> None:
+        await self._answered.wait()
+
     async def wait_unanswered(self) -> None:
         """Returns if the call ends before it is answered; otherwise never."""
         await self._failed.wait()
