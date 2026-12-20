@@ -20,13 +20,15 @@ from control_plane.api.deps import Scope
 from control_plane.api.unbuilt import todo, unbuilt
 from control_plane.briefs import service
 from control_plane.compliance.gate import ReasonCode
-from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
+from control_plane.db.models import Agent, CallBrief, UserPhone, UserProfile, Workspace
 from control_plane.db.session import get_session
 from control_plane.personal import daily, notes, tasks
 from control_plane.personal.overnight import model as overnight_model
 from control_plane.personal.overnight import service as overnight
 from control_plane.personal.overnight.schemas import Allow, ListCreate, ListOut, ListStart
 from control_plane.personal.schemas import (
+    InboundIn,
+    InboundOut,
     NoteCreate,
     NoteList,
     NoteOut,
@@ -49,8 +51,9 @@ from control_plane.personal.schemas import (
 from control_plane.scheduler.dialer import fire_now, fire_verification
 from control_plane.security import pin, ratelimit
 from control_plane.services.bootstrap import valid_timezone
+from control_plane.services.credentials import agent_readiness
 from control_plane.services.telephony import TelephonyError, normalise_number
-from control_plane.tenancy.queries import NotFound, require_scoped, tenant_key
+from control_plane.tenancy.queries import NotFound, get_scoped, require_scoped, tenant_key
 from control_plane.verification import service as verification
 from core.config.languages import BY_CODE
 from core.config.settings import get_settings
@@ -117,6 +120,51 @@ async def update_profile(payload: ProfileUpdate, user_id: UserId, session: Db) -
         await daily.refresh(session, user_id=user_id)
         profile = await _profile(session, user_id)
     return await _profile_out(session, profile)
+
+
+# -- who answers the user's own calls -------------------------------------------
+
+
+async def _inbound_out(session: AsyncSession, profile: UserProfile) -> InboundOut:
+    chosen = profile.inbound_agent_id
+    verified = select(UserPhone.id).where(
+        UserPhone.user_id == profile.user_id, UserPhone.verified_at.is_not(None), UserPhone.pending_claim_until.is_(None)
+    )
+    return InboundOut(
+        agent_id=chosen, unavailable=bool(chosen) and await _cannot_answer(session, chosen) is not None,
+        number=get_settings().shared_did, phone_verified=(await session.execute(verified.limit(1))).first() is not None,
+        has_pin=bool(profile.pin_hash),
+    )
+
+
+async def _cannot_answer(session: AsyncSession, agent_id: str) -> str | None:
+    agent = await get_scoped(session, Agent, agent_id)
+    if agent is None or not agent.is_active:
+        return "This agent is switched off. Activate it first."
+    if not (await agent_readiness(session, agent.config))["ready"]:
+        return "This agent is not ready to take calls yet."
+    return None
+
+
+@router.get("/inbound", response_model=InboundOut)
+async def get_inbound(user_id: UserId, session: Db) -> Any:
+    return await _inbound_out(session, await _profile(session, user_id))
+
+
+@router.put("/inbound", response_model=InboundOut)
+async def choose_inbound(payload: InboundIn, user_id: UserId, session: Db) -> Any:
+    """From then on the user's own calls reach this agent without a PIN, and it treats
+    them as a customer. Calls to the user are not affected."""
+    profile = await _profile(session, user_id)
+    if payload.agent_id is not None:
+        await require_scoped(session, Agent, payload.agent_id)
+        if payload.agent_id == profile.personal_agent_id:
+            raise HTTPException(409, "This is your assistant. It answers when no business agent is chosen.")
+        if problem := await _cannot_answer(session, payload.agent_id):
+            raise HTTPException(409, problem)
+    profile.inbound_agent_id = payload.agent_id
+    await session.flush()
+    return await _inbound_out(session, profile)
 
 
 # -- the morning briefing and the evening wrap-up --------------------------------

@@ -12,6 +12,7 @@ import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
 import { BetaNumberNotice } from "@/components/BetaNumberNotice";
+import { LimitNotice } from "@/components/calls/Limits";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -60,6 +61,7 @@ export default function HomePage() {
       />
 
       <div className="space-y-5">
+        <LimitNotice />
         {(workspace.loading && !workspace.data) || !settled ? (
           <Skeleton className="h-56" />
         ) : !data ? (

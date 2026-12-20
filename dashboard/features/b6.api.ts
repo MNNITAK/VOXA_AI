@@ -1,6 +1,7 @@
 /** Requests of the scheduled calls pages (`/api/v1/intent-batches`). */
 
 import { get, post, put, query, request } from "@/lib/api";
+import type { Why } from "@/lib/types";
 
 export const PRESETS = ["pickup_ready", "bargain", "payment_reminder", "console", "survey", "custom"] as const;
 export type PresetId = (typeof PRESETS)[number];
@@ -66,7 +67,7 @@ export interface EntryOut {
   next_attempt_at: string | null;
   attempts_made: number;
   completed_at: string | null;
-  why: { kind: "put_off" | "waiting" | "refused" | "failed"; codes: string[]; retry_at: string | null } | null;
+  why: Why | null;
   result: {
     success: boolean | null;
     outcome: string;

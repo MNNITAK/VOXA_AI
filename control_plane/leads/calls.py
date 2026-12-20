@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from typing import Any
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.compliance.gate import closed_to_everybody
@@ -10,7 +12,7 @@ from control_plane.db.models import Call, CallBrief, DncEntry, Contact, UserPhon
 from control_plane.leads.schemas import LeadSignals
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS
-from core.config.enums import CallOutcome, ContactStage, Principal, Sentiment
+from core.config.enums import CallDirection, CallOutcome, ContactStage, Principal, Sentiment
 
 #: Where ``call.analyze`` leaves the signals, in ``calls.call_metadata``.
 SIGNALS_KEY = "lead_signals"
@@ -18,8 +20,20 @@ SIGNALS_KEY = "lead_signals"
 _SENTIMENT = {Sentiment.POSITIVE: 1.0, Sentiment.NEUTRAL: 0.5, Sentiment.MIXED: 0.4, Sentiment.NEGATIVE: 0.0}
 
 
+def demo_calls() -> Any:
+    """SQL: calls in which the owner plays the customer, dialled or on the shared number (§10)."""
+    dialled = select(CallBrief.id).where(CallBrief.self_demo.is_(True))
+    route = func.coalesce(Call.call_metadata["route"].as_string(), "")
+    return or_(
+        func.coalesce(Call.brief_id.in_(dialled), False),
+        and_(Call.direction == CallDirection.INBOUND, route == "demo"),
+    )
+
+
 async def is_demo(session: AsyncSession, call: Call) -> bool:
     """The owner plays the customer."""
+    if call.direction == CallDirection.INBOUND:
+        return (call.call_metadata or {}).get("route") == "demo"
     brief = await get_scoped(session, CallBrief, call.brief_id) if call.brief_id else None
     return bool(brief and brief.self_demo)
 

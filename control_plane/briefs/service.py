@@ -233,11 +233,15 @@ async def _apply(
     if schedule.recurrence:
         _check_recurrence(schedule.recurrence, schedule.run_at or now, schedule.timezone)
 
+    own = await is_own_phone(session, brief.user_id, spec.target.phone)
     agent_id = spec.agent_id
     if agent_id:
         agent = await require_scoped(session, Agent, agent_id)
-        if not agent.is_active:
-            raise Invalid(f"agent '{agent.name}' is disabled")
+        if not agent.is_active and not (own and spec.kind == "scheduled_intent" and not schedule.recurrence):
+            raise Invalid(
+                f"agent '{agent.name}' is switched off, so it can only call your own verified phone. "
+                "Activate it to call others."
+            )
     elif spec.kind in PERSONAL_KINDS:
         agent_id = (await session.execute(select(UserProfile.personal_agent_id))).scalar_one_or_none()
     if spec.target.contact_id:
@@ -262,7 +266,6 @@ async def _apply(
         if phone.user_id != brief.user_id or not _is_verified(phone):
             raise Invalid("the escalation phone must be a verified phone of yours")
 
-    own = await is_own_phone(session, brief.user_id, spec.target.phone)
     if spec.self_demo and not own:
         raise Invalid("a self-demo can only call your own verified phone")
     if "retries" not in schedule.model_fields_set:

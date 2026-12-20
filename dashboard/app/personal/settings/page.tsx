@@ -4,6 +4,7 @@ import { CalendarClock, KeyRound, Mic, Phone as PhoneIcon, Plus, Star, Trash2, U
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 
+import { WhoAnswersMe } from "@/components/agents/WhoAnswers";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -79,6 +80,7 @@ export default function AssistantSettingsPage() {
         <div className="space-y-4">
           <AboutYou profile={profile} />
           <Phones />
+          <WhoAnswersMe assistantId={profile.personal_agent_id} />
           <DailyCallSettings />
           <Pin profile={profile} reload={reload} />
         </div>

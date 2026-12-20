@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from control_plane.briefs.why import Why
 from core.config.enums import ContactStage, RoutingStrategy, UnknownCallerPolicy
 from core.config.schemas import AgentConfig, ProviderChain
 
@@ -256,6 +257,11 @@ class CallOut(BaseModel):
     created_at: datetime
 
 
+class CallLaunched(CallOut):
+    #: Why it will be refused or put off, as things are. Null: nothing stands in its way.
+    why: Why | None = None
+
+
 class CallDetail(CallOut):
     transcript: list[dict[str, Any]]
     events: list[dict[str, Any]]
@@ -265,6 +271,8 @@ class CallDetail(CallOut):
     extracted: dict[str, Any]
     variables: dict[str, Any]
     recording_path: str | None
+    #: Why it was not dialled, or will not be.
+    why: Why | None = None
 
 
 class CampaignCreate(BaseModel):

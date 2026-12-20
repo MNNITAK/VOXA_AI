@@ -31,6 +31,7 @@ import type {
   VadSegment,
   VadSeries,
   Voice,
+  Why,
 } from "./types";
 
 const BASE = "/api/proxy";
@@ -205,7 +206,7 @@ export const api = {
       metadata?: Record<string, unknown>;
       overrides?: Record<string, unknown>;
       scheduled_at?: string | null;
-    }) => post<Call>("/calls", body),
+    }) => post<Call & { why: Why | null }>("/calls", body),
     /**
      * Browser call, step 1: reserve a room and get join credentials.
      *

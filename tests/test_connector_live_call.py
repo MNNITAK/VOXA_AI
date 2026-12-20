@@ -52,7 +52,7 @@ class Line:
             "live", build_config(first_message="Hi.", tools=[SEND, confirm.CONFIG, pin.CONFIG], **config), CREDENTIALS
         )
         self.session.events.subscribe(EventType.READBACK_DELIVERED, self._count)
-        plan = SimpleNamespace(call_id="live", guards=SimpleNamespace(pin_required=pin_required))
+        plan = SimpleNamespace(call_id="live", metadata={}, guards=SimpleNamespace(pin_required=pin_required))
         client = ControlPlaneClient("http://cp", "svc", transport=httpx.MockTransport(self._answer))
         connector_tools.install(self.session, Room(), client, plan, "call-token", lambda: "caller")
         names = [s["name"] if "name" in s else s["function"]["name"] for s in self.session.tools.schemas()]

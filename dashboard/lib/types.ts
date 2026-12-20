@@ -311,6 +311,22 @@ export interface Call {
   created_at: string;
 }
 
+/** A daily limit that stops a call. */
+export interface LimitReached {
+  meter: "calls" | "minutes" | "usd";
+  used: number;
+  limit: number;
+  resets_at: string;
+}
+
+/** Why a call was not made, or will not be. The codes have words under `b6.reasons`. */
+export interface Why {
+  kind: "put_off" | "waiting" | "refused" | "failed";
+  codes: string[];
+  retry_at: string | null;
+  limits: LimitReached[];
+}
+
 export interface TranscriptEntry {
   speaker: "agent" | "user" | "system" | "tool";
   text: string;
@@ -332,6 +348,7 @@ export interface CallDetail extends Call {
   extracted: Record<string, unknown>;
   variables: Record<string, unknown>;
   recording_path: string | null;
+  why: Why | null;
 }
 
 export interface CallMetrics {
@@ -477,8 +494,7 @@ export interface UsageMeter {
 }
 
 /**
- * `GET /usage` (§12). The endpoint is not built yet; this is the shape the
- * usage page needs from the caps in §6.7. The day is the IST calendar day the
+ * `GET /usage` (§12), the caps in §6.7. The day is the IST calendar day the
  * ledger counts.
  */
 export interface Usage {
@@ -492,6 +508,8 @@ export interface Usage {
     calls: UsageMeter;
     minutes: UsageMeter;
     usd: UsageMeter;
+    /** Meters that leave no room for another call today. */
+    reached: LimitReached["meter"][];
   }>;
 }
 

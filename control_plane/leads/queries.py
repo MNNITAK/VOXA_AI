@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.db.models import Call, CallBrief, Contact, Event, Lead, LeadScoreHistory
@@ -98,14 +98,11 @@ async def timeline(session: AsyncSession, lead: Lead) -> list[TimelineItem]:
     """
     items: list[TimelineItem] = []
 
-    demo = select(CallBrief.id).where(CallBrief.self_demo.is_(True), CallBrief.contact_id == lead.contact_id)
     spoken = select(Call).where(Call.contact_id == lead.contact_id, Call.redacted.is_(False))
     if lead.is_demo:
-        spoken = spoken.where(Call.brief_id.in_(demo))
+        spoken = spoken.where(calls.demo_calls())
     else:
-        spoken = spoken.where(
-            Call.principal != Principal.USER, or_(Call.brief_id.is_(None), Call.brief_id.not_in(demo))
-        )
+        spoken = spoken.where(Call.principal != Principal.USER, not_(calls.demo_calls()))
     for call in (await session.execute(spoken.order_by(Call.created_at.desc()).limit(_TIMELINE))).scalars():
         outcome = str(call.outcome or "unknown")
         items.append(

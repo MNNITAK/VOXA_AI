@@ -206,6 +206,13 @@ _E164 = re.compile(r"\+[1-9][0-9]{6,14}")
 _INDIAN = re.compile(r"\+91[2-9][0-9]{9}")
 
 
+#: Used up until the ledger's next day, which starts at midnight in India.
+DAILY_LIMITS = frozenset({
+    ReasonCode.GLOBAL_POOL_EXHAUSTED, ReasonCode.USER_CAP_CALLS, ReasonCode.USER_CAP_MINUTES,
+    ReasonCode.USER_CAP_USD, ReasonCode.USER_CAP_TARGETS, ReasonCode.SELF_CAP,
+})
+
+
 @dataclass
 class _Findings:
     """The checks of one decision, in order."""
@@ -463,7 +470,7 @@ async def _run_checks(session: AsyncSession, req: DialRequest, found: _Findings,
         found.skip("agent", "scripted call")
     elif preview and req.agent_id is None:
         found.skip("agent", "not asked")
-    elif await _agent_ready(session, req.agent_id):
+    elif await _agent_ready(session, req.agent_id, may_be_off=to_self and req.kind == "scheduled_intent"):
         found.ok("agent")
     else:
         found.block("agent", ReasonCode.AGENT_NOT_READY)
@@ -494,9 +501,10 @@ async def _check_request(session: AsyncSession, req: DialRequest) -> None:
         raise ValueError("the call is to another number")
 
 
-async def _agent_ready(session: AsyncSession, agent_id: str | None) -> bool:
+async def _agent_ready(session: AsyncSession, agent_id: str | None, *, may_be_off: bool) -> bool:
+    """``may_be_off``: its owner tries it on their own phone before they switch it on."""
     agent = await get_scoped(session, Agent, agent_id) if agent_id else None
-    if agent is None or not agent.is_active:
+    if agent is None or not (agent.is_active or may_be_off):
         return False
     return bool((await agent_readiness(session, agent.config or {}))["ready"])
 
@@ -1099,6 +1107,7 @@ async def transfer_failed(session: AsyncSession, call: Call, audit_id: int, *, e
 
 
 __all__ = [
+    "DAILY_LIMITS",
     "GATE_VERSION",
     "Decision",
     "DecisionKind",

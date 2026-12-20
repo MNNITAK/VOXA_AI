@@ -49,7 +49,7 @@ export function BuilderForm({
   onDraft,
 }: {
   templates: BuilderTemplate[];
-  onDraft: (draft: Draft) => void;
+  onDraft: (draft: Draft, answers: WizardAnswers) => void;
 }) {
   const t = useTranslations("b2");
   const ownerLanguage = useOwnerLanguage();
@@ -103,7 +103,7 @@ export function BuilderForm({
       owner_language: ownerLanguage,
     };
     try {
-      onDraft(await builder.draft(answers));
+      onDraft(await builder.draft(answers), answers);
     } catch (cause) {
       setError(
         cause instanceof ApiError && cause.status === 429

@@ -193,5 +193,11 @@
     "build": "Save and talk to it",
     "loadFailed": "This could not be loaded",
     "retry": "Try again"
+  },
+  "fallback": {
+    "title": "No AI wrote this draft",
+    "again": "Write it with AI again",
+    "replaces": "This replaces the draft below, with your changes to it.",
+    "still": "The AI is still not available."
   }
 }

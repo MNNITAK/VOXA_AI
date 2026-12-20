@@ -129,7 +129,7 @@ SOFT_REFERENCES: dict[str, dict[str, str]] = {
     "tasks": {"user_id": "users", "call_id": "calls", "remind_brief_id": "call_briefs"},
     "tool_policies": {"user_id": "users"},
     "user_phones": {"user_id": "users"},
-    "user_profile": {"personal_agent_id": "agents", "escalation_phone_id": "user_phones"},
+    "user_profile": {"personal_agent_id": "agents", "inbound_agent_id": "agents", "escalation_phone_id": "user_phones"},
 }
 
 

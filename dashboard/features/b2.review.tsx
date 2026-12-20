@@ -3,9 +3,13 @@
 /** B2: the parts of an agent worth reading before anybody calls it. The rest is in the full editor. */
 
 import { useTranslations } from "next-intl";
+import { useState } from "react";
 
-import { Badge, Field, Input, Textarea } from "@/components/ui";
+import { Badge, Button, Field, Input, Textarea } from "@/components/ui";
+import { ApiError } from "@/lib/api";
 import type { AgentConfig } from "@/lib/types";
+
+import { builder, type Draft, type WizardAnswers } from "./b2.api";
 
 export function AgentReview({
   config,
@@ -82,6 +86,49 @@ export function DraftNotes({ notes }: { notes: string[] }) {
           <li key={note}>{note}</li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** The standard script instead of one written for the business: says so, and tries again. */
+export function FallbackNotice({
+  draft,
+  answers,
+  onDraft,
+}: {
+  draft: Draft;
+  answers: WizardAnswers | null;
+  onDraft: (draft: Draft) => void;
+}) {
+  const t = useTranslations("b2");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!draft.fallback || !answers) return null;
+  const again = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await builder.draft(answers);
+      // Another standard script is no reason to lose what was edited.
+      if (next.fallback) setError(t("fallback.still"));
+      else onDraft(next);
+    } catch (cause) {
+      setError(cause instanceof ApiError && cause.status === 429 ? t("form.limit") : t("form.failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="rounded-xl border border-[rgba(248,113,113,0.3)] bg-[var(--danger-soft)] p-4">
+      <p className="text-sm font-medium">{t("fallback.title")}</p>
+      <p className="mt-1 text-sm text-[var(--text-muted)]">{draft.notes[0]}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button loading={busy} onClick={() => void again()}>
+          {t("fallback.again")}
+        </Button>
+        <p className="text-xs text-[var(--text-dim)]">{t("fallback.replaces")}</p>
+      </div>
+      {error && <p role="alert" className="mt-2 text-sm text-[var(--danger)]">{error}</p>}
     </div>
   );
 }

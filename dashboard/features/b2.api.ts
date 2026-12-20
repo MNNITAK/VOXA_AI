@@ -40,6 +40,8 @@ export interface Draft {
   config: AgentConfig;
   notes: string[];
   drafts_left_today: number;
+  /** Why this is the standard script; null when the AI wrote it. */
+  fallback: "platform_limit" | "your_limit" | "unavailable" | null;
 }
 
 export interface QualityCheck {

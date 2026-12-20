@@ -93,6 +93,8 @@ into this file: put them on the server (`~/voxa_ai/.env`) or in the dashboard va
       is kept for wake-ups, so 50 people waking at 07:00 need 100 channels.
 - [ ] **Have the AI disclosure read by native speakers** before calling in a language other than
       English or Hindi: `control_plane/briefs/wording.py`, two sentences per language.
+- [ ] **Have `ANSWERING` in `control_plane/briefs/wording.py` read by native speakers:** how an agent
+      that is called says it is an AI.
 - [ ] **Have the openings of reminder, wake-up and daily calls read by native speakers.** Same file
       (`_REMINDER`, `_WAKEUP`, `_MORNING`, `_EVENING`), one or two sentences each: Bengali, Gujarati,
       Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu, and a look at the Hindi. Only people who
