@@ -113,7 +113,7 @@ class ConsentDesk:
         return "It is recorded. Tell the caller that we noted they agree to calls from Voxa again."
 
 
-async def _report_disclosure(client: ControlPlaneClient, call_id: str, call_token: str) -> None:
+async def report_disclosure(client: ControlPlaneClient, call_id: str, call_token: str) -> None:
     for delay in (*RETRY_DELAYS_S, None):
         try:
             await client.post_private(f"/calls/{call_id}/disclosure-completed", call_token, {})
@@ -158,6 +158,6 @@ def install(
 
     async def on_event(event: Event) -> None:
         if event.type == EventType.DISCLOSURE_COMPLETED:
-            await _report_disclosure(client, plan.call_id, call_token)
+            await report_disclosure(client, plan.call_id, call_token)
 
     session.events.subscribe(None, on_event)

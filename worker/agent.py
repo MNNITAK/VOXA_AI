@@ -42,7 +42,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import compliance, connector_tools
+from worker import compliance, connector_tools, scripted
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
 from worker.heartbeat import start_heartbeat
@@ -91,6 +91,8 @@ _UNSUPPORTED = ("mode", "guards", "tools", "transfer_targets")
 
 
 def _check_supported(plan: CallPlan) -> None:
+    if plan.mode == "scripted_tts" and plan.script_ciphertext:
+        plan = plan.model_copy(update={"mode": "conversational"})  # worker/scripted.py
     try:
         guards.for_plan(plan.guards)
     except ValueError as exc:
@@ -237,8 +239,17 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         EnvCredentialResolver(),
     )
 
-    # -- monitoring --------------------------------------------------------
     delivery = Delivery(control_plane_url, settings.service_token, settings.worker_spool_dir)
+    if plan.mode == "scripted_tts":
+        await scripted.run(
+            ctx.room, plan, call_token, config, resolver, client=client, delivery=delivery,
+            service_token=settings.service_token, hang_up=lambda: _delete_room(lkapi, ctx.room.name),
+        )
+        with contextlib.suppress(Exception):
+            await lkapi.aclose()
+        return
+
+    # -- monitoring --------------------------------------------------------
     line = Line(ctx.room, delivery, call_id, call_token, dialled=plan.direction == "outbound")
     line.start()
     reporter = MonitorReporter(

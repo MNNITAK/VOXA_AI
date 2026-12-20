@@ -27,6 +27,7 @@ from core.engine.guards import PriceLine  # noqa: E402
 from core.nlp.numbers import amounts  # noqa: E402
 from core.sim import HangUp, Say, ScriptedAgent, ScriptedCaller, SimCall, run_virtual, sim_agent_config  # noqa: E402
 from tests.calls import park_other_dials  # noqa: E402
+from tests.compliance_world import clean_slate  # noqa: E402
 from tests.db import system_session  # noqa: E402
 from tests.events import quiet  # noqa: E402, F401
 from tests.gate import open_the_gate  # noqa: E402
@@ -298,6 +299,8 @@ def test_a_card_number_is_not_kept():
 async def gate(me, monkeypatch):  # noqa: F811
     await open_the_gate(monkeypatch, me.workspace_id, did=phone())
     await park_other_dials()
+    yield
+    await clean_slate()  # fifty calls are enough to trip the spike breaker of later tests
 
 
 async def converse(plan, replies, said, analysis=None):

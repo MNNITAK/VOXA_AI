@@ -62,15 +62,16 @@ async def test_a_plan_offers_only_what_the_person_on_the_call_may_use():
     chosen = AgentConfig(name="A", third_party_tools=["weather.forecast", "telegram.send_message"])
     stranger = await _compiled(person, chosen, principal="third_party")
     assert [c["name"] for c in stranger] == ["weather.forecast"]
-    assert await _compiled(await new_person()) == []
+    assert await _compiled(await new_person(), principal="unknown") == []
 
 
 async def test_every_connector_tool_outlasts_a_confirmation():
     """A model that repeats the tool instead of calling confirm_action makes it check and send."""
     person = await new_person()
     await add_account(person, "telegram", auth_kind="link_code", credentials={"chat_id": 1})
-    (tool, _) = await _compiled(person)
-    assert tool["timeout_ms"] / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S
+    tools = [c for c in await _compiled(person) if c["kind"] == "connector"]
+    assert "telegram.send_message" in {c["name"] for c in tools}
+    assert all(c["timeout_ms"] / 1000 > QUICK_TIMEOUT_S + TOOL_TIMEOUT_S for c in tools)
 
 
 async def test_an_agent_offers_sheet_rows_to_others_only_if_it_was_allowed_to():

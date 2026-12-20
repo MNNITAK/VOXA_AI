@@ -777,6 +777,7 @@ SYSTEM_SCOPE_USERS = {
     "control_plane/services/plans.py": "whether the workspace's owner is an admin",
     "control_plane/services/routing.py": "whose phone is calling is not known before it is found",
     "control_plane/services/selftest.py": "heartbeats and the route of a call belong to the platform",
+    "control_plane/verification/service.py": "a phone number that another account has verified or claims",
     "scripts/check_call.py": "operator tool",
     "scripts/claim_default_workspace.py": "operator tool",
     "scripts/make_admin.py": "operator tool",

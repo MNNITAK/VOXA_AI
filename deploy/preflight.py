@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check the server's .env and the resolved compose files before a deploy.
 
-    python3 deploy/preflight.py [--first]
+    python3 deploy/preflight.py
 
 Standard library only: it runs on the host. Prints names and problems, never a
-secret's value. ``--first`` adds what only the first deploy needs.
+secret's value.
 """
 
 from __future__ import annotations
@@ -27,8 +27,10 @@ REQUIRED = {
     "POSTGRES_PASSWORD": "new value",
     "DATABASE_URL": "postgresql+asyncpg://voxa_app:<password>@postgres:5432/voiceos",
     "MIGRATE_DATABASE_URL": "postgresql+asyncpg://voxa_owner:<password>@postgres:5432/voiceos",
-    "SERVICE_TOKEN": "new value",
+    "SERVICE_TOKEN": "new value; without it the worker gets no calls and no phone can be verified",
     "PROXY_SECRET": "new value",
+    "SHARED_DID": "the shared number exactly as stored, e.g. +9180...; "
+    "without it verification calls, reminders and wake-ups do not ring",
     "AUTH_ISSUER": "Clerk's Frontend API URL, https://...",
     "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_...",
     "CLERK_SECRET_KEY": "sk_...",
@@ -53,7 +55,7 @@ def read_env(text: str) -> dict[str, str]:
     return values
 
 
-def env_problems(env: dict[str, str], *, first: bool = False) -> list[str]:
+def env_problems(env: dict[str, str]) -> list[str]:
     problems = [f"{name} is missing ({hint})" for name, hint in REQUIRED.items() if not env.get(name)]
 
     def bad(name: str, pattern: re.Pattern[str] | str, message: str) -> None:
@@ -85,8 +87,6 @@ def env_problems(env: dict[str, str], *, first: bool = False) -> list[str]:
         problems.append("API_KEY must be deleted: browsers were given it. Do not reuse its value")
     if env.get("COMPOSE_FILE") != "docker-compose.yml:docker-compose.prod.yml":
         problems.append("COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml is missing")
-    if first and not env.get("SHARED_DID"):
-        problems.append("SHARED_DID is missing (the shared number exactly as stored, e.g. +9180...)")
     return problems
 
 
@@ -144,7 +144,7 @@ def main() -> int:
         print("ERROR: there is no .env; see docs/DEPLOY.md", file=sys.stderr)
         return 1
     env = read_env((ROOT / ".env").read_text())
-    problems = env_problems(env, first="--first" in sys.argv[1:])
+    problems = env_problems(env)
     # Compose would only repeat what is missing, at length.
     problems += host_problems(env.get("DOMAIN", "")) + ([] if problems else resolved_problems())
     for problem in problems:

@@ -1,13 +1,23 @@
-"""P1 in the background: what it runs and emits. Filled in with the feature."""
+"""P1 in the background: what it runs and emits."""
 
 from __future__ import annotations
 
+from control_plane.events.types import EventType
+from control_plane.jobs import ClaimedJob
 from control_plane.jobs.features import Feature
+from control_plane.verification import service as verification
+from core.utils.clock import system_clock
 
-#: Payload ``{"note_id"}``; key ``tenant_key(f"note.embed:{note_id}:{updated_at}")``.
-#: Enqueued by whatever writes a note. Runs again are harmless.
-NOTE_EMBED_JOB = "note.embed"
-#: Payload ``{}``; key ``tenant_key("bootstrap")``. The assistant's sample content (§2.2).
-SEED_JOB = "personal.seed"
 
-FEATURE = Feature("P1")
+async def _claims_due(_job: ClaimedJob) -> None:
+    await verification.complete_claims(now=system_clock.now())
+
+
+FEATURE = Feature(
+    "P1",
+    jobs={verification.CLAIM_JOB: _claims_due},
+    emits=frozenset({
+        EventType.NOTE_CREATED, EventType.TASK_COMPLETED, EventType.PHONE_VERIFIED,
+        EventType.PHONE_CLAIM_REQUESTED,
+    }),
+)
