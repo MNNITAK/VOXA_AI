@@ -42,5 +42,26 @@
     "confirm": "Anyone who knows the number can then talk to this agent, at your cost up to the limits. Continue?",
     "started": "Anyone may call this agent now",
     "stopped": "Only users are answered again"
+  },
+  "limits": {
+    "today": "{what}, used today:",
+    "meters": {
+      "calls": "Calls",
+      "minutes": "Minutes",
+      "usd": "Spending"
+    },
+    "used": "{meter}: {used} of {limit} used today. It starts again {time}.",
+    "reached": "{what}: today's limit is reached ({meters}). New calls are not made until {time}.",
+    "details": "See your limits"
+  },
+  "off": {
+    "note": "This agent is switched off. It can call only your own verified phone, so you can try it.",
+    "noWeb": "This agent is switched off, so it cannot talk here yet.",
+    "activate": "Activate",
+    "activated": "Agent activated"
+  },
+  "assistant": {
+    "deactivate": "This is your personal assistant. While it is off, it does not answer when you call the Voxa number, and your reminder and wake-up calls are not made. Deactivate it anyway?",
+    "noDelete": "This is your personal assistant. It answers your calls and makes your reminders, so it cannot be deleted."
   }
 }

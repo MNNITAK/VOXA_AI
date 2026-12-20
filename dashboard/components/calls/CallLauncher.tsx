@@ -13,6 +13,8 @@ import { FileUp, PhoneCall, RotateCcw, Users } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { ActivateButton } from "@/components/agents/ActivateButton";
+import { UsageToday, WhyBox } from "@/components/calls/Limits";
 import { BetaNumberNotice, isForeign } from "@/components/BetaNumberNotice";
 import {
   Badge,
@@ -28,7 +30,7 @@ import {
 } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useTimeZone, zoneLabel } from "@/lib/timezone";
-import type { Agent } from "@/lib/types";
+import type { Agent, Why } from "@/lib/types";
 
 type Mode = "single" | "batch" | "csv" | "retry";
 
@@ -54,6 +56,7 @@ export function CallLauncher({
 }) {
   const toast = useToast();
   const beta = useTranslations("beta");
+  const b8 = useTranslations("b8");
   const times = useTranslations("time");
   const zone = useTimeZone();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -62,6 +65,8 @@ export function CallLauncher({
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState(defaultAgentId ?? "");
   const [busy, setBusy] = useState(false);
+  /** Why the call just asked for is not made (yet). */
+  const [why, setWhy] = useState<Why | null>(null);
 
   const [phone, setPhone] = useState("");
   const [scheduledAt, setScheduledAt] = useState("");
@@ -75,9 +80,10 @@ export function CallLauncher({
     api.agents
       .list()
       .then((list) => {
-        const active = list.filter((a) => a.is_active);
-        setAgents(active);
-        if (!agentId && active.length) setAgentId(defaultAgentId ?? active[0].id);
+        // One that is off can still call its owner's phone, to be tried.
+        const first = list.find((a) => a.is_active) ?? list[0];
+        setAgents(list);
+        if (!agentId && first) setAgentId(defaultAgentId ?? first.id);
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -101,6 +107,7 @@ export function CallLauncher({
       return;
     }
     setBusy(true);
+    setWhy(null);
     try {
       const call = await api.calls.create({
         agent_id: agentId,
@@ -108,7 +115,11 @@ export function CallLauncher({
         variables: parseVariables(),
         scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
       });
-      if (call.status === "failed") {
+      if (call.why) {
+        // It is on record, and its page says the same.
+        setWhy(call.why);
+        onLaunched();
+      } else if (call.status === "failed") {
         toast(call.error ?? "Call could not be placed.", "danger");
       } else {
         toast(scheduledAt ? "Call scheduled." : `Dialing ${call.phone_number}…`, "ok");
@@ -207,9 +218,9 @@ export function CallLauncher({
         onChange={setAgentId}
         options={agents.map((a) => ({
           value: a.id,
-          label: `${a.name} · ${a.config?.language?.output_language ?? ""}`,
+          label: `${a.name} · ${a.config?.language?.output_language ?? ""}${a.is_active ? "" : " · off"}`,
         }))}
-        placeholder={agents.length ? "Choose an agent" : "No active agents"}
+        placeholder={agents.length ? "Choose an agent" : "No agents"}
       />
     </Field>
   );
@@ -273,6 +284,18 @@ export function CallLauncher({
             { id: "retry", label: "Retry failed" },
           ]}
         />
+
+        <UsageToday refresh={why} />
+        {why && mode === "single" && <WhyBox why={why} />}
+        {selectedAgent && !selectedAgent.is_active && mode !== "retry" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--warn)]">
+            <p>{b8("off.note")}</p>
+            <ActivateButton
+              agent={selectedAgent}
+              onActivated={(next) => setAgents((all) => all.map((a) => (a.id === next.id ? next : a)))}
+            />
+          </div>
+        )}
 
         {mode !== "retry" && <BetaNumberNotice />}
 

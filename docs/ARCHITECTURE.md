@@ -443,7 +443,7 @@ This only proposes. Each brief is then decided in its own transaction, inside `w
 - **The reserve holds only if everybody asks.** `metering/lines.py` `take_line()` is the check for calls that are not dialled. It takes the global lock; `costguard` calls it for browser and inbound calls, and refuses when only reserved lines are left. New ways in must go through it too, before they lock a row; `personal=True` only for a caller who has proved to be the user.
 1. `can_dial()` takes advisory locks in a fixed order: `global` → `ws:{id}` → `phone:{e164}`. It counts caps under those locks. A per-call metered spend reservation is written to the ledger (`source_kind='call'`, estimated amount).
 2. Outcomes:
-   - **defer** → `next_attempt_at = retry_at`. A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
+   - **defer** → `next_attempt_at = retry_at`; a daily limit fails a brief without a window instead (§6.7). A brief without `expires_at` that limits have put off for 8 days fails with the gate's reason.
    - **block** → `failed`.
    - **allow** → insert `brief_attempts(state='claimed', permit_nonce, lease 90 s)`, insert the `calls` row (`dialing`), set brief `status='dialing'`. COMMIT.
 3. `fire_now(brief_id)` (call-now, call-me, run-now) runs the **same** function, so it takes the same locks. It skips the brief's schedule and window, never the gate, and answers `dialing`, `deferred`, `failed`, `full` or `skipped`.
@@ -646,6 +646,9 @@ Total $1.10 a day, for a phone balance of about Rs 475. **Lifetime cap:** $4.50 
 - **Who is charged:** a tenant `Scope` is charged itself. A `SystemScope` is charged to the `platform` workspace and may use only the `platform` pool; work for a tenant must enter `with_scope(ws)` first.
 - Direct use of provider chains outside `metering/` and the worker is banned (import-linter).
 - Embeddings are local and counted in units, not USD.
+
+**Daily limits and other calls.** A call that a limit of the day stops (`gate.DAILY_LIMITS`) never moves to midnight, when the limits start again. One with a `schedule.window` waits for the next day's window; any other fails with the limit as its reason, and its owner gets a notice (not for lists and campaigns, which get the one a day of `usage.cap_reached`).
+`briefs/why.py` says why a call was or will be stopped, with used, limit and reset time: `why` of `POST /calls`, `GET /calls/{id}`, of every brief route that answers with one brief, and of list entries. Before the first try it asks `preview_dial` for the planned moment.
 
 **Personal kinds.** When `wakeup` / `reminder` hit a cap or pause, the brief is **not** deferred: it fails with an immediate Telegram/email notice ("Your 07:00 wake-up could not be placed: <reason>"). Self calls draw from their own pool, so third-party spending never starves alarms.
 
@@ -867,7 +870,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
   - The pages that predate this list keep a place in it: Contacts, Campaigns and Voices under Business; Logs and System settings under Admin.
 - `lib/nav.ts` is the single source for the menu. Pages that are not built are not in the menu and answer 404. To ship one, add `app/<href>/page.tsx` and its id to `pages` in `features/<id>.ts` (§15.3), or set its status to `existing`.
 - The menu shows Admin when `GET /me` says `is_platform_admin`. Everyone else gets a notice on admin pages, which then send no request. The platform supplies provider keys, so other users see no provider setup. The API enforces access either way.
-- `GET /me` is `Me` in `dashboard/lib/types.ts`. `GET /usage` is not built; `Usage` there is the shape the page expects.
+- `GET /me` is `Me` in `dashboard/lib/types.ts`, `GET /usage` is `Usage`. Its `reached` names the meters that leave no room for another call.
 - i18n with next-intl (en, hi). The language is a cookie (`voxa-locale`), not part of the URL. Both languages in `dashboard/messages/` must have the same keys; a feature's texts are in `messages/features/`; the type check enforces it.
 - Times are shown and entered in the browser's time zone. Every API request carries it as `X-Timezone`; a new workspace takes its `timezone` from that header.
 - A person signed in without an account (403 `signup_closed`, 429 `signup_limit`) gets a screen that says why, instead of the shell.
@@ -1051,17 +1054,17 @@ All routes are under `/api/v1` except `/internal`.
 | compliance | `GET/POST/DELETE /compliance/dnc` U (workspace entries); `GET /compliance/audit`, `/compliance/consents` U; `POST /compliance/check` U; `GET /usage` U |
 | connectors | `GET /connectors` U; `POST /connectors/{id}/connect` U; `GET /connectors/{id}/oauth/start` U; `POST /connectors/oauth/complete` U (state + cookie); `POST /connectors/{id}/test` U; `DELETE /connectors/{id}/accounts/{acc}` U; `GET/PUT /tool-policies` U; `GET /tool-audit` U |
 | webhooks | CRUD `/webhooks` U; `GET /webhooks/event-types` U; `POST /webhooks/{id}/test` U; `GET /webhooks/{id}/deliveries` U; `POST /webhooks/deliveries/{id}/redeliver` U; `GET /events` U; `GET /admin/events` A **(built)** |
-| personal | `GET/PUT /personal/profile` U; `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/overnight`, `POST /personal/overnight/{id}/start\|stop`, `POST /personal/overnight/items/{id}/allow\|dismiss` U (P4); `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); `POST /personal/telegram/link` U |
+| personal | `GET/PUT /personal/profile` U; `GET/PUT /personal/inbound` U (§10); `POST /personal/phones` U; `POST /personal/phones/{id}/verify\|confirm` U; `POST /personal/phones/{id}/release\|block-claim` U; `DELETE /personal/phones/{id}` U; `PUT /personal/pin` U; `POST /personal/pin/reset` U; CRUD notes/tasks U; `GET/POST /personal/overnight`, `POST /personal/overnight/{id}/start\|stop`, `POST /personal/overnight/items/{id}/allow\|dismiss` U (P4); `GET/POST /personal/reminders`, `DELETE /personal/reminders/{id}` U (P3); `POST /personal/call-me` U (F8); `POST /personal/telegram/link` U |
 | leads | `GET /leads` U; `GET/PATCH /leads/{id}` U; `POST /leads/{id}/mark-lost` U; `GET /leads/{id}/scores\|timeline` U; `GET /leads/export`, `POST /leads/import` U; `GET/PUT /leads/policy` U (B3). `POST /leads/{id}/call-now\|schedule` U (B4) **(built)** |
 | intent calls | `GET/POST /intent-batches` U; `GET /intent-batches/{id}`, `POST /intent-batches/{id}/entries\|start\|cancel\|rerun-failed` U; `GET/PUT /intent-batches/entries/{id}` U; `POST /intent-batches/import`, `GET /intent-batches/template` U (B6). Single entries: `/briefs/{id}/…` |
 | knowledge | `GET /knowledge/sources` U; `POST /knowledge/sources/file\|url\|faq` U; `GET/DELETE /knowledge/sources/{id}`, `POST …/refresh` U; `POST /knowledge/search` U; `GET/PUT /knowledge/fact-sheets/{agent_id}`, `POST …/draft` U (B1) |
 | builder | `GET /builder/templates`, `/builder/personas` U; `POST /builder/draft` U; `GET/POST /builder/quality-checks` U; `GET /builder/quality-checks/{id}`, `POST …/cancel` U (B2) |
-| numbers | `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
+| numbers | `GET/PUT/DELETE /admin/open-line` A (§10); `GET /numbers` U (own); `PATCH /numbers/{id}` U (routing); `GET /numbers/{id}/selftest` U, `GET /admin/numbers/{id}/selftest` A |
 | monitor | `POST /monitor/tickets` U; WS stream (workspace-filtered); `GET /monitor/active` U |
 | analytics | U |
 | admin | `GET /admin/users`; `PATCH /admin/workspaces/{id}` (trust, caps); CRUD `/admin/numbers` (assign DID, `registered_at`, `registration_ref`, outbound trunk); `GET/PUT /admin/pools`; `POST /admin/dialing/pause\|resume`; `GET/POST/DELETE /admin/platform-dnc`; `POST /admin/dnd/import`; `/admin/credentials*`; `/admin/providers*`; `GET /admin/health` — all A |
 | hooks | `POST /hooks/razorpay/{hook_id}` H; `POST /hooks/telegram` H |
-| internal | `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/reconsent` S†; `POST /internal/v1/worker/heartbeat` S |
+| internal | `POST /internal/v1/calls/{id}/assistant` S† (the star key, §10); `GET /internal/v1/credentials` S; `GET /internal/v1/calls/{id}/plan` S†; `POST /internal/v1/numbers/inbound/resolve` S; WS `/internal/v1/monitor/ingest` S; `POST /internal/v1/calls/{id}/started\|not-answered\|heartbeat\|ended\|disclosure-completed` S† (`plan` answers 409 once the call is over and 404 without a plan; `ended` 200 `recorded`/`duplicate` after the commit); `POST /internal/v1/calls/{id}/vad/chunks` S†; `POST /internal/v1/tools/execute` S†; `POST /internal/v1/tools/confirm` S†; `POST /internal/v1/calls/{id}/pin` S†; `POST /internal/v1/calls/{id}/transfer` S†; `POST /internal/v1/optout` S†; `POST /internal/v1/reconsent` S†; `POST /internal/v1/worker/heartbeat` S |
 
 ---
 

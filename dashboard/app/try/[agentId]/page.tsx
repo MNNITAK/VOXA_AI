@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { use, useEffect, useState } from "react";
 
+import { ActivateButton } from "@/components/agents/ActivateButton";
 import { CallPanel } from "@/components/voice/CallPanel";
 import { Button, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -25,6 +26,7 @@ export default function TryAgentPage({
 }) {
   const { agentId } = use(params);
   const t = useTranslations("common");
+  const b8 = useTranslations("b8");
   const [agent, setAgent] = useState<Agent | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -85,7 +87,14 @@ export default function TryAgentPage({
       </header>
 
       <section className="flex flex-1 items-center justify-center py-10">
-        <CallPanel agentId={agentId} agentName={agent?.name} />
+        {agent && !agent.is_active ? (
+          <div className="space-y-4 text-center">
+            <p className="text-sm text-[var(--text-muted)]">{b8("off.noWeb")}</p>
+            <ActivateButton agent={agent} onActivated={setAgent} />
+          </div>
+        ) : (
+          <CallPanel agentId={agentId} agentName={agent?.name} />
+        )}
       </section>
     </main>
   );

@@ -15,10 +15,10 @@ import { Suspense, useState } from "react";
 
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, Button, ButtonLink, Card, CardHeader, ErrorState, Skeleton, useToast } from "@/components/ui";
-import { builder, useSaveDraft, type Draft } from "@/features/b2.api";
+import { builder, useSaveDraft, type Draft, type WizardAnswers } from "@/features/b2.api";
 import { QualityCheckPanel } from "@/features/b2.check";
 import { BuilderForm } from "@/features/b2.form";
-import { AgentReview, DraftNotes } from "@/features/b2.review";
+import { AgentReview, DraftNotes, FallbackNotice } from "@/features/b2.review";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import type { Agent } from "@/lib/types";
@@ -42,6 +42,7 @@ function NewAgent() {
   const toast = useToast();
   const { data: templates, loading, error, reload } = useAsync(() => builder.templates(), []);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [answers, setAnswers] = useState<WizardAnswers | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const saveDraft = useSaveDraft(false);
@@ -78,7 +79,8 @@ function NewAgent() {
             <Card>
               <BuilderForm
                 templates={templates}
-                onDraft={(next) => {
+                onDraft={(next, given) => {
+                  setAnswers(given);
                   setDraft(next);
                   setReviewing(true);
                 }}
@@ -94,7 +96,8 @@ function NewAgent() {
               >
                 <ArrowLeft className="h-3 w-3" /> {t("page.back")}
               </button>
-              <DraftNotes notes={draft.notes} />
+              <FallbackNotice draft={draft} answers={answers} onDraft={setDraft} />
+              <DraftNotes notes={draft.fallback ? draft.notes.slice(1) : draft.notes} />
               <Card>
                 <AgentReview config={draft.config} onChange={(config) => setDraft({ ...draft, config })} />
                 <div className="mt-5 flex items-center justify-between gap-4 border-t border-[var(--border)] pt-4">

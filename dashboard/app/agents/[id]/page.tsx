@@ -2,16 +2,21 @@
 
 import { ArrowLeft, Mic, PhoneCall, Power } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { AgentEditor } from "@/components/agents/AgentEditor";
 import { AgentCalls } from "@/components/agents/WhoAnswers";
+import { UsageToday } from "@/components/calls/Limits";
 import { PageHeader } from "@/components/layout/Shell";
 import { Badge, Button, ButtonLink, Card, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useSession } from "@/lib/session";
 import type { Agent, AgentConfig } from "@/lib/types";
 
 export default function EditAgentPage() {
+  const t = useTranslations("b8");
+  const { me } = useSession();
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const toast = useToast();
@@ -42,6 +47,7 @@ export default function EditAgentPage() {
 
   const toggleActive = async () => {
     if (!agent) return;
+    if (agent.is_active && agent.id === me?.personal_agent_id && !confirm(t("assistant.deactivate"))) return;
     try {
       const updated = await api.agents.update(agent.id, { is_active: !agent.is_active });
       setAgent(updated);
@@ -98,6 +104,8 @@ export default function EditAgentPage() {
         }
       />
 
+      {!agent.is_active && <p className="mb-4 text-sm text-[var(--warn)]">{t("off.note")}</p>}
+      <UsageToday className="mb-4" />
       <AgentCalls agentId={agent.id} />
 
       <AgentEditor
