@@ -1,5 +1,7 @@
 # Voice OS
 
+**Live:** [voxa.voidcraft.work](https://voxa.voidcraft.work) (beta: sign in with Google)
+
 A self-hosted AI phone agent that answers your calls **and keeps the CRM** —
 the orchestration layer a product like Vapi sells, running on your own
 infrastructure with your own provider accounts.
