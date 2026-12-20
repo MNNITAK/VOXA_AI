@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 
 from control_plane.compliance import costguard
 from control_plane.compliance.gate import Decision, DialRequest, can_dial
@@ -62,7 +62,10 @@ async def clean_slate() -> None:
             .values(state=AttemptState.ABANDONED).execution_options(synchronize_session=False)
         )
         await session.execute(
-            update(Call).where(Call.ended_at.is_(None)).values(ended_at=NOW, status="failed")
+            update(Call)
+            # Ended but still "in progress" holds a line too: a test may have written that.
+            .where(or_(Call.ended_at.is_(None), Call.status.in_(("dialing", "ringing", "in_progress"))))
+            .values(ended_at=NOW, status="failed")
             .execution_options(synchronize_session=False)
         )
 
