@@ -13,7 +13,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.api.schemas import CredentialIn, CredentialOut
+from control_plane.api.schemas import CredentialIn, CredentialOptionsIn, CredentialOut
 from control_plane.db.session import get_session
 from control_plane.services import credentials as service
 from core.providers import registry
@@ -35,25 +35,44 @@ async def upsert_credential(
 ) -> dict:
     provider = payload.provider.strip().lower()
 
-    known = any(info.id == provider for info in registry.catalogue())
-    if not known:
+    if not registry.classes_of_key(provider):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"'{provider}' is not a registered provider. "
-            f"Known: {', '.join(sorted({i.id for i in registry.catalogue()}))}",
+            f"Known: {', '.join(sorted({i.credential_id or i.id for i in registry.catalogue()}))}",
         )
+
+    try:
+        settings = service.clean_options(provider, payload.settings)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     await service.upsert(
         session,
         provider,
         payload.secret.strip(),
         label=payload.label,
-        settings=payload.settings,
+        settings=settings,
     )
     await session.flush()
 
     entries = await service.status(session)
     return next(e for e in entries if e["provider"] == provider)
+
+
+@router.put("/{provider}/options", response_model=CredentialOut)
+async def update_credential_options(
+    provider: str, payload: CredentialOptionsIn, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Change what is stored with a key, e.g. the prices of Azure deployments, without typing it again."""
+    provider = provider.lower()
+    try:
+        found = await service.update_options(session, provider, payload.settings)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if not found:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"no credential stored for '{provider}'")
+    return next(e for e in await service.status(session) if e["provider"] == provider)
 
 
 @router.post("/{provider}/verify")

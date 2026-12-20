@@ -44,6 +44,8 @@ class ControlPlaneError(Exception):
 
 class ControlPlaneClient:
     _credentials: tuple[float, str, dict[str, str]] | None = None
+    #: What is stored with the keys and is not secret, such as Azure's endpoint. Set with them.
+    provider_options: dict[str, dict[str, Any]] = {}
 
     def __init__(
         self,
@@ -65,7 +67,9 @@ class ControlPlaneClient:
         cached = ControlPlaneClient._credentials
         if cached and cached[1] == self.base_url and time.monotonic() - cached[0] < CREDENTIALS_TTL_S:
             return cached[2]
-        credentials = (await self._request("GET", "/credentials"))["credentials"]
+        body = await self._request("GET", "/credentials")
+        credentials = body["credentials"]
+        ControlPlaneClient.provider_options = body.get("options") or {}
         ControlPlaneClient._credentials = (time.monotonic(), self.base_url, credentials)
         return credentials
 

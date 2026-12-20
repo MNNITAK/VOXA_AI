@@ -1602,10 +1602,7 @@ class VoiceSession:
 
     def _model_for(self, provider: str) -> str | None:
         """The configured model id for whichever LLM link is serving."""
-        for link in self.config.llm.links:
-            if link.provider == provider:
-                return link.model
-        return None
+        return self.llm_chain.serving_model(provider)
 
     def _language_directive(self) -> str | None:
         """Nudge the model when the caller switched language mid-call.
@@ -1640,8 +1637,9 @@ class VoiceSession:
         provider_id = self.llm_chain.active_provider
         if provider_id:
             with contextlib.suppress(LookupError):
-                info = registry.get_class(Modality.LLM, provider_id).info
-                self.metrics.add_llm_cost(usage, info.pricing_for(turn.llm_model or None))
+                model = turn.llm_model or self._model_for(provider_id)
+                pricing = registry.price_of(Modality.LLM, provider_id, model, self.credentials)
+                self.metrics.add_llm_cost(usage, pricing)
 
     # ------------------------------------------------------------------ #
     #  Speech pipeline

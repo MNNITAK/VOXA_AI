@@ -43,7 +43,7 @@ def path_segment(value: object, *, what: str, provider: str) -> str:
     return str(value)
 
 
-def raise_for_status(provider: str, status: int, body: str) -> None:
+def raise_for_status(provider: str, status: int, body: str, retry_after: str | None = None) -> None:
     """Translate an HTTP status into the right :class:`ProviderError`.
 
     The distinction matters: 4xx (except 408/429) means *our* request was wrong,
@@ -60,7 +60,8 @@ def raise_for_status(provider: str, status: int, body: str) -> None:
             f"authentication rejected ({status}): {snippet}", provider=provider, status=status
         )
     if status == 429:
-        raise ProviderRateLimited(f"rate limited: {snippet}", provider=provider)
+        seconds = float(retry_after) if re.fullmatch(r"\d{1,6}(\.\d+)?", retry_after or "") else None
+        raise ProviderRateLimited(f"rate limited: {snippet}", provider=provider, retry_after_s=seconds)
     if status == 408:
         raise ProviderTimeout(f"upstream timeout: {snippet}", provider=provider, status=status)
     if 400 <= status < 500:
@@ -132,7 +133,7 @@ class HTTPClient:
         try:
             async with session.post(self._url(path), json=payload, headers=headers) as resp:
                 text = await resp.text()
-                raise_for_status(self.provider, resp.status, text)
+                raise_for_status(self.provider, resp.status, text, resp.headers.get("Retry-After"))
                 return await _parse_json(text, self.provider)
         except aiohttp.ClientError as exc:
             raise ProviderError(f"connection failed: {exc}", provider=self.provider) from exc
@@ -216,7 +217,9 @@ class HTTPClient:
         try:
             async with session.post(self._url(path), json=payload, headers=headers) as resp:
                 if resp.status >= 400:
-                    raise_for_status(self.provider, resp.status, await resp.text())
+                    raise_for_status(
+                        self.provider, resp.status, await resp.text(), resp.headers.get("Retry-After")
+                    )
                 async for raw in resp.content:
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line or line.startswith(":"):

@@ -89,6 +89,8 @@ class OpenAICompatibleLLM(LLMProvider):
             base_url=kwargs.get("base_url") or self.base_url,
             total_timeout_s=120.0,
         )
+        #: Tokens of the last streamed answer, if the provider said.
+        self.last_usage: Usage | None = None
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -121,6 +123,14 @@ class OpenAICompatibleLLM(LLMProvider):
             payload["stream_options"] = {"include_usage": True}
         payload.update(self.options.get("extra_body", {}))
         return payload
+
+    def _aside(self, chunk: dict[str, Any]) -> None:
+        """A chunk that is no part of the answer, such as the usage at the end."""
+        if usage := chunk.get("usage"):
+            self.last_usage = Usage(
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+            )
 
     async def generate(
         self,
@@ -179,6 +189,7 @@ class OpenAICompatibleLLM(LLMProvider):
         # Tool calls stream in fragments keyed by index; accumulate and emit
         # each one only once its arguments are complete.
         pending: dict[int, dict[str, str]] = {}
+        self.last_usage = None
 
         async for event in self._http.stream_sse(
             "/chat/completions",
@@ -194,6 +205,7 @@ class OpenAICompatibleLLM(LLMProvider):
 
             choices = chunk.get("choices") or []
             if not choices:
+                self._aside(chunk)
                 continue
 
             choice = choices[0]

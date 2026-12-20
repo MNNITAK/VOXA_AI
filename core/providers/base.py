@@ -266,6 +266,8 @@ class ProviderInfo:
     modality: Modality
     #: Env var names accepted as a bootstrap fallback for the credential.
     credential_keys: tuple[str, ...] = ()
+    #: Name of its key in the vault, where another service already uses ``id``.
+    credential_id: str = ""
     #: Model ids the dashboard offers. Free-text entry is still permitted.
     models: tuple[str, ...] = ()
     supports_streaming: bool = True
@@ -309,6 +311,22 @@ class BaseProvider(abc.ABC):
     """Common lifecycle for every provider adapter."""
 
     info: ProviderInfo
+    #: Options kept with the key, for the owner alone to set. Not secret; workers get them too.
+    stored_options: tuple[str, ...] = ()
+
+    @classmethod
+    def clean_options(cls, options: dict[str, Any]) -> dict[str, Any]:
+        """Options to store with the key. Raises ValueError, in words for the owner."""
+        return options
+
+    @classmethod
+    def models_of(cls, options: dict[str, Any]) -> list[str]:
+        return list(cls.info.models)
+
+    @classmethod
+    def price(cls, model: str | None, options: dict[str, Any]) -> Pricing:
+        """``options``: those stored with the key."""
+        return cls.info.pricing_for(model)
 
     def __init__(self, *, credential: str | None = None, model: str | None = None, **options: Any) -> None:
         self.credential = credential

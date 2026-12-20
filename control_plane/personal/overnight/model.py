@@ -69,6 +69,7 @@ _FINISH = {
 async def _ask(batch_id: str, messages: list[dict[str, Any]], *, clock: Clock, **options: Any) -> llm.LLMResult:
     """One request within the list's cap and the day's. Raises :class:`Halted`."""
     client = llm.MeteredLLM(require_tenant_scope(), UsagePool.SELF, purpose="overnight", clock=clock)
+    await client.prepare()
     estimate = client.estimate(messages, max_tokens=MAX_TOKENS, tools=options.get("tools"))
     async with session_scope() as session:
         run = await _spent(session, f"{_LEDGER}{batch_id}:")

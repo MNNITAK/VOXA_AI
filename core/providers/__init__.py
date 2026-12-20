@@ -48,6 +48,7 @@ from core.providers.registry import (
 
 # --- adapter registration (imported for side effect) ----------------------
 from core.providers.llm import anthropic as _llm_anthropic  # noqa: F401,E402
+from core.providers.llm import azure as _llm_azure  # noqa: F401,E402
 from core.providers.llm import gemini as _llm_gemini  # noqa: F401,E402
 from core.providers.llm import groq as _llm_groq  # noqa: F401,E402
 from core.providers.llm import openai as _llm_openai  # noqa: F401,E402
