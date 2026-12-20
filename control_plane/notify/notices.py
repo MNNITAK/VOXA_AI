@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,8 @@ class NotifyPrefs(BaseModel):
     dashboard: bool = True
     #: Event types not to be told about, e.g. ``payment.received``.
     muted: list[str] = []
+    #: Of the daily summary: ``en`` or ``hi``. The other notices are English.
+    language: str = "en"
 
     @classmethod
     def load(cls, stored: Any) -> NotifyPrefs:
@@ -174,6 +176,50 @@ def _quality_check(p: dict[str, Any], _tz: str | None) -> Notice:
     )
 
 
+#: Figure -> its line, in the order shown. A line whose figure is 0 is left out.
+_DIGEST = {
+    "en": {
+        "title": "Your business on {day}",
+        "calls": "Calls: {calls} ({inbound} incoming)",
+        "rang": "Answered: {answered} of {rang} outgoing calls",
+        "new_leads": "New leads: {new_leads}",
+        "hot_leads": "Hot leads: {hot_leads} ({names})",
+        "missed": "Waiting for you: {missed}. Nobody has called them back yet",
+        "appointments": "Appointments in the next 24 hours: {appointments}",
+        "followups": "Calls planned for the next 24 hours: {followups}",
+        "end": "Open your dashboard to see who they are. You can switch this summary off on its home page.",
+    },
+    "hi": {
+        "title": "{day} को आपका कारोबार",
+        "calls": "कॉल: {calls} ({inbound} आईं)",
+        "rang": "जवाब मिला: {rang} में से {answered} कॉल पर",
+        "new_leads": "नए लीड: {new_leads}",
+        "hot_leads": "हॉट लीड: {hot_leads} ({names})",
+        "missed": "आपका इंतज़ार कर रहे हैं: {missed}। इन्हें अभी तक वापस कॉल नहीं गई",
+        "appointments": "अगले 24 घंटों में अपॉइंटमेंट: {appointments}",
+        "followups": "अगले 24 घंटों में तय कॉल: {followups}",
+        "end": "ये कौन हैं, यह देखने के लिए डैशबोर्ड खोलें। यह सारांश आप वहीं होम पेज पर बंद कर सकते हैं।",
+    },
+}
+_HINDI_MONTHS = "जनवरी फ़रवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर".split()
+
+
+def _digest(p: dict[str, Any], _tz: str | None) -> Notice | None:
+    hindi = p.get("language") == "hi"
+    words = _DIGEST["hi" if hindi else "en"]
+    try:
+        on = date.fromisoformat(str(p.get("day")))
+    except ValueError:
+        return None
+    names = ", ".join(str(name) for name in p.get("hot_names") or [])
+    lines = [
+        words[figure].format(**{"inbound": 0, "answered": 0, **p, "names": names})
+        for figure in words if figure not in ("title", "end") and p.get(figure)
+    ]
+    day = f"{on.day} {_HINDI_MONTHS[on.month - 1] if hindi else f'{on:%B}'}"
+    return Notice(words["title"].format(day=day), "\n".join([*lines, "", words["end"]]))
+
+
 def _custom(p: dict[str, Any], _tz: str | None) -> Notice:
     wanted = p.get("channels")
     if not isinstance(wanted, list | tuple) or not wanted:
@@ -197,6 +243,7 @@ _BUILDERS: dict[str, Callable[[dict[str, Any], str | None], Notice | None]] = {
     EventType.CALLBACK_REQUESTED: _callback,
     EventType.APPOINTMENT_BOOKED: _appointment,
     EventType.QUALITY_CHECK_COMPLETED: _quality_check,
+    EventType.DIGEST_READY: _digest,
     EventType.NOTIFICATION_CREATED: _custom,
 }
 

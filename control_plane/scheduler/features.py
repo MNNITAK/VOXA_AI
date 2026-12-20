@@ -5,16 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from control_plane.builder.feature import FEATURE as BUILDER
+from control_plane.business.feature import FEATURE as BUSINESS
 from control_plane.events.dispatcher import Consumer
 from control_plane.events.types import RESERVED, SUBSCRIBABLE
 from control_plane.jobs import Handler
 from control_plane.jobs.features import Feature
 from control_plane.knowledge.feature import FEATURE as KNOWLEDGE
 from control_plane.leads.feature import FEATURE as LEADS
+from control_plane.leads.followup_feature import FEATURE as FOLLOWUP
 from control_plane.personal.feature import FEATURE as PERSONAL
 from control_plane.personal.voice_feature import FEATURE as PERSONAL_VOICE
 
-FEATURES: tuple[Feature, ...] = (PERSONAL, PERSONAL_VOICE, KNOWLEDGE, BUILDER, LEADS)
+FEATURES: tuple[Feature, ...] = (PERSONAL, PERSONAL_VOICE, KNOWLEDGE, BUILDER, LEADS, FOLLOWUP, BUSINESS)
 
 
 def _merged(tables: Iterable[dict[str, Handler]]) -> dict[str, Handler]:

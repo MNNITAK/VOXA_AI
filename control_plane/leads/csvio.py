@@ -12,8 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.db.models import Contact, Lead
-from control_plane.leads import service
+from control_plane.db.models import Contact, Lead, Workspace
+from control_plane.leads import followup, service
 from control_plane.leads.schemas import ImportOut, ScoringPolicy
 from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.scope import require_tenant_scope
@@ -150,10 +150,13 @@ def _parsed(cells: dict[str, str]) -> dict[str, Any]:
 
 async def store(
     session: AsyncSession, rows: dict[str, dict[str, Any]], rejected: list[dict[str, Any]], policy: ScoringPolicy
-) -> ImportOut:
-    """Create or update the leads. Empty cells change nothing."""
+) -> tuple[ImportOut, list[str]]:
+    """Create or update the leads. Empty cells change nothing. Also returns those that
+    were moved to another stage: ``followup.sweep()`` them after the commit."""
     workspace_id, now = require_tenant_scope().workspace_id, system_clock.now()
-    created = updated = 0
+    workspace = await session.get(Workspace, workspace_id)
+    new: set[str] = set()
+    contacts: dict[str, Contact] = {}
     phones = sorted(rows)
     for start in range(0, len(phones), _CHUNK):
         chunk = phones[start : start + _CHUNK]
@@ -168,20 +171,45 @@ async def store(
             )
             .on_conflict_do_nothing()
         )
-        contacts = {
-            c.phone_number: c
-            for c in (await session.execute(select(Contact).where(Contact.phone_number.in_(chunk)))).scalars()
-        }
-        for phone in chunk:
-            row, contact = rows[phone], contacts[phone]
-            if row["name"] and not contact.name:
-                contact.name = row["name"]
-            lead, new = await service.ensure(session, contact, source="import", announce=False)
-            created, updated = created + new, updated + (not new)
-            if row["tags"]:
-                lead.tags = list(dict.fromkeys([*(lead.tags or []), *row["tags"]]))[:20]
-            if row["notes"]:
-                lead.notes = row["notes"]
-            if row["stage"] and service.set_stage(lead, row["stage"], now=now):
-                await service.stage_changed(session, lead, policy, announce=False)
-    return ImportOut(created=created, updated=updated, rejected=rejected)
+        found = (await session.execute(select(Contact).where(Contact.phone_number.in_(chunk)))).scalars().all()
+        contacts |= {contact.id: contact for contact in found}
+        made = await session.execute(
+            pg_insert(Lead)
+            .values(
+                [
+                    {"workspace_id": workspace_id, "contact_id": contact.id, "source": "import",
+                     "assigned_user_id": workspace.owner_user_id if workspace else None}
+                    for contact in found
+                ]
+            )
+            .on_conflict_do_nothing(constraint="uq_lead_contact")
+            .returning(Lead.id)
+        )
+        new |= set(made.scalars())
+
+    # All at once and by id, the order in which changed weights lock them too.
+    leads = (
+        await session.execute(
+            select(Lead)
+            .where(Lead.contact_id.in_(contacts), Lead.is_demo.is_(False))
+            .order_by(Lead.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    moved = []
+    for lead in leads:
+        contact = contacts[lead.contact_id]
+        row = rows[contact.phone_number]
+        if row["name"] and not contact.name:
+            contact.name = row["name"]
+        if row["tags"]:
+            lead.tags = list(dict.fromkeys([*(lead.tags or []), *row["tags"]]))[:20]
+        if row["notes"]:
+            lead.notes = row["notes"]
+        if row["stage"] and service.set_stage(lead, row["stage"], now=now):
+            await service.stage_changed(session, lead, policy, announce=False)
+            await followup.review(session, lead, now=now)
+            moved.append(lead.id)
+    created = len(new)
+    return ImportOut(created=created, updated=len(leads) - created, rejected=rejected), moved

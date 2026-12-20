@@ -427,3 +427,40 @@ async def test_files_that_cannot_be_used(client, monkeypatch):
     assert (await upload(client, b"PK\x03\x04\x00\x00")).status_code == 400
     with pytest.raises(csvio.BadFile, match="too many rows"):
         csvio.read(f"phone\n{phone()}\n{phone()}\n".encode(), max_rows=1)
+
+
+async def test_calls_that_end_before_they_are_analysed_count_once_each(chain, tenant):
+    number, ids = phone(), []
+    for _ in range(2):
+        ids.append(await a_call(tenant, number))
+    for call_id in ids:
+        chain.replies = [json.dumps({"summary": "They talked.", "outcome": "partial", "sentiment": "neutral",
+                                     "extracted": {}, "lead": KEEN})]
+        with tenant.scope():
+            await run_analysis_job(job("call.analyze", {"call_id": call_id, "rev": 1}, tenant))
+    for call_id in ids:
+        await consume(tenant, call_id)
+    (lead,) = await tenant.rows(Lead)
+    assert lead.interactions == 2
+
+
+async def test_an_import_and_new_weights_at_once_do_not_wait_for_each_other(tenant):
+    rows = {phone(): {"name": "", "stage": None, "tags": ["x"], "notes": ""} for _ in range(60)}
+
+    async def load() -> None:
+        with tenant.scope():
+            async with session_scope() as session:
+                await csvio.store(session, rows, [], ScoringPolicy())
+
+    async def weigh() -> None:
+        with tenant.scope():
+            async with session_scope() as session:
+                await service.rescore_open(session, "")
+
+    await load()
+    async with system_session() as session:
+        found = await session.execute(select(Lead).where(Lead.workspace_id == tenant.workspace_id))
+        for lead in found.scalars():
+            lead.scored_at = system_clock.now()
+    await asyncio.gather(*(act() for _ in range(3) for act in (load, weigh)))
+    assert len(await tenant.rows(Lead)) == 60

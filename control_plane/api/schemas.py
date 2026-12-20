@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from core.config.enums import RoutingStrategy, UnknownCallerPolicy
+from core.config.enums import ContactStage, RoutingStrategy, UnknownCallerPolicy
 from core.config.schemas import AgentConfig, ProviderChain
 
 
@@ -183,7 +183,8 @@ class ContactUpdate(BaseModel):
     email: str | None = None
     company: str | None = None
     tags: list[str] | None = None
-    stage: str | None = None
+    #: ``do_not_call`` is the same as the flag below.
+    stage: ContactStage | None = None
     notes: str | None = None
     do_not_call: bool | None = None
     next_action: str | None = None

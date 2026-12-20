@@ -73,15 +73,6 @@
     "follow_up": "Follow up in a few days",
     "nurture": "Keep in touch; nothing urgent"
   },
-  "followup": {
-    "title": "Automatic follow-up",
-    "active": "Allowed",
-    "paused": "Paused",
-    "parked": "Nothing more planned",
-    "stopped": "Stopped",
-    "pause": "Pause",
-    "resume": "Allow"
-  },
   "lost": {
     "title": "Mark as lost",
     "reason": "Reason (optional)",

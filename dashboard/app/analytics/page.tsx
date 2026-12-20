@@ -1,295 +1,166 @@
 "use client";
 
-import { BarChart3, DollarSign, Gauge, PhoneCall, TrendingUp } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { BarChart3, Coins, PhoneCall, PhoneOutgoing, TrendingUp } from "lucide-react";
+import { useFormatter, useTranslations } from "next-intl";
 import { useState } from "react";
 
-import { BarList, LatencyStages, LineChart, SERIES, StackedBar, StatTile } from "@/components/charts";
+import { BarList, LineChart, StatTile } from "@/components/charts";
 import { PageHeader } from "@/components/layout/Shell";
-import { Card, CardHeader, ErrorState, Select, Skeleton } from "@/components/ui";
-import { api } from "@/lib/api";
-import { compact, duration, latency, money, percent, titleCase } from "@/lib/format";
+import { ButtonLink, Card, CardHeader, EmptyState, ErrorState, Select, Skeleton } from "@/components/ui";
+import { business, type Analytics } from "@/features/b5.api";
+import { TechnicalDetails } from "@/features/b5.technical";
+import { money, percent } from "@/lib/format";
 import { useAsync } from "@/lib/hooks";
 
-const SENTIMENT_COLOUR: Record<string, string> = {
-  positive: "var(--ok)",
-  neutral: "var(--text-dim)",
-  negative: "var(--danger)",
-  mixed: "var(--warn)",
-};
+const PERIODS = [7, 14, 30, 90, 365];
 
 export default function AnalyticsPage() {
-  const t = useTranslations("pages.analytics");
+  const page = useTranslations("pages.analytics");
+  const t = useTranslations("b5.analytics");
   const [days, setDays] = useState(30);
-
-  const overview = useAsync(() => api.analytics.overview(days), [days]);
-  const series = useAsync(() => api.analytics.timeseries(days), [days]);
-  const breakdown = useAsync(() => api.analytics.breakdown(days), [days]);
-  const latencyData = useAsync(() => api.analytics.latency(Math.min(days, 30)), [days]);
-
-  // Zeros drawn over a failed request would read as "no calls".
-  const sources = [overview, series, breakdown, latencyData];
-  const failed = sources.find((source) => source.error && !source.data);
-  const retry = () => sources.forEach((source) => source.reload());
-
-  const points = series.data ?? [];
-  const data = overview.data;
+  const [demo, setDemo] = useState(false);
+  const [technical, setTechnical] = useState(false);
+  const { data, loading, error, reload } = useAsync(() => business.analytics({ days, demo }), [days, demo]);
 
   return (
     <>
       <PageHeader
-        title={t("title")}
-        description={t("description")}
+        title={page("title")}
+        description={page("description")}
         actions={
-          <div className="w-40">
-            <Select
-              label="Period"
-              value={String(days)}
-              onChange={(v) => setDays(Number(v))}
-              options={[
-                { value: "7", label: "Last 7 days" },
-                { value: "14", label: "Last 14 days" },
-                { value: "30", label: "Last 30 days" },
-                { value: "90", label: "Last 90 days" },
-              ]}
-            />
-          </div>
+          <>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-muted)]">
+              <input type="checkbox" checked={demo} onChange={(e) => setDemo(e.target.checked)} />
+              {t("demo")}
+            </label>
+            <div className="w-44">
+              <Select
+                label={t("period")}
+                value={String(days)}
+                onChange={(value) => setDays(Number(value))}
+                options={PERIODS.map((count) => ({ value: String(count), label: t("days", { count }) }))}
+              />
+            </div>
+          </>
         }
       />
 
-      {failed ? (
+      {error && !loading ? (
         <Card>
-          <ErrorState message={failed.error ?? ""} onRetry={retry} />
+          <ErrorState message={error} onRetry={reload} />
         </Card>
+      ) : !data || loading ? (
+        <Skeleton className="h-96" />
+      ) : data.totals.calls || data.leads ? (
+        <Figures data={data} />
       ) : (
-        <>
-          <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {overview.loading && !data ? (
-              Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-28" />)
-            ) : (
-              <>
-                <StatTile
-                  label="Total calls"
-                  value={compact(data?.calls_total ?? 0)}
-                  sub={`${percent(data?.connect_rate ?? 0)} connected`}
-                  icon={<PhoneCall className="h-4 w-4" />}
-                  spark={points.map((p) => p.calls)}
-                />
-                <StatTile
-                  label="Success rate"
-                  value={percent(data?.success_rate ?? 0, 1)}
-                  sub="Goal achieved or transferred"
-                  icon={<TrendingUp className="h-4 w-4" />}
-                  tone={(data?.success_rate ?? 0) >= 0.4 ? "var(--ok)" : "var(--warn)"}
-                />
-                <StatTile
-                  label="Talk time"
-                  value={`${compact(data?.total_minutes ?? 0)} min`}
-                  sub={`${duration(data?.avg_duration_s ?? 0)} average`}
-                  icon={<Gauge className="h-4 w-4" />}
-                />
-                <StatTile
-                  label="Total spend"
-                  value={money(data?.total_cost ?? 0)}
-                  sub={`${money(data?.cost_per_call ?? 0, 4)}/call · ${money(data?.cost_per_minute ?? 0, 4)}/min`}
-                  icon={<DollarSign className="h-4 w-4" />}
-                  spark={points.map((p) => p.cost)}
-                />
-              </>
-            )}
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader
-                title="Volume"
-                subtitle="Calls dialed versus calls that connected"
-                icon={<BarChart3 className="h-4 w-4" />}
-              />
-              {series.loading ? (
-                <Skeleton className="h-56" />
-              ) : (
-                <LineChart
-                  labels={points.map((p) => p.date.slice(5))}
-                  series={[
-                    { label: "Dialed", values: points.map((p) => p.calls), slot: 0 },
-                    { label: "Connected", values: points.map((p) => p.connected), slot: 2 },
-                  ]}
-                  height={230}
-                />
-              )}
-            </Card>
-
-            <Card>
-              <CardHeader title="Daily spend" subtitle="Total provider and telephony cost, in USD" />
-              {series.loading ? (
-                <Skeleton className="h-56" />
-              ) : (
-                <LineChart
-                  labels={points.map((p) => p.date.slice(5))}
-                  series={[{ label: "Cost", values: points.map((p) => p.cost), slot: 3 }]}
-                  height={230}
-                  format={(v) => `$${v.toFixed(2)}`}
-                />
-              )}
-            </Card>
-
-            <Card>
-              <CardHeader
-                title="Response latency"
-                subtitle="Daily average — the gap between the caller finishing and the agent starting"
-              />
-              {series.loading ? (
-                <Skeleton className="h-56" />
-              ) : (
-                <LineChart
-                  labels={points.map((p) => p.date.slice(5))}
-                  series={[{ label: "Avg latency (ms)", values: points.map((p) => p.avg_latency_ms), slot: 1 }]}
-                  height={230}
-                  format={(v) => `${Math.round(v)}`}
-                  yLabel="Under 800 ms reads as conversational. Past 1.5 s, callers start repeating themselves."
-                />
-              )}
-            </Card>
-
-            <Card>
-              <CardHeader
-                title="Latency by stage"
-                subtitle={`Across ${latencyData.data?.samples ?? 0} recorded turns`}
-              />
-              {latencyData.loading ? (
-                <Skeleton className="h-56" />
-              ) : (
-                <LatencyStages
-                  stages={[
-                    {
-                      label: "Endpoint detection",
-                      ...(latencyData.data?.stages.endpoint_ms ?? { avg: 0, p50: 0, p95: 0 }),
-                      hint: "Our turn detector deciding the caller has stopped",
-                    },
-                    {
-                      label: "LLM first token",
-                      ...(latencyData.data?.stages.llm_ttft_ms ?? { avg: 0, p50: 0, p95: 0 }),
-                      hint: "Switch to a faster model here if this dominates",
-                    },
-                    {
-                      label: "TTS first byte",
-                      ...(latencyData.data?.stages.tts_ttfb_ms ?? { avg: 0, p50: 0, p95: 0 }),
-                      hint: "Voice synthesis start",
-                    },
-                    {
-                      label: "Total response",
-                      ...(latencyData.data?.stages.response_ms ?? { avg: 0, p50: 0, p95: 0 }),
-                      hint: "What the caller actually experiences",
-                    },
-                  ]}
-                />
-              )}
-            </Card>
-
-            <Card>
-              <CardHeader title="Call outcomes" subtitle="What each conversation achieved" />
-              <BarList
-                items={(breakdown.data?.outcomes ?? []).map((o) => ({
-                  label: titleCase(o.outcome),
-                  value: o.count,
-                }))}
-              />
-            </Card>
-
-            <Card>
-              <CardHeader title="Caller sentiment" subtitle="Assessed from the transcript after each call" />
-              <StackedBar
-                segments={(breakdown.data?.sentiment ?? []).map((s) => ({
-                  label: titleCase(s.sentiment),
-                  value: s.count,
-                  colour: SENTIMENT_COLOUR[s.sentiment] ?? "var(--text-dim)",
-                }))}
-              />
-            </Card>
-
-            <Card>
-              <CardHeader title="Languages" subtitle="Call volume and average duration by locale" />
-              <BarList
-                slot={2}
-                items={(breakdown.data?.languages ?? []).map((l) => ({
-                  label: l.language,
-                  value: l.count,
-                  sub: duration(l.avg_duration_s),
-                }))}
-              />
-            </Card>
-
-            <Card>
-              <CardHeader title="Provider usage" subtitle="Which providers actually served traffic" />
-              <div className="space-y-4">
-                {(["stt", "tts", "llm"] as const).map((modality, index) => (
-                  <div key={modality}>
-                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.13em] text-[var(--text-dim)]">
-                      {modality}
-                    </p>
-                    <BarList
-                      slot={index}
-                      items={(breakdown.data?.providers.usage[modality] ?? []).map((p) => ({
-                        label: p.provider,
-                        value: p.calls,
-                      }))}
-                    />
-                  </div>
-                ))}
-              </div>
-            </Card>
-
-            <Card className="lg:col-span-2">
-              <CardHeader title="Agent performance" subtitle="Ranked by call volume" />
-              {!breakdown.data?.agents.length ? (
-                <p className="py-8 text-center text-xs text-[var(--text-dim)]">No agent activity yet.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full whitespace-nowrap text-sm">
-                    <thead>
-                      <tr className="border-b text-left text-xs text-[var(--text-dim)]">
-                        <th className="py-2 font-medium">Agent</th>
-                        <th className="py-2 pl-5 text-right font-medium">Calls</th>
-                        <th className="py-2 pl-5 text-right font-medium">Success</th>
-                        <th className="py-2 pl-5 text-right font-medium">Avg duration</th>
-                        <th className="py-2 pl-5 text-right font-medium">Avg latency</th>
-                        <th className="py-2 pl-5 text-right font-medium">Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {breakdown.data.agents.map((agent, index) => (
-                        <tr key={agent.agent_id}>
-                          <td className="py-2.5">
-                            <span className="flex items-center gap-2">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full"
-                                style={{ background: SERIES[index % SERIES.length] }}
-                              />
-                              <span className="truncate">{agent.agent_name}</span>
-                            </span>
-                          </td>
-                          <td className="py-2.5 pl-5 text-right tabular-nums">{agent.calls}</td>
-                          <td className="py-2.5 pl-5 text-right tabular-nums">
-                            {percent(agent.success_rate, 1)}
-                          </td>
-                          <td className="py-2.5 pl-5 text-right tabular-nums">
-                            {duration(agent.avg_duration_s)}
-                          </td>
-                          <td className="py-2.5 pl-5 text-right tabular-nums">
-                            {latency(agent.avg_latency_ms)}
-                          </td>
-                          <td className="py-2.5 pl-5 text-right tabular-nums">{money(agent.cost)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Card>
-          </div>
-        </>
+        <Card>
+          <EmptyState
+            icon={<BarChart3 className="h-7 w-7" />}
+            title={t("emptyTitle")}
+            description={t(demo ? "emptyDemo" : "emptyBody")}
+            action={<ButtonLink href="/agents">{t("emptyAction")}</ButtonLink>}
+          />
+        </Card>
       )}
+
+      <details className="mt-6" onToggle={(e) => setTechnical(e.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm font-medium">
+          {t("technical")}
+          <span className="ml-2 text-xs font-normal text-[var(--text-muted)]">{t("technicalSub")}</span>
+        </summary>
+        {/* Only once it is open: these queries read far more. */}
+        <div className="mt-4">{technical && <TechnicalDetails days={days} />}</div>
+      </details>
+    </>
+  );
+}
+
+function Figures({ data }: { data: Analytics }) {
+  const t = useTranslations("b5.analytics");
+  const format = useFormatter();
+  const { totals, leads } = data;
+  // A calendar day, whatever the reader's zone.
+  const day = (iso: string) =>
+    format.dateTime(new Date(`${iso}T00:00:00Z`), { day: "numeric", month: "short", timeZone: "UTC" });
+  const hour = (value: number) =>
+    format.dateTime(new Date(Date.UTC(2024, 0, 1, value % 24)), { hour: "numeric", timeZone: "UTC" });
+  const busiest = data.hours.reduce((best, h) => (h.calls > best.calls ? h : best));
+  const rate = (value: number | null) => (value === null ? "—" : percent(value));
+
+  return (
+    <>
+      <p className="mb-3 text-xs text-[var(--text-muted)]">
+        {t("range", { from: day(data.first_day), to: day(data.last_day) })}
+      </p>
+      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile
+          label={t("answerRate")}
+          value={rate(data.answer_rate)}
+          sub={totals.rang ? t("answerRateSub", { answered: totals.answered, rang: totals.rang }) : t("noneRang")}
+          icon={<PhoneOutgoing className="h-4 w-4" />}
+        />
+        <StatTile
+          label={t("conversion")}
+          value={rate(data.conversion)}
+          sub={leads ? t("conversionSub", { converted: data.converted, leads }) : t("noLeads")}
+          icon={<TrendingUp className="h-4 w-4" />}
+        />
+        <StatTile
+          label={t("costPerLead")}
+          value={data.cost_per_lead_usd === null ? "—" : money(data.cost_per_lead_usd)}
+          sub={leads ? t("costPerLeadSub", { cost: money(data.cost_usd), leads }) : t("noLeads")}
+          icon={<Coins className="h-4 w-4" />}
+        />
+        <StatTile
+          label={t("calls")}
+          value={format.number(totals.calls)}
+          sub={t("callsSub", { inbound: totals.inbound, minutes: format.number(Math.round(data.minutes)) })}
+          icon={<PhoneCall className="h-4 w-4" />}
+        />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="lg:col-span-2">
+          <CardHeader title={t("perDay")} subtitle={t("perDaySub")} />
+          <LineChart
+            labels={data.days.map((d) => day(d.date))}
+            series={[
+              { label: t("all"), values: data.days.map((d) => d.calls), slot: 0 },
+              { label: t("talked"), values: data.days.map((d) => d.answered), slot: 2 },
+            ]}
+            height={230}
+          />
+        </Card>
+        <Card>
+          <CardHeader
+            title={t("hours")}
+            subtitle={busiest.calls > 0 && t("hoursSub", { from: hour(busiest.hour), to: hour(busiest.hour + 1) })}
+          />
+          <LineChart
+            labels={data.hours.map((h) => hour(h.hour))}
+            series={[
+              { label: t("all"), values: data.hours.map((h) => h.calls), slot: 0 },
+              { label: t("talked"), values: data.hours.map((h) => h.answered), slot: 2 },
+            ]}
+            height={230}
+          />
+        </Card>
+        <Card>
+          <CardHeader title={t("languages")} subtitle={t("languagesSub")} />
+          {data.languages.length ? (
+            <BarList
+              slot={2}
+              items={data.languages.slice(0, 8).map((l) => ({
+                label: format.displayName(l.language, { type: "language" }) ?? l.language,
+                value: l.calls,
+              }))}
+            />
+          ) : (
+            <p className="py-4 text-sm text-[var(--text-muted)]">{t("noLanguages")}</p>
+          )}
+        </Card>
+      </div>
     </>
   );
 }

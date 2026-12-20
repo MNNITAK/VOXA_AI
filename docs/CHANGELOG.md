@@ -23,6 +23,40 @@ Newest first.
 - api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
 - dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
 
+### Added (B5 owner dashboard)
+- Home shows the business today: calls, people to call back, hot leads, planned calls
+  and bookings. A new workspace sees what to do first. With only self-demos, those are
+  shown and marked.
+- Analytics: answer rate, conversion, cost per lead, calls per day, busiest hours and
+  languages, for 7 to 365 days of the owner's calendar. Only phone calls with
+  customers count. The earlier charts are under "Technical details".
+- A daily summary at 20:00 in the owner's time zone, in English or Hindi, through the
+  existing notices. On by default, switched on the home page. Days with nothing to
+  report are skipped. Event `digest.ready`.
+- api: `/business/home`, `/business/analytics`, `/business/digest`,
+  `POST /business/callbacks/{id}/done`. Migration 0040: indexes.
+  `python -m bench.business_queries` measures them with 100,000 calls.
+- A call that asks for the PIN gets the agent's fact sheet once it is unlocked.
+
+### Added (B4 follow-up)
+- Leads can be called again automatically: hot ones after hours (at most twice), warm ones
+  after days (at most three times), four calls to one lead ever. Off for each workspace until
+  `PUT /leads/policy` turns it on. Each call goes through the scheduler and the gate, as
+  `promotional`; a call that the gate refuses is not planned again.
+- api: `POST /leads/{id}/call-now` and `/schedule`. They, pausing, closing a lead and switching
+  follow-up off cancel the automatic call that waits.
+- do-not-call, set by hand or asked for on a call, scores the lead again at once, stops its
+  follow-up and refuses to resume it.
+- fixed: two calls that end before either is analysed count as two; an import and changed
+  weights no longer lock leads in different orders.
+- a lead is checked again as its call is dialled: follow-up still on, not stopped, within the
+  limits, and the last conversation analysed (else it waits a minute). A recall counts from then.
+- a refusal, a booking, closing and pausing also cancel calls that the owner had planned before,
+  and tell them. Who rejects a call gets no automatic one that day.
+- deleting a contact cancels every call planned to them. The contact stage "do not call" and the
+  flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
+- dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
+
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
   English and Hindi. Notes and tasks are found by word. A number that another
@@ -69,8 +103,8 @@ Newest first.
 - A passage without the noun the question is about ("hostel fee") is unsure, not an answer.
 - One click adds a sample brochure of a fictional coaching institute, in English and Hindi.
 - The approved fact sheet is in the prompt of every call, scheduled briefs included
-  (`plans.facts_for`); on calls that ask for a PIN first it stays out. Drafts keep only lines whose numbers
-  are in the sources.
+  (`plans.facts_for`); where a PIN is asked for, only after it. Drafts keep only lines
+  whose numbers are in the sources.
 - api: `/knowledge/*`. dashboard: the Knowledge page. events: `knowledge.ingested`,
   `knowledge.failed`, `callback.requested`.
 - Optional `embedder` service (`COMPOSE_PROFILES=embedder`): search by meaning with

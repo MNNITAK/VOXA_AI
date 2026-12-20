@@ -61,6 +61,8 @@ class EventType(StrEnum):
     KNOWLEDGE_FAILED = "knowledge.failed"
     #: Payload: ``agent_id``, ``passed``, ``failed``, ``total``.
     QUALITY_CHECK_COMPLETED = "quality_check.completed"
+    #: The owner's daily summary. Payload: ``day`` and its figures.
+    DIGEST_READY = "digest.ready"
     # -- system (admin only) --------------------------------------------------
     SYSTEM_JOB_DEAD = "system.job_dead"
     SYSTEM_EVENT_DEAD = "system.event_dead"
@@ -94,6 +96,7 @@ RESERVED: frozenset[EventType] = frozenset({
     EventType.KNOWLEDGE_INGESTED,
     EventType.KNOWLEDGE_FAILED,
     EventType.QUALITY_CHECK_COMPLETED,
+    EventType.DIGEST_READY,
     EventType.DEFERRED_REPORT_READY,
 })
 

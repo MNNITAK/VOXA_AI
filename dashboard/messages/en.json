@@ -122,7 +122,6 @@
       "demoTitle": "Run the business self-demo",
       "demoBody": "Your agent calls your own phone and you play the customer."
     },
-    "overviewTitle": "Last seven days",
     "overviewFailed": "Could not load your workspace"
   },
   "usage": {
@@ -186,7 +185,7 @@
     },
     "analytics": {
       "title": "Analytics",
-      "description": "Volume, outcomes, cost and latency across all your calls."
+      "description": "How your calls with customers go: who answers, who buys, and what it costs."
     },
     "providers": {
       "title": "Providers",

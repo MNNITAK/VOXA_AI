@@ -47,6 +47,30 @@ export interface Lead {
 export interface LeadDetail extends Lead {
   notes: string;
   lost_reason: string | null;
+  /** When the next automatic call is planned. */
+  next_followup_at: string | null;
+  auto_recalls_total: number;
+  /** The workspace calls leads again by itself. Off until the owner turns it on. */
+  followup_enabled: boolean;
+  /** The latest automatic call, planned or over. */
+  followup: {
+    rule: "hot_recall" | "warm_sequence";
+    step: number;
+    status: "scheduled" | "done" | "skipped" | "superseded";
+    due_at: string | null;
+    brief_id: string | null;
+    reason: string | null;
+  } | null;
+  do_not_call: boolean;
+}
+
+export interface FollowUpPolicy {
+  enabled: boolean;
+  hot_recall_after_h: number;
+  hot_recall_max: number;
+  warm_gap_days: number[];
+  warm_max: number;
+  total_max: number;
 }
 
 export interface TimelineItem {
@@ -61,7 +85,7 @@ export type Weights = Record<Signal | "objection" | "objections_max", number>;
 
 export interface LeadPolicy {
   scoring: { weights: Weights; hot_from: number; warm_from: number };
-  followup: Record<string, unknown>;
+  followup: FollowUpPolicy;
 }
 
 export interface ImportResult {
