@@ -25,6 +25,7 @@ from control_plane.db.models import (
     Lead,
     LeadPolicy,
     PlatformDnc,
+    Workspace,
 )
 from control_plane.db.session import session_scope
 from control_plane.jobs import ClaimedJob
@@ -415,9 +416,14 @@ async def test_the_owner_plans_a_call_instead(client, mine):
 
 async def test_call_now_asks_the_gate(client, mine, monkeypatch):
     monkeypatch.setattr(get_settings(), "calling_window", "00:00-23:59:59.999999")  # tests also run at night
+    async with system_session() as session:  # other tests may have approved it
+        workspace = await session.get(Workspace, mine.workspace_id)
+        before, workspace.trust_level = workspace.trust_level, "sandbox"
     lead_id = await make_lead(mine, phone=a_phone(), at=system_clock.now())
     with fake_telephony() as fake:
         answer = await client.post(f"{API}/{lead_id}/call-now")
+        async with system_session() as session:
+            (await session.get(Workspace, mine.workspace_id)).trust_level = before
         assert answer.status_code == 201, answer.text
         assert answer.json()["status"] == "failed" and answer.json()["failure_reason"]
         assert not fake.sip_requests  # the default workspace is not approved to call anybody
