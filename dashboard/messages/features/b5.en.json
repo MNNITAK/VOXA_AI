@@ -1,0 +1,97 @@
+{
+  "demo": "Demo calls",
+  "home": {
+    "title": "Your business today",
+    "allCalls": "All calls",
+    "analytics": "Analytics",
+    "live": "{count, plural, one {# call in progress} other {# calls in progress}}",
+    "openMonitor": "Open live monitor",
+    "today": "Calls today",
+    "todaySub": "{inbound} incoming. {answered} of {rang} outgoing were answered",
+    "todayNone": "None yet today",
+    "missed": "Waiting for you",
+    "missedSub": "To call back",
+    "missedHint": "People an agent promised a call back, did not reach, or who are interested with nothing planned",
+    "missedEmpty": "Nobody is waiting. Anyone who still needs a call back appears here.",
+    "hot": "Hot leads",
+    "hotSub": "Most likely to buy",
+    "hotHint": "Highest score first",
+    "hotEmpty": "No hot leads right now. After each call, people who are keen to buy appear here.",
+    "followups": "Next follow-ups",
+    "followupsHint": "Planned calls, soonest first",
+    "followupsEmpty": "No calls are planned. Open a lead to see what to do next.",
+    "bookings": "Bookings",
+    "bookingsSub": "Coming up, or agreed in a call",
+    "bookingsHint": "Appointments first, then people who agreed to book",
+    "bookingsEmpty": "No bookings yet. When a caller agrees to a visit or an order, it appears here.",
+    "noTime": "Agreed in a call",
+    "someone": "Unknown caller",
+    "more": "{count} more",
+    "calledBack": "Called back",
+    "reasons": {
+      "callback": "Call back promised",
+      "no_answer": "Did not pick up",
+      "waiting": "Nothing planned"
+    }
+  },
+  "notStarted": {
+    "title": "This is where your business will show up",
+    "body": "After the first phone call you see who called, who is ready to buy, who to call back and what was booked. These steps get your agent ready for it.",
+    "knowledge": {
+      "title": "Give your agent the facts",
+      "body": "Upload a brochure or price list. Or try the sample one first.",
+      "action": "Add documents"
+    },
+    "leads": {
+      "title": "Bring the people you already know",
+      "body": "Import a CSV with their phone numbers. Nobody is called by this.",
+      "action": "Import leads"
+    },
+    "numbers": {
+      "title": "See your phone numbers",
+      "body": "An agent answers calls to a number that is linked to it.",
+      "action": "Open numbers"
+    }
+  },
+  "digest": {
+    "title": "Daily summary",
+    "hint": "One message at {time} ({timezone}) about the day and the next one. Days with nothing to report are skipped.",
+    "to": "Sent to: {list}",
+    "dashboard": "open dashboard",
+    "email": "email",
+    "language": "Language of the summary",
+    "on": "The summary comes at {time}",
+    "off": "The daily summary is off"
+  },
+  "analytics": {
+    "period": "Period",
+    "days": "Last {count} days",
+    "demo": "Show demo calls",
+    "range": "{from} to {to}",
+    "answerRate": "Answer rate",
+    "answerRateSub": "{answered} of {rang} outgoing calls",
+    "noneRang": "No outgoing calls",
+    "conversion": "Conversion",
+    "conversionSub": "{converted} of {leads} new leads booked or bought",
+    "noLeads": "No new leads",
+    "costPerLead": "Cost per lead",
+    "costPerLeadSub": "{cost} for {leads, plural, one {# new lead} other {# new leads}}",
+    "calls": "Calls",
+    "callsSub": "{inbound} incoming, {minutes} minutes in all",
+    "perDay": "Calls per day",
+    "perDaySub": "All calls, and those where somebody talked to the agent",
+    "all": "All calls",
+    "talked": "Talked",
+    "hours": "Busiest hours",
+    "hoursSub": "Most calls: {from} to {to}",
+    "languages": "Languages",
+    "languagesSub": "Of the calls where somebody talked",
+    "noLanguages": "Languages appear after the first conversation in this period.",
+    "emptyTitle": "No calls in this period",
+    "emptyBody": "Figures appear after your agent has talked to customers on the phone. Choose a longer period, or look at your demo calls.",
+    "emptyDemo": "There are no demo calls in this period. Switch them off to see your customers' calls.",
+    "emptyAction": "Open your agents",
+    "technical": "Technical details",
+    "technicalSub": "Speed, providers and spending of every call, browser tests included"
+  }
+}

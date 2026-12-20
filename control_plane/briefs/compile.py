@@ -17,7 +17,8 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from control_plane.briefs.wording import disclosure
+from control_plane.briefs.presets import AGREE_PRICE, FORBIDDEN, rules_for
+from control_plane.briefs.wording import REMINDER_FACT, daily_opening, disclosure, reminder_opening
 from control_plane.connectors.compile import with_connector_tools
 from control_plane.db.models import (
     Agent,
@@ -32,11 +33,13 @@ from control_plane.db.models import (
 from control_plane.services.plans import facts_for, runnable_config, with_call_rules, without_plan
 from control_plane.tenancy.queries import get_scoped
 from core.briefs.contract import PERSONAL_KINDS, BriefCreate, PersonaOverride, Purpose
+from core.briefs.daily import DAILY_PRESETS, EVENING, MORNING
 from core.briefs.plan import CallGuards, CallPlan
 from core.config.enums import Principal, TrustLevel
-from core.config.schemas import AgentConfig, RuntimeOverrides, merge_variables
+from core.config.schemas import AgentConfig, RuntimeOverrides, ToolConfig, merge_variables
 from core.config.settings import get_settings
 from core.engine.tools import BUILTIN_TOOL_CONFIGS
+from core.engine.tools.builtins import briefing, snooze
 
 #: The contract's ceiling (``CallPlan.max_duration_s``).
 MAX_PLAN_S = 900
@@ -52,6 +55,28 @@ _OPT_OUT = (
     '"Stop calling": ask whether all calls to this number should stop. After a clear yes, call opt_out; '
     "if you have no such tool, say the request is passed on. Then say goodbye."
 )
+
+
+_DAILY = (
+    "The opening line has asked whether it is them. As soon as they answer, call daily_briefing, whatever they "
+    "said; it gives you what to tell. Until it does, say nothing about their day and use no other tool. If they "
+    "want it later, call snooze. After telling it, ask if there is anything to add, and note, add or set what "
+    "they say. Then one friendly line and end_call."
+)
+#: What to do in a call to oneself, after its opening line (§11.1 P5, P6). By preset or kind.
+_SCRIPTS = {
+    MORNING: _DAILY,
+    EVENING: _DAILY,
+    "wakeup": (
+        "Find out that they are awake: a hello or a murmur is not enough. Ask something short that needs an "
+        "answer, such as what they have to do first today. If they want more sleep ('5 minute aur'), call snooze. "
+        "If they are awake, or tell you to stop, do not argue: call reminder_done, one friendly line, then end_call."
+    ),
+    "reminder": (
+        "The opening line has said the reminder. If they did it or will do it now, call reminder_done. If they "
+        "want it later, call snooze. Then one friendly line and end_call. Do not start another subject."
+    ),
+}
 
 
 class CannotCompile(Exception):
@@ -95,6 +120,8 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
         price = limits.price
         word = "more" if price.side == "buyer" else "less"
         hard.append(f"aim for {price.target} {price.currency}, never agree to {word} than {price.walk_away}")
+        if not _may_agree(spec):
+            hard.append("you may not close a deal at any price: note their last offer and say it will be passed on")
     if limits.authority:
         hard.append("only commit to: " + "; ".join(map(_line, limits.authority)))
     if limits.must_not_say:
@@ -113,9 +140,28 @@ def _context(spec: BriefCreate, owner: str, *, to_self: bool, can_transfer: bool
     if spec.capture.fields:
         wanted = "; ".join(f"{f.name} ({f.type}) {_line(f.description)}".strip() for f in spec.capture.fields)
         lines.append(f"Capture: {wanted}")
+    lines += rules_for(spec.preset)
     if not to_self:
         lines.append(_OPT_OUT)
+    elif script := _SCRIPTS.get(spec.preset or "") or _SCRIPTS.get(spec.kind):
+        lines.append(script)
     return "\n".join(lines)
+
+
+def _may_agree(spec: BriefCreate) -> bool:
+    """Whether the agent may close a deal. A bargaining brief has to say so."""
+    return spec.preset != "bargain" or AGREE_PRICE in spec.constraints.authority
+
+
+def _guards(spec: BriefCreate) -> CallGuards:
+    """What code keeps the agent from saying. A worker refuses a guard it cannot enforce."""
+    limits = spec.constraints
+    price = {**limits.price.model_dump(mode="json"), "may_agree": _may_agree(spec)} if limits.price else None
+    return CallGuards(
+        price=price,
+        must_not_say=list(dict.fromkeys([*limits.must_not_say, *FORBIDDEN.get(spec.preset or "", ())])),
+        no_card_details=spec.kind == "scheduled_intent",
+    )
 
 
 def _with_persona(config: AgentConfig, persona: PersonaOverride | None, language: str | None) -> AgentConfig:
@@ -142,14 +188,17 @@ def _transfer_labels(
     return [*labels, "helpline"] if to_self else labels
 
 
-def _with_tools(config: AgentConfig, *, can_transfer: bool) -> AgentConfig:
-    """The agent's tools, as far as this call may use them, and those every call needs.
+def _with_tools(config: AgentConfig, *, can_transfer: bool, own: tuple[ToolConfig, ...] = ()) -> AgentConfig:
+    """The agent's tools, as far as this call may use them, those every call needs, and ``own``.
 
     The owner's connector tools are added by :func:`plan_for`.
     """
     tools = [t for t in config.tools if can_transfer or not (t.kind == "builtin" and t.name == _TRANSFER)]
     present = {tool.name for tool in tools}
     tools += [BUILTIN_TOOL_CONFIGS[name] for name in _ALWAYS if name not in present]
+    if own:
+        names = {tool.name for tool in own}
+        tools = [*(t for t in tools if t.name not in names), *own]
     return config.model_copy(update={"tools": tools})
 
 
@@ -181,11 +230,22 @@ def compile_call_plan(
     )
     spec.target.name = contact_facts["name"] or None
     labels = _transfer_labels(spec, config, workspace, caller_id, to_self=to_self) if transfers_enabled else []
-    config = _with_tools(config, can_transfer=bool(labels))
+    reminds = to_self and spec.kind in PERSONAL_KINDS
+    daily = reminds and spec.preset in DAILY_PRESETS
+    own = (snooze.CONFIG, briefing.CONFIG if daily else snooze.DONE_CONFIG) if reminds else ()
+    config = _with_tools(config, can_transfer=bool(labels), own=own)
     can_transfer = any(tool.name == _TRANSFER for tool in config.tools)
 
     first_message = None
-    if limits.disclose_ai or not to_self:
+    if daily:
+        # The plan's own message: it cannot be talked over, and the answer to it counts.
+        first_message = daily_opening(config.language.output_language, preset=spec.preset, owner=owner)
+    elif reminds:
+        opening = reminder_opening(
+            config.language.output_language, kind=spec.kind, text=_line(spec.context.facts.get(REMINDER_FACT))
+        )
+        config = config.model_copy(update={"first_message": opening or config.first_message})
+    if (limits.disclose_ai and not daily) or not to_self:
         first_message = disclosure(
             config.language.output_language, name=config.name, owner=owner, recording=limits.recording_notice
         )
@@ -220,8 +280,7 @@ def compile_call_plan(
             30,
         ),
         extra_context=_context(spec, owner, to_self=to_self, can_transfer=can_transfer),
-        # A worker refuses a guard it cannot enforce, so the price line fails closed.
-        guards=CallGuards(price=limits.price.model_dump(mode="json") if limits.price else None),
+        guards=_guards(spec),
         metadata={
             "workspace_id": brief.workspace_id,
             "user_id": brief.user_id,

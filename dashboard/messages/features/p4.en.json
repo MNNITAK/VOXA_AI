@@ -1,0 +1,50 @@
+{
+  "title": "Overnight",
+  "description": "Leave your assistant a list before you sleep. In the morning you see what is done and what needs you.",
+  "what": "What should be done?",
+  "oneEach": "One task on each line. You see what each would do before anything starts.",
+  "tooMany": "At most {max} tasks in one list.",
+  "example": "What is in my calendar tomorrow?\nEmail ravi@example.com that lunch is at one",
+  "check": "Show what it would do",
+  "failedToSave": "That did not work. Please try again.",
+  "empty": "Nothing left to your assistant yet",
+  "emptyHint": "Write a list here, or say on a call: “I'm going to sleep, do these for me.”",
+  "draft": {
+    "title": "Read this before it starts",
+    "hint": "Looking things up needs no yes from you. Tick only what it may send or change by itself.",
+    "willDo": "It does exactly this, once, without asking again.",
+    "willAsk": "Not ticked: it asks you in the morning.",
+    "looksUp": "It looks this up.",
+    "unclear": "No exact action yet. It finds out what it can, and asks you before anything is sent or changed.",
+    "start": "Start",
+    "discard": "Discard"
+  },
+  "source": { "call": "From a call", "dashboard": "From the dashboard" },
+  "reportAt": "Report at {time}",
+  "nothingSent": "Nothing was sent or changed.",
+  "stop": "Stop",
+  "allow": "Yes, do this",
+  "dismiss": "Not needed",
+  "youSaid": "You said: “{words}”",
+  "group": {
+    "sent": "Sent or created",
+    "unknown": "May have gone through",
+    "waiting": "Prepared, waiting for your yes",
+    "looked_up": "Looked up",
+    "not_done": "Not done",
+    "to_do": "Still to do"
+  },
+  "why": {
+    "ask": "It needs your yes to do this:",
+    "question": "It has a question. Answer it in a new list.",
+    "words_not_found": "Your permission could not be found in the words of the call, so it was not done.",
+    "unknown": "It was started and may have gone through. Check before you do it again.",
+    "dismissed": "You said that it is not needed.",
+    "failed": "It did not work.",
+    "no_answer": "It found no answer.",
+    "stopped": "You stopped the list first.",
+    "paused": "Voxa had paused all spending.",
+    "spending_cap": "The spending limit was reached first.",
+    "over": "The morning came first."
+  }
+}

@@ -486,7 +486,7 @@ def test_only_requested_guards_are_serialised():
     # Changing a default changes what an omitted guard means to older workers.
     assert {k: f.default for k, f in CallGuards.model_fields.items()} == {
         "price": None, "must_not_say": [], "confirm_actions": True,
-        "opt_out_confirmation": True, "pin_required": False,
+        "opt_out_confirmation": True, "pin_required": False, "no_card_details": False,
     }
     assert CallPlan(**PLAN).model_dump(mode="json")["guards"] == {}
 

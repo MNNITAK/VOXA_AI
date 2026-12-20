@@ -118,6 +118,7 @@ SOFT_REFERENCES: dict[str, dict[str, str]] = {
     "consent_records": {"contact_id": "contacts"},
     "contacts": {"last_call_id": "calls"},
     "deferred_batches": {"user_id": "users", "call_id": "calls"},
+    "deferred_task_runs": {"task_id": "tasks"},
     "dnc_entries": {"call_id": "calls"},
     "lead_score_history": {"call_id": "calls"},
     "leads": {"assigned_user_id": "users", "last_call_id": "calls"},

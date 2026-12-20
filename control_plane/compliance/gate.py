@@ -66,7 +66,7 @@ from core.briefs.contract import (
     Purpose,
     derive_purpose,
 )
-from core.config.enums import CallDirection, StrEnum, TrustLevel, UsagePool, UsageSourceKind
+from core.config.enums import CallDirection, ContactStage, StrEnum, TrustLevel, UsagePool, UsageSourceKind
 from core.config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -639,14 +639,17 @@ async def _check_concurrency(
         found.ok("concurrency")
 
 
-async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+async def closed_to_everybody(session: AsyncSession, phone: str) -> bool:
+    """On the platform's own list: whoever it is opted out of every workspace."""
     with platform_read():
-        listed = (
-            await session.execute(
-                select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
-            )
-        ).first()
-    if listed is not None:
+        listed = await session.execute(
+            select(PlatformDnc.phone).where(PlatformDnc.phone == phone, PlatformDnc.cleared_at.is_(None))
+        )
+    return listed.first() is not None
+
+
+async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_self: bool) -> None:
+    if await closed_to_everybody(session, phone):
         found.block("dnc", ReasonCode.ON_DNC, list="platform")
         return
     if to_self:
@@ -656,7 +659,10 @@ async def _check_dnc(session: AsyncSession, found: _Findings, phone: str, *, to_
     entry = (await session.execute(select(DncEntry.id).where(DncEntry.phone == phone))).first()
     contact = (
         await session.execute(
-            select(Contact.id).where(Contact.phone_number == phone, Contact.do_not_call.is_(True))
+            select(Contact.id).where(
+                Contact.phone_number == phone,
+                or_(Contact.do_not_call.is_(True), Contact.stage == ContactStage.DO_NOT_CALL),
+            )
         )
     ).first()
     if entry is not None or contact is not None:

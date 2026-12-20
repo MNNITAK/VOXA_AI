@@ -68,6 +68,8 @@ class UserProfile(Base, TimestampMixin, WorkspaceMixin):
     telegram_link_code_hash: Mapped[str | None] = mapped_column(String(64))
     notify_email: Mapped[str | None] = mapped_column(String(320))
     notify_prefs: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    #: ``personal.daily.DailyCalls``. Empty: both calls are off.
+    daily_calls: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     morning_report_at: Mapped[time | None] = mapped_column(Time)
     wakeup_retry_every_min: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     wakeup_max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
@@ -174,7 +176,7 @@ class DeferredBatch(Base, TimestampMixin, WorkspaceMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     call_id: Mapped[str | None] = mapped_column(String(36))
-    #: pending / planning / running / needs_input / done / failed.
+    #: draft (the user still has to say what is allowed) / pending / running / done.
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     #: Caller quotes authorising sends, verified against the transcript.
@@ -182,9 +184,17 @@ class DeferredBatch(Base, TimestampMixin, WorkspaceMixin):
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     report_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: call / dashboard.
+    source: Mapped[str] = mapped_column(String(16), default="call", server_default="call")
+    start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the report goes out, and the last moment anything runs by itself.
+    report_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stop_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DeferredTaskRun(Base, WorkspaceMixin):
+    """One item of the list. Its id is the ``run_id`` of the tool audit."""
+
     __tablename__ = "deferred_task_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -192,11 +202,24 @@ class DeferredTaskRun(Base, WorkspaceMixin):
         ForeignKey("deferred_batches.id", ondelete="CASCADE"), nullable=False, index=True
     )
     step_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The user's words.
     title: Mapped[str] = mapped_column(String(500), nullable=False)
+    task_id: Mapped[str | None] = mapped_column(String(36))
+    #: The user's words that let it act by itself, as they said them.
+    permission: Mapped[str | None] = mapped_column(Text)
+    #: ``{"tool": ..., "args": {...}}``: exactly what it would do.
+    action: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    #: ``action`` as a sentence, which is what the user heard or read.
+    readback: Mapped[str | None] = mapped_column(Text)
+    #: The user said yes to ``readback``. Cleared whenever ``action`` changes.
+    allowed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The yes was used. Committed before the provider is contacted, so it is used once.
+    spent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: pending / running / done / needs_input / failed / skipped.
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    #: A code of ``personal.overnight.service.Why``.
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

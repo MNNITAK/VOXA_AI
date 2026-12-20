@@ -115,3 +115,30 @@ async def test_a_brief_of_another_kind_is_not_a_reminder(a):
     brief = await create_brief(a)
     assert (await a.delete(f"{R}/{brief}")).status_code == 404
     assert brief not in (await a.get(R)).text
+
+
+async def test_daily_calls_are_ones_own_and_need_a_verified_phone(a, b):
+    path = f"{API}/personal/daily-calls"
+    off = (await a.get(path)).json()
+    assert [off[name]["enabled"] for name in ("morning", "evening")] == [False, False]
+    on = {**off, "morning": {"enabled": True, "at": "07:30", "skip_empty": True}}
+    assert (await a.put(path, json=on)).status_code == 409
+    await add_phone(a, verified=False)
+    assert (await a.put(path, json=on)).status_code == 409
+    mine = await add_phone(a)
+    assert (await a.put(path, json=on)).status_code == 200
+    assert (await a.get(path)).json()["morning"]["at"].startswith("07:30")
+    assert (await b.get(path)).json() == off
+
+    async def series():
+        async with system_session() as session:
+            query = select(CallBrief).where(CallBrief.workspace_id == a.workspace_id, CallBrief.is_series)
+            return list((await session.execute(query)).scalars())
+
+    async with system_session() as session:
+        own = (await session.get(UserPhone, mine)).e164
+    (brief,) = await series()
+    assert (brief.target_phone, brief.requested_purpose, brief.status) == (own, "personal_self", "scheduled")
+    assert (await a.delete(f"{API}/personal/phones/{mine}")).status_code == 204
+    assert (await a.get(path)).json()["morning"]["enabled"] is False
+    assert [b.status for b in await series()] == ["cancelled"]

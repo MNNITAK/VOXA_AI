@@ -21,10 +21,11 @@ from control_plane.briefs import completion, lifecycle
 from control_plane.compliance.audit import record_decision
 from control_plane.compliance.gate import ReasonCode
 from control_plane.compliance.signals import notify
-from control_plane.db.models import Call, CallBrief, ComplianceAudit, ConsentRecord, DncEntry, DndRegistry, PlatformDnc
+from control_plane.db.models import Call, CallBrief, ComplianceAudit, ConsentRecord, Contact, DncEntry, DndRegistry, PlatformDnc
 from control_plane.db.locks import lock_lines
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
+from control_plane.leads import followup
 from control_plane.services.telephony import TelephonyError, normalise_number
 from control_plane.tenancy.queries import get_scoped, require_scoped
 from control_plane.tenancy.scope import system_scope, with_scope
@@ -64,34 +65,43 @@ async def _opt_out(call_id: str, *, sure: bool, method: str, question: str, repl
         # A dial being decided at this moment is either before this or sees it.
         await lock_lines(session)
         call = await require_scoped(session, Call, call_id, for_update=True)
-        phone, workspace_id = call.phone_number or "", call.workspace_id
+        phone = call.phone_number or ""
         if call.direction == CallDirection.WEB or not _E164.fullmatch(phone):
             raise NoNumber("this call has no phone number")
         if await _withdrawn_on(session, call_id):
             return True
-        if not sure:
+        if sure:
+            await _withdraw(session, call, question, reply, method, now)
+        else:
             await _stop_workspace(session, call, now)
-            return False
-        session.add(
-            ConsentRecord(
-                workspace_id=workspace_id, phone=phone, contact_id=call.contact_id, kind="marketing",
-                status="withdrawn", method=method, recorded_at=now,
-                evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
-            )
-        )
-        await block_platform(
-            session, phone, source=CONFIRMED, now=now, call_id=call.id, workspace_id=workspace_id
-        )
-        await _audit_opt_out(session, call, now, why="confirmed: nobody on the platform calls this number")
-        await notify(
-            session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id,
-            payload={"call_id": call.id, "phone_number": phone},
-        )
         own_brief = call.brief_id
+    if not sure:
+        await followup.consent_changed(phone, now=now)
+        return False
     logger.warning("call %s: opt-out confirmed, nobody calls this number again", call_id)
     # Committed above: whatever happens now, the gate refuses the number.
     await cancel_everywhere(phone, now=now, keep_brief_id=own_brief)
     return True
+
+
+async def _withdraw(
+    session: AsyncSession, call: Call, question: str, reply: str, method: str, now: datetime
+) -> None:
+    session.add(
+        ConsentRecord(
+            workspace_id=call.workspace_id, phone=call.phone_number, contact_id=call.contact_id, kind="marketing",
+            status="withdrawn", method=method, recorded_at=now,
+            evidence={"call_id": call.id, "question": question[:500], "reply": reply[:500]},
+        )
+    )
+    await block_platform(
+        session, call.phone_number, source=CONFIRMED, now=now, call_id=call.id, workspace_id=call.workspace_id
+    )
+    await _audit_opt_out(session, call, now, why="confirmed: nobody on the platform calls this number")
+    await notify(
+        session, EventType.OPT_OUT_RECORDED, subject_type="call", subject_id=call.id,
+        payload={"call_id": call.id, "phone_number": call.phone_number},
+    )
 
 
 async def settle_transcript(call_id: str, *, now: datetime) -> None:
@@ -276,6 +286,17 @@ async def consent_again(call_id: str, *, question: str, reply: str, now: datetim
     return True
 
 
+async def _stop_leads(phone: str, *, now: datetime) -> None:
+    """Whoever this number is a lead of learns it at once, not with the next refused call."""
+    with system_scope("compliance.opt_out_leads"):
+        async with session_scope() as session:
+            found = await session.execute(select(Contact.workspace_id).where(Contact.phone_number == phone).distinct())
+            workspaces = list(found.scalars())
+    for workspace_id in workspaces:
+        with with_scope(workspace_id):
+            await followup.consent_changed(phone, now=now)
+
+
 async def cancel_everywhere(phone: str, *, now: datetime, keep_brief_id: str | None = None) -> int:
     """Cancel every planned call to ``phone``, whoever planned it. Returns how many.
 
@@ -300,6 +321,7 @@ async def cancel_everywhere(phone: str, *, now: datetime, keep_brief_id: str | N
                 cancelled += await _cancel(brief_id, phone, now)
         except Exception:  # noqa: BLE001 - the gate refuses it anyway
             logger.exception("brief %s was not cancelled after an opt-out", brief_id)
+    await _stop_leads(phone, now=now)
     return cancelled
 
 

@@ -109,6 +109,27 @@ def principal_denial(
     return None
 
 
+def decide_deferred(
+    tool: ConnectorTool, account: ConnectorAccount, user_id: str, mode: PolicyMode, *, allowed: bool
+) -> Decision:
+    """For work that runs while nobody can be asked (§11.1 P4). Anything that
+    would need a question there needs one now, so it is held.
+
+    ``allowed``: the user said yes to exactly this action with these arguments.
+    """
+    if account.user_id != user_id:
+        return Decision(Verdict.DENY, "not_owner")
+    if not tool.deferrable or tool.tier is RiskTier.MONEY:
+        return Decision(Verdict.DENY, "not_deferrable")
+    if mode is PolicyMode.NEVER:
+        return Decision(Verdict.DENY, "policy_never")
+    if allowed:
+        return Decision(Verdict.ALLOW, "allowed_by_user")
+    if tool.tier is RiskTier.READ and mode is PolicyMode.AUTO:
+        return Decision(Verdict.ALLOW, "policy_auto")
+    return Decision(Verdict.CONFIRM, "needs_user")
+
+
 def decide(
     tool: ConnectorTool,
     account: ConnectorAccount,

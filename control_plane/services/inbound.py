@@ -26,7 +26,7 @@ from control_plane.db.session import session_scope
 from control_plane.services import contacts as contact_service
 from control_plane.services import credentials as credential_service
 from control_plane.services import routing
-from control_plane.services.plans import attach_plan, compile_config, own_zone
+from control_plane.services.plans import attach_plan, compile_config, facts_for, own_zone
 from control_plane.services.routing import InboundRejected, Route
 from control_plane.services.telephony import TelephonyError, new_call_id, normalise_number
 from control_plane.tenancy import with_scope
@@ -227,6 +227,7 @@ async def unlock(call: Call, *, now: datetime) -> CallPlan | None:
             config.max_call_duration_s = plan.max_duration_s
             plan.agent_config = config.model_dump(mode="json")
             plan.variables = coerce_variables(config.variables)
+            plan.extra_context = await facts_for(session, agent.id)
             metadata = {**row.call_metadata, "plan": plan.model_dump(mode="json")}
             if admission:
                 metadata["pool"] = str(UsagePool.SELF)

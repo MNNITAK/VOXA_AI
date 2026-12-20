@@ -60,7 +60,10 @@ async def dnd_list_exists() -> None:
         await session.execute(stmt.on_conflict_do_nothing())
 
 
-async def open_the_gate(monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID) -> None:
+async def open_the_gate(
+    monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID, did: str = "+918000000002"
+) -> None:
+    """``did``: a number belongs to one workspace, so another one needs its own."""
     settings = get_settings()
     for name in LIMITS:
         monkeypatch.setattr(settings, name, 1_000_000)
@@ -69,7 +72,7 @@ async def open_the_gate(monkeypatch, workspace_id: str = DEFAULT_WORKSPACE_ID) -
     monkeypatch.setattr(settings, "compliance_allow_promotional", True)
     await providers_ready()
     await dnd_list_exists()
-    await registered_number(workspace_id, "+918000000002")
+    await registered_number(workspace_id, did)
     caps = {"approved": {"concurrent": 1_000_000}}
     async with system_session() as session:
         stmt = insert(SystemFlag).values(key=f"caps:{workspace_id}", value=caps)

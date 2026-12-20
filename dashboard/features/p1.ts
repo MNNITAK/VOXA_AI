@@ -3,4 +3,4 @@
 import type { NavItemId } from "@/lib/nav";
 
 /** Pages that are done and may be linked (today, notes, tasks, assistant). */
-export const pages: NavItemId[] = ["notes", "tasks", "assistant"];
+export const pages: NavItemId[] = ["today", "notes", "tasks", "assistant"];

@@ -24,6 +24,7 @@ from control_plane.events.dispatcher import queue_delivery
 from control_plane.events.outbox import emit
 from control_plane.events.types import EventType
 from control_plane.jobs import ClaimedJob
+from control_plane.leads import followup
 from control_plane.tenancy.queries import NotFound, get_scoped
 from core.briefs.contract import (
     BriefCreate,
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 async def run_on_complete_job(job: ClaimedJob, *, clock: Clock = system_clock) -> None:
     brief_id, index = job.payload["brief_id"], int(job.payload["index"])
+    blocked: str | None = None
     async with session_scope() as session:
         brief = await get_scoped(session, CallBrief, brief_id, for_update=True)
         spec = load_spec(brief) if brief else None
@@ -50,7 +52,7 @@ async def run_on_complete_job(job: ClaimedJob, *, clock: Clock = system_clock) -
         action = spec.on_complete[index]
         uid = str(uuid.uuid5(uuid.NAMESPACE_OID, f"oc:{brief.id}:{index}"))
         if isinstance(action, UpdateCrm):
-            await _update_crm(session, brief, action)
+            blocked = await _update_crm(session, brief, action)
         elif isinstance(action, CreateTask):
             await _create_task(session, brief, action, uid, clock)
         elif isinstance(action, SendWebhook):
@@ -59,19 +61,23 @@ async def run_on_complete_job(job: ClaimedJob, *, clock: Clock = system_clock) -
             await _notify_owner(session, brief, action, uid, clock)
         elif isinstance(action, ScheduleBrief):
             await _schedule(session, brief, spec, action, index, uid, clock)
+    if blocked:
+        await followup.consent_changed(blocked, now=clock.now())
 
 
-async def _update_crm(session: AsyncSession, brief: CallBrief, action: UpdateCrm) -> None:
+async def _update_crm(session: AsyncSession, brief: CallBrief, action: UpdateCrm) -> str | None:
+    """The number, if it is not to be called from now on."""
     contact = await get_scoped(session, Contact, brief.contact_id, for_update=True) if brief.contact_id else None
     if contact is None:
-        return
+        return None
     if action.stage in set(ContactStage):
-        contact.stage = action.stage
+        contact.move_to(action.stage)
     if action.tags:
         contact.tags = [*(contact.tags or []), *(t for t in action.tags if t not in (contact.tags or []))]
     if action.copy_captured:
         captured = {k: v for k, v in ((brief.result or {}).get("captured") or {}).items() if v is not None}
         contact.fields = {**(contact.fields or {}), **captured}
+    return contact.phone_number if action.stage == ContactStage.DO_NOT_CALL else None
 
 
 async def _create_task(
@@ -133,6 +139,9 @@ async def _notify_owner(
     verdict = {True: "succeeded", False: "did not succeed"}.get(succeeded, "is finished")
     why = result.get("reason") or (brief.failure_reason or "").replace("_", " ").lower()
     parts = [result.get("summary"), f"Reason: {why}." if why else None]
+    if captured := result.get("captured"):
+        shown = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in captured.items() if v not in (None, ""))
+        parts.append(shown[:500])
     if result.get("next_action"):
         parts.append(f"Next: {result['next_action']}")
     await _tell(

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Home: what Voxa is, what to do first, then the last week once there are calls.
+ * Home: what Voxa is, what to do first, then the business at a glance.
  *
  * The steps are ticked from real data. A step that cannot be done yet is listed
  * apart and labelled, never offered as a button.
@@ -12,7 +12,6 @@ import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
 import { BetaNumberNotice } from "@/components/BetaNumberNotice";
-import { Overview } from "@/components/home/Overview";
 import { PageHeader } from "@/components/layout/Shell";
 import {
   Badge,
@@ -23,6 +22,7 @@ import {
   Skeleton,
   cx,
 } from "@/components/ui";
+import { BusinessHome } from "@/features/b5.home";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
 import { useSession } from "@/lib/session";
@@ -42,7 +42,7 @@ export default function HomePage() {
     if (!talked && calls.total > calls.items.length) {
       talked = (await api.calls.list({ limit: 500 })).items.some(isBrowserCall);
     }
-    return { agents, calls: calls.total, talked };
+    return { agents, talked };
   }, []);
   const [hidden, setHidden] = useStored("voxa:home:start-hidden");
 
@@ -82,7 +82,7 @@ export default function HomePage() {
           )
         )}
 
-        {data && data.calls > 0 && <Overview />}
+        {data && <BusinessHome />}
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Product

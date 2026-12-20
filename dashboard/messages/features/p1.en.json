@@ -53,7 +53,7 @@
     "youHint": "Your assistant uses these when it calls you.",
     "name": "Your name",
     "language": "Language",
-    "languageHint": "For reminder and wake-up calls.",
+    "languageHint": "For the calls your assistant makes to you.",
     "agentLanguage": "The assistant's own",
     "zone": "Time zone"
   },
@@ -94,6 +94,16 @@
     "add": "Add phone",
     "added": "Phone added. Verify it next."
   },
+  "daily": {
+    "title": "Daily calls",
+    "hint": "Two short calls to your main phone, if you want them. Before it says anything about your day, the assistant asks whether it is you on the line.",
+    "morning": "Morning briefing",
+    "morningHint": "What is on today: your calendar if it is connected, tasks and reminders.",
+    "evening": "Evening wrap-up",
+    "eveningHint": "What got done today, and what is left for tomorrow.",
+    "at": "Time",
+    "skipEmpty": "Do not call when there is nothing to say"
+  },
   "pin": {
     "title": "Phone PIN",
     "hint": "You type it on the phone's keypad when you call your assistant. Anyone can fake a caller ID, so without the PIN it shares nothing on incoming calls.",
@@ -109,5 +119,35 @@
     "wasReset": "PIN removed.",
     "require": "Ask for the PIN when I call in",
     "requireHint": "Keep this on. Without it, anyone who fakes your number can hear your notes."
+  },
+  "today": {
+    "title": "Today",
+    "description": "Your reminders, tasks and calls of the day.",
+    "reminders": "Reminders",
+    "noReminders": "No reminder calls today.",
+    "tasks": "Tasks",
+    "noTasks": "Nothing is due today.",
+    "more": "{count, plural, one {# more open task} other {# more open tasks}}",
+    "calls": "Calls",
+    "noCalls": "No calls today.",
+    "all": "See all",
+    "browserCall": "Browser call",
+    "outbound": "Call made",
+    "inbound": "Call received",
+    "status": {
+      "scheduled": "Planned",
+      "queued": "Waiting",
+      "dialing": "Calling",
+      "ringing": "Ringing",
+      "in_progress": "On the call",
+      "completed": "Finished",
+      "no_answer": "No answer",
+      "busy": "Busy",
+      "failed": "Failed",
+      "canceled": "Cancelled",
+      "declined": "Declined",
+      "transferred": "Transferred",
+      "other": "Over"
+    }
   }
 }

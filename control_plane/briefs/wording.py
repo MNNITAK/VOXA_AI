@@ -6,6 +6,7 @@ to ``core.config.languages``; until then that language gets the English one.
 
 from __future__ import annotations
 
+from core.briefs.daily import MORNING
 from core.config.languages import get, spoken_language
 
 #: ``{name}``: the agent. ``{owner}``: the business or person it calls for.
@@ -63,6 +64,81 @@ RECORDING = {
 }
 
 
+#: The key of ``context.facts`` that holds what a reminder is about, in the user's words.
+REMINDER_FACT = "what to remind them of"
+#: How a call to oneself opens, in the languages of India that agents speak. Others
+#: keep the agent's own opening. Waiting for native speakers (docs/HUMAN_TODO.md).
+_REMINDER = {
+    "en": "Hello, here is your reminder: {text}. Is it done, or shall I call again later?",
+    "hi": "नमस्ते, आपको याद दिलाना था: {text}. यह हो गया, या थोड़ी देर में फिर कॉल करूँ?",
+    "bn": "নমস্কার, আপনাকে মনে করিয়ে দিচ্ছি: {text}. কাজটা হয়ে গেছে, নাকি একটু পরে আবার ফোন করব?",
+    "gu": "નમસ્તે, તમને યાદ અપાવવાનું હતું: {text}. આ થઈ ગયું, કે થોડી વાર પછી ફરી ફોન કરું?",
+    "kn": "ನಮಸ್ಕಾರ, ನಿಮಗೆ ನೆನಪಿಸಬೇಕಿತ್ತು: {text}. ಇದು ಆಯಿತೇ, ಅಥವಾ ಸ್ವಲ್ಪ ಹೊತ್ತಿನ ನಂತರ ಮತ್ತೆ ಕರೆ ಮಾಡಲೇ?",
+    "ml": "നമസ്കാരം, നിങ്ങളെ ഓർമ്മിപ്പിക്കാനാണ് വിളിച്ചത്: {text}. ഇത് കഴിഞ്ഞോ, അതോ കുറച്ചു കഴിഞ്ഞ് വീണ്ടും വിളിക്കട്ടെ?",
+    "mr": "नमस्कार, तुम्हाला आठवण करून द्यायची होती: {text}. हे झालं का, की थोड्या वेळाने पुन्हा फोन करू?",
+    "or": "ନମସ୍କାର, ଆପଣଙ୍କୁ ମନେ ପକାଇବାର ଥିଲା: {text}. ଏହା ହୋଇଗଲା, ନା ଟିକେ ପରେ ପୁଣି କଲ୍ କରିବି?",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਨੂੰ ਯਾਦ ਕਰਵਾਉਣਾ ਸੀ: {text}. ਇਹ ਹੋ ਗਿਆ, ਜਾਂ ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਫਿਰ ਕਾਲ ਕਰਾਂ?",
+    "ta": "வணக்கம், உங்களுக்கு நினைவூட்ட வேண்டியது: {text}. இது முடிந்ததா, அல்லது சிறிது நேரம் கழித்து மீண்டும் அழைக்கட்டுமா?",
+    "te": "నమస్కారం, మీకు గుర్తు చేయాల్సింది: {text}. ఇది అయిపోయిందా, లేక కొంచెం సేపటి తర్వాత మళ్ళీ కాల్ చేయనా?",
+}
+_WAKEUP = {
+    "en": "Hello, this is your wake-up call. Are you awake?",
+    "hi": "नमस्ते, यह आपकी जगाने वाली कॉल है। क्या आपकी नींद खुल गई?",
+    "bn": "নমস্কার, আপনাকে ঘুম থেকে তোলার জন্য ফোন করেছি। আপনার ঘুম ভেঙেছে?",
+    "gu": "નમસ્તે, તમને જગાડવા માટે ફોન કર્યો છે. તમારી ઊંઘ ઊડી ગઈ?",
+    "kn": "ನಮಸ್ಕಾರ, ನಿಮ್ಮನ್ನು ಎಬ್ಬಿಸಲು ಕರೆ ಮಾಡಿದ್ದೇನೆ. ನಿಮಗೆ ಎಚ್ಚರವಾಯಿತೇ?",
+    "ml": "നമസ്കാരം, നിങ്ങളെ ഉണർത്താനാണ് വിളിച്ചത്. നിങ്ങൾ ഉണർന്നോ?",
+    "mr": "नमस्कार, तुम्हाला उठवण्यासाठी फोन केला आहे. तुम्हाला जाग आली का?",
+    "or": "ନମସ୍କାର, ଆପଣଙ୍କୁ ଉଠାଇବା ପାଇଁ କଲ୍ କରିଛି। ଆପଣଙ୍କ ନିଦ ଭାଙ୍ଗିଲା କି?",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਨੂੰ ਜਗਾਉਣ ਲਈ ਕਾਲ ਕੀਤੀ ਹੈ। ਕੀ ਤੁਹਾਡੀ ਨੀਂਦ ਖੁੱਲ੍ਹ ਗਈ?",
+    "ta": "வணக்கம், உங்களை எழுப்புவதற்காக அழைத்தேன். நீங்கள் எழுந்துவிட்டீர்களா?",
+    "te": "నమస్కారం, మిమ్మల్ని నిద్ర లేపడానికి కాల్ చేశాను. మీకు మెలకువ వచ్చిందా?",
+}
+#: ``{owner}``: the user. Nothing private comes before they say that it is them.
+_MORNING = {
+    "en": "Hello, I am calling with your morning briefing. Am I speaking with {owner}?",
+    "hi": "नमस्ते, आपकी सुबह की जानकारी देने के लिए कॉल है। क्या मेरी बात {owner} से हो रही है?",
+    "bn": "নমস্কার, আপনার সকালের খবর জানাতে ফোন করেছি। আমি কি {owner}-এর সঙ্গে কথা বলছি?",
+    "gu": "નમસ્તે, તમારી સવારની માહિતી આપવા ફોન કર્યો છે. શું મારી વાત {owner} સાથે થઈ રહી છે?",
+    "kn": "ನಮಸ್ಕಾರ, ನಿಮ್ಮ ಬೆಳಗಿನ ಮಾಹಿತಿ ತಿಳಿಸಲು ಕರೆ ಮಾಡಿದ್ದೇನೆ. ನಾನು {owner} ಅವರ ಜೊತೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆಯೇ?",
+    "ml": "നമസ്കാരം, നിങ്ങളുടെ രാവിലത്തെ വിവരങ്ങൾ പറയാനാണ് വിളിച്ചത്. ഞാൻ സംസാരിക്കുന്നത് {owner}-നോടാണോ?",
+    "mr": "नमस्कार, तुमची सकाळची माहिती सांगण्यासाठी फोन केला आहे. माझं बोलणं {owner} यांच्याशी होत आहे का?",
+    "or": "ନମସ୍କାର, ଆପଣଙ୍କ ସକାଳର ସୂଚନା ଦେବା ପାଇଁ କଲ୍ କରିଛି। ମୁଁ କ'ଣ {owner}ଙ୍କ ସହ କଥା ହେଉଛି?",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡੀ ਸਵੇਰ ਦੀ ਜਾਣਕਾਰੀ ਦੇਣ ਲਈ ਕਾਲ ਕੀਤੀ ਹੈ। ਕੀ ਮੇਰੀ ਗੱਲ {owner} ਨਾਲ ਹੋ ਰਹੀ ਹੈ?",
+    "ta": "வணக்கம், உங்கள் காலைத் தகவல்களைச் சொல்ல அழைத்தேன். நான் {owner} அவர்களுடன் பேசுகிறேனா?",
+    "te": "నమస్కారం, మీ ఉదయం సమాచారం చెప్పడానికి కాల్ చేశాను. నేను {owner} గారితో మాట్లాడుతున్నానా?",
+}
+_EVENING = {
+    "en": "Hello, I am calling with your evening wrap-up. Am I speaking with {owner}?",
+    "hi": "नमस्ते, आपके आज के दिन का हाल बताने के लिए कॉल है। क्या मेरी बात {owner} से हो रही है?",
+    "bn": "নমস্কার, আপনার আজকের দিনের সারাংশ জানাতে ফোন করেছি। আমি কি {owner}-এর সঙ্গে কথা বলছি?",
+    "gu": "નમસ્તે, તમારા આજના દિવસનો સાર આપવા ફોન કર્યો છે. શું મારી વાત {owner} સાથે થઈ રહી છે?",
+    "kn": "ನಮಸ್ಕಾರ, ನಿಮ್ಮ ಇಂದಿನ ದಿನದ ಸಾರಾಂಶ ತಿಳಿಸಲು ಕರೆ ಮಾಡಿದ್ದೇನೆ. ನಾನು {owner} ಅವರ ಜೊತೆ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆಯೇ?",
+    "ml": "നമസ്കാരം, നിങ്ങളുടെ ഇന്നത്തെ ദിവസത്തിന്റെ ചുരുക്കം പറയാനാണ് വിളിച്ചത്. ഞാൻ സംസാരിക്കുന്നത് {owner}-നോടാണോ?",
+    "mr": "नमस्कार, तुमच्या आजच्या दिवसाचा आढावा सांगण्यासाठी फोन केला आहे. माझं बोलणं {owner} यांच्याशी होत आहे का?",
+    "or": "ନମସ୍କାର, ଆପଣଙ୍କ ଆଜି ଦିନର ସାରାଂଶ ଦେବା ପାଇଁ କଲ୍ କରିଛି। ମୁଁ କ'ଣ {owner}ଙ୍କ ସହ କଥା ହେଉଛି?",
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡੇ ਅੱਜ ਦੇ ਦਿਨ ਦਾ ਹਾਲ ਦੱਸਣ ਲਈ ਕਾਲ ਕੀਤੀ ਹੈ। ਕੀ ਮੇਰੀ ਗੱਲ {owner} ਨਾਲ ਹੋ ਰਹੀ ਹੈ?",
+    "ta": "வணக்கம், உங்கள் இன்றைய நாளின் சுருக்கத்தைச் சொல்ல அழைத்தேன். நான் {owner} அவர்களுடன் பேசுகிறேனா?",
+    "te": "నమస్కారం, మీ ఈ రోజు సారాంశం చెప్పడానికి కాల్ చేశాను. నేను {owner} గారితో మాట్లాడుతున్నానా?",
+}
+
+
+def reminder_opening(language: str | None, *, kind: str, text: str) -> str | None:
+    """Says the reminder itself first, whatever the model does next."""
+    base = get(spoken_language(language)).base
+    if kind == "wakeup":
+        return _WAKEUP.get(base)
+    if not text or base not in _REMINDER:
+        return None
+    return _REMINDER[base].replace("{text}", text.rstrip(" .।!"))
+
+
+def daily_opening(language: str | None, *, preset: str, owner: str) -> str:
+    """Asks whether it is the owner. English where there is no translation: it must be asked."""
+    lines = _MORNING if preset == MORNING else _EVENING
+    return lines.get(get(spoken_language(language)).base, lines["en"]).replace("{owner}", owner)
+
+
 def disclosure(language: str | None, *, name: str, owner: str, recording: bool) -> str:
     """Says that an AI is calling, for whom, and that it may be recorded."""
     base = get(spoken_language(language)).base
@@ -73,4 +149,4 @@ def disclosure(language: str | None, *, name: str, owner: str, recording: bool) 
     return f"{said} {RECORDING[base]}" if recording else said
 
 
-__all__ = ["DISCLOSURE", "RECORDING", "disclosure"]
+__all__ = ["DISCLOSURE", "RECORDING", "REMINDER_FACT", "daily_opening", "disclosure", "reminder_opening"]

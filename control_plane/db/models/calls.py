@@ -123,6 +123,14 @@ class Call(Base, TimestampMixin, WorkspaceMixin):
         Index("ix_calls_agent", "agent_id"),
         Index("ix_calls_campaign", "campaign_id"),
         Index("ix_calls_workspace_created", "workspace_id", "created_at"),
+        # Everything the owner's dashboard needs of a call (B5), without its wide row.
+        Index(
+            "ix_calls_business", "workspace_id", "created_at",
+            postgresql_include=[
+                "direction", "status", "outcome", "answered_at", "language", "duration_s", "cost_total",
+                "principal", "redacted", "agent_id", "brief_id",
+            ],
+        ),
         Index("ix_calls_phone_created", "phone_number", "created_at"),
         Index(
             "ix_calls_analysis_pending", "finalised_at", postgresql_where=text("analysis_status = 'pending'")

@@ -258,6 +258,10 @@ class Settings(BaseSettings):
     sim_daily_runs: int = Field(3, ge=0)
     #: USD a single check may spend on the model. The shared budgets apply as well.
     sim_run_usd: float = Field(0.02, ge=0, allow_inf_nan=False)
+    #: USD an overnight list may spend on the model, and all lists of a workspace
+    #: in a day. The shared budgets apply as well.
+    overnight_run_usd: float = Field(0.03, ge=0, allow_inf_nan=False)
+    overnight_daily_usd: float = Field(0.06, ge=0, allow_inf_nan=False)
 
     # -- connectors: app-level credentials (§7.1) ----------------------------------
     telegram_bot_token: str | None = None

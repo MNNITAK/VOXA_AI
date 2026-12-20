@@ -193,7 +193,7 @@ def install(
         result = await backend.submit_pin(digits)
         if result.get("ok") and (unlocked := result.get("plan")):
             opened = CallPlan.from_wire(unlocked)
-            session.take_over(config_of(opened))
+            session.take_over(config_of(opened), extra_context=opened.extra_context)
             session.metadata["timezone"] = opened.timezone  # for the time tool
         return result
 
