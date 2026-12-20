@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+### Changed (README)
+- The README is a short product page with pictures of the site. The technical overview moved to `docs/TECHNICAL.md`.
+
 ### Fixed (confirming an action on a call)
 - "Haan ji, bilkul, dhanyavaad" is a yes. Thanks or "achha" beside a yes made the assistant ask again.
 

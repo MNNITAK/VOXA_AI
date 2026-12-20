@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="440" viewBox="0 0 1280 440" role="img" aria-labelledby="t d">
+  <title id="t">Voxa</title>
+  <desc id="d">Your assistant is a phone call away. Reminders, wake-up calls, notes and business phone agents, in Hindi, English or a mix.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#05353a"/>
+      <stop offset="1" stop-color="#0b6468"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="0.7" stop-color="#ffb52e"/>
+      <stop offset="1" stop-color="#f29a1f"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb52e" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffb52e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d4c50"/>
+      <stop offset="1" stop-color="#a5672a"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1280" height="440" rx="28"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="440" fill="url(#sky)"/>
+    <circle cx="1010" cy="300" r="260" fill="url(#glow)"/>
+    <circle cx="1010" cy="300" r="165" fill="url(#sun)"/>
+    <path d="M0 330 C 220 270 430 300 640 330 S 1060 380 1280 300 L1280 440 L0 440 Z" fill="#17716f" opacity="0.9"/>
+    <path d="M0 380 C 260 340 520 360 760 385 S 1120 400 1280 370 L1280 440 L0 440 Z" fill="#0d4c50"/>
+
+    <!-- phone -->
+    <g transform="translate(905 70)">
+      <rect width="210" height="400" rx="36" fill="#0f1a1b"/>
+      <rect x="9" y="9" width="192" height="392" rx="28" fill="url(#screen)"/>
+      <rect x="70" y="24" width="70" height="16" rx="8" fill="#0f1a1b"/>
+      <text x="105" y="104" text-anchor="middle" fill="#ffffff" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="46" font-weight="700">7:00</text>
+      <text x="105" y="128" text-anchor="middle" fill="#e6f1ef" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">Papa ki dawai</text>
+      <circle cx="105" cy="196" r="34" fill="#ffb52e"/>
+      <g fill="#2b1c00">
+        <rect x="88" y="190" width="4" height="12" rx="2"><animate attributeName="height" values="12;22;12" dur="1.1s" repeatCount="indefinite"/><animate attributeName="y" values="190;185;190" dur="1.1s" repeatCount="indefinite"/></rect>
+        <rect x="96" y="183" width="4" height="26" rx="2"><animate attributeName="height" values="26;12;26" dur="0.9s" repeatCount="indefinite"/><animate attributeName="y" values="183;190;183" dur="0.9s" repeatCount="indefinite"/></rect>
+        <rect x="104" y="178" width="4" height="36" rx="2"><animate attributeName="height" values="36;18;36" dur="1.3s" repeatCount="indefinite"/><animate attributeName="y" values="178;187;178" dur="1.3s" repeatCount="indefinite"/></rect>
+        <rect x="112" y="185" width="4" height="22" rx="2"><animate attributeName="height" values="22;32;22" dur="1s" repeatCount="indefinite"/><animate attributeName="y" values="185;180;185" dur="1s" repeatCount="indefinite"/></rect>
+        <rect x="120" y="191" width="4" height="10" rx="2"><animate attributeName="height" values="10;20;10" dur="1.2s" repeatCount="indefinite"/><animate attributeName="y" values="191;186;191" dur="1.2s" repeatCount="indefinite"/></rect>
+      </g>
+      <text x="105" y="258" text-anchor="middle" fill="#ffffff" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700">Voxa</text>
+      <text x="105" y="278" text-anchor="middle" fill="#f3ece0" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Your reminder call</text>
+    </g>
+
+    <!-- speech bubbles -->
+    <g font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15">
+      <g transform="translate(640 92)">
+        <rect width="240" height="58" rx="16" fill="#f5f2eb"/>
+        <text x="16" y="23" fill="#566466" font-size="11">You</text>
+        <text x="16" y="44" fill="#14272a">Kal subah 7 baje yaad dilana</text>
+      </g>
+      <g transform="translate(690 166)">
+        <rect width="196" height="58" rx="16" fill="#ffffff" fill-opacity="0.14" stroke="#ffffff" stroke-opacity="0.25"/>
+        <text x="16" y="23" fill="#c9dfdd" font-size="11">Voxa</text>
+        <text x="16" y="44" fill="#ffffff">Theek hai. 7 baje call!</text>
+      </g>
+    </g>
+
+    <!-- wordmark -->
+    <g transform="translate(72 74)">
+      <rect width="64" height="64" rx="16" fill="#ffb52e"/>
+      <g fill="#2b1c00">
+        <rect x="17" y="27" width="4" height="10" rx="2"/>
+        <rect x="25" y="21" width="4" height="22" rx="2"/>
+        <rect x="33" y="15" width="4" height="34" rx="2"/>
+        <rect x="41" y="21" width="4" height="22" rx="2"/>
+        <rect x="49" y="27" width="4" height="10" rx="2"/>
+      </g>
+      <text x="84" y="49" fill="#ffffff" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="800" letter-spacing="-1">Voxa</text>
+    </g>
+    <g font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+      <text x="72" y="210" fill="#ffffff" font-size="46" font-weight="800" letter-spacing="-1">Your assistant is</text>
+      <text x="72" y="262" fill="#ffffff" font-size="46" font-weight="800" letter-spacing="-1">a phone call away</text>
+      <text x="72" y="304" fill="#c9dfdd" font-size="20">Reminders, wake-up calls, notes and business agents.</text>
+      <text x="72" y="332" fill="#c9dfdd" font-size="20">Talk in Hindi, English or a mix. Nothing to install.</text>
+    </g>
+  </g>
+</svg>
