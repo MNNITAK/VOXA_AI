@@ -114,6 +114,7 @@ ENV = {
     "MIGRATE_DATABASE_URL": "postgresql+asyncpg://voxa_owner:owner-role-test-only@postgres:5432/voiceos",
     "SERVICE_TOKEN": "service-token-test-only-000000000000",
     "PROXY_SECRET": "proxy-secret-test-only-0000000000000",
+    "SHARED_DID": "+918000000001",
     "AUTH_ISSUER": "https://clerk.example.com",
     "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY": "pk_live_test-only",
     "CLERK_SECRET_KEY": "sk_live_test-only",
@@ -132,7 +133,6 @@ ENV = {
 def test_preflight_accepts_a_complete_env() -> None:
     assert preflight.env_problems(ENV) == []
     assert preflight.env_problems({**ENV, "DOMAIN": "localhost"}) == []
-    assert preflight.env_problems({**ENV, "SHARED_DID": "+918000000001"}, first=True) == []
 
 
 @pytest.mark.parametrize("name", sorted(preflight.REQUIRED))

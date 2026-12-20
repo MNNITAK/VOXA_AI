@@ -26,4 +26,7 @@ merged (to `integration`), blocked.
 | F8 inbound routing | `feat/f8-inbound-routing` | merged | inbound reaches the live server since 2026-12-19; restrict the trunk to carrier IPs |
 | B1 business knowledge | `feat/b1-knowledge` | merged | documents, web pages, fact sheet, sample brochure; search by meaning is optional (embedder profile) |
 | B7 business actions | `feat/b7-actions` | merged | booking, owner notice, payment links, all off by default; later: Google Sheets, transfers |
+| P1 personal core, P3 reminders | `feat/p1-personal-core`, `feat/p1-verification-call` | merged | notes, tasks, reminders, phone verification call, PIN; needs SHARED_DID and SERVICE_TOKEN on the server; one real verification call still to make |
+| B2 agent builder | `feat/b2-builder` | merged | verdict quality still to be checked with a real model |
+| B3 leads | `feat/b3-leads` | merged | B4 follow-ups in review |
 | Vobiz inbound | — | works | calls reach the worker since 2026-12-19; outage guide in scripts/diagnose_inbound.md |

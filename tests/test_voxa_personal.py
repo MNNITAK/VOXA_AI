@@ -17,8 +17,8 @@ from control_plane.sim import fake_telephony
 from core.utils.clock import FakeClock
 from core.config.schemas import AgentConfig
 from tests.calls import park_other_dials
-from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
 from tests.compliance_world import clean_slate, roomy
+from tests.connector_kit import answer, audit_of, http_client, new_call, new_person, run, run_confirmed, scoped
 from tests.db import system_session
 from tests.gate import providers_ready
 from tests.isolation.registry import phone
