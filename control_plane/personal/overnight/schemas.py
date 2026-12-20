@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from control_plane.personal.overnight.outcomes import Outcome
+
 MAX_ITEMS = 10
 
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -37,6 +39,8 @@ class StepOut(BaseModel):
     #: The user's own words that let it act by itself.
     permission: str | None
     status: StepStatus
+    #: From the recorded results. Only ``sent`` means that something was sent or changed.
+    outcome: Outcome
     #: A code for why it is not done: see ``service.Why``.
     why: str | None
     #: The answer, or a sentence about what went wrong. Can hold text written by

@@ -14,10 +14,14 @@ Newest first.
 - connectors: `connectors/deferred.py` is a second way in to the executor, by `run_id`, with the
   same accounts, settings, limits and audit. Only tools marked `deferrable` can be used: none
   that leads to a phone call or a payment, and no webhooks.
-- A morning report at the end of quiet hours, or 7:00: done, needs you, not done. Event
+- A morning report at the end of quiet hours, or 7:00, on the page, as a notice and by voice
+  (`overnight.report`), in the same groups, in English and Hindi. "Sent or created" needs a
+  recorded success; what was only looked up says so, and its task stays open. Event
   `deferred.report_ready`, with a notice by Telegram and email.
 - It stops at `OVERNIGHT_RUN_USD` and `OVERNIGHT_DAILY_USD`, on the kill switch and on "Stop", and
   goes on after a restart without sending anything twice.
+- A permission counts in either script ("haan bhej do", "हाँ भेज दो"), and a caller may answer
+  the read-back in its words without being taken for an echo.
 - api: `/personal/overnight`. Migration 0038.
 
 ### Added (P1, P3 personal assistant)

@@ -17,10 +17,17 @@ import {
   useToast,
 } from "@/components/ui";
 import { when } from "@/features/p1.api";
-import { GROUPS, MAX_ITEMS, groupOf, overnight, type Item, type OvernightList } from "@/features/p4.api";
+import { MAX_ITEMS, OUTCOMES, overnight, type Item, type OvernightList } from "@/features/p4.api";
 import { useAsync } from "@/lib/hooks";
 
-const TONE = { done: "ok", needsYou: "warn", failed: "danger", waiting: "neutral" } as const;
+const TONE = {
+  sent: "ok",
+  unknown: "warn",
+  waiting: "warn",
+  looked_up: "info",
+  not_done: "danger",
+  to_do: "neutral",
+} as const;
 const REFRESH_MS = 10_000;
 
 type Attempt = (work: () => Promise<unknown>) => Promise<boolean>;
@@ -184,14 +191,17 @@ function Report({ list, busy, attempt }: { list: OvernightList; busy: boolean; a
           </Button>
         )}
       </div>
-      {GROUPS.map((group) => {
-        const items = list.steps.filter((item) => groupOf(item) === group);
+      {OUTCOMES.map((group) => {
+        const items = list.steps.filter((item) => item.outcome === group);
         return (
           items.length > 0 && (
             <section key={group} className="mt-4">
               <Badge tone={TONE[group]}>
                 {t(`group.${group}`)} · {items.length}
               </Badge>
+              {group !== "sent" && group !== "unknown" && (
+                <p className="mt-1 text-xs text-[var(--text-muted)]">{t("nothingSent")}</p>
+              )}
               <ul className="mt-1 divide-y divide-[var(--border)]">
                 {items.map((item) => (
                   <Row key={item.id} item={item} busy={busy} attempt={attempt} />
@@ -211,9 +221,6 @@ function Row({ item, busy, attempt }: { item: Item; busy: boolean; attempt: Atte
     <li className="py-2.5 text-sm">
       <p className="break-words font-medium">{item.title}</p>
       {item.why && <p className="mt-0.5 text-[var(--text-muted)]">{t(`why.${item.why}`)}</p>}
-      {item.status === "done" && !item.readback && (
-        <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t("onlyFound")}</p>
-      )}
       {item.text && <p className="mt-1 whitespace-pre-wrap break-words">{item.text}</p>}
       {item.readback && (item.action_hash || item.allowed) && (
         <p className="mt-1 whitespace-pre-wrap break-words rounded-lg border px-3 py-2">{item.readback}</p>

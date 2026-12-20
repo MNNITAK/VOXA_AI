@@ -11,6 +11,7 @@ after midnight still means the day that was said.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ from control_plane.personal import notes, tasks
 from control_plane.personal.schemas import NoteCreate, TaskCreate
 from core.config.settings import get_settings
 from core.config.tool_names import ToolNameMap
+from core.nlp.affirm import repeats
 from core.nlp.timeparse import ParsedTime, parse_time, spoken, spoken_rule
 
 if TYPE_CHECKING:
@@ -364,6 +366,29 @@ def _reminder_line(reminder: reminders.ReminderOut, facts: CallFacts) -> str:
     return ", ".join(filter(None, [what, often, at]))
 
 
+#: The caller's own words of permission in the read-back of ``overnight.add``.
+_QUOTED = re.compile(r"\d+\. (?:You said|Aapne kaha): (.+?)\. (?:So|Isliye:) ")
+
+
+class OvernightReport(ConnectorTool):
+    name = "overnight.report"
+    description = (
+        "Say what became of the tasks the caller left you for the night. Use it whenever they ask, and say only what "
+        "it returns: something was sent or created only if it stands under that heading."
+    )
+    tier = RiskTier.READ
+
+    async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
+        from control_plane.personal.overnight import service
+
+        if not ctx.user_id:
+            return _NOBODY
+        async with session_scope() as session:
+            facts = await _facts(session, ctx)
+            said = await service.latest(session, user_id=ctx.user_id, language=facts.language)
+        return ToolResult(ok=True, content=said or "They have not left you any tasks.")
+
+
 class AddOvernight(ConnectorTool):
     name = "overnight.add"
     description = (
@@ -444,9 +469,12 @@ class AddOvernight(ConnectorTool):
             elif action.reads:
                 does = f"{item.task}. Main dekh kar bataungi." if hindi else f"{item.task}. I look it up."
             elif item.permission:
+                # The quote comes first: an answer in its words, right after the last word,
+                # can then not be taken for its echo.
+                quote = item.permission.rstrip(" .!।")
                 does = (
-                    f"{action.readback} Aapne kaha: {item.permission}." if hindi
-                    else f"{action.readback} You said: {item.permission}."
+                    f"Aapne kaha: {quote}. Isliye: {action.readback}" if hindi
+                    else f"You said: {quote}. So {action.readback}"
                 )
             else:
                 does = (
@@ -456,6 +484,10 @@ class AddOvernight(ConnectorTool):
             said.append(f"{number}. {does}")
         start = "Aapke so jaane par:" if hindi else "While you are away:"
         return f"{start} {' '.join(said)}"
+
+    def agreed(self, readback: str, reply: str) -> bool:
+        quotes = set(_QUOTED.findall(readback))
+        return len(quotes) == 1 and repeats(reply, quotes.pop())
 
     async def run(self, ctx: ConnectorContext, args: dict[str, Any]) -> ToolResult:
         from control_plane.personal.overnight import service
@@ -497,4 +529,5 @@ class VoxaPersonal(Connector):
         return [
             AddNote(), SearchNotes(), AddTask(), ListTasks(), CompleteTask(),
             CreateReminder(), CreateWakeup(), CancelReminder(), AddOvernight(),
+            OvernightReport(),
         ]

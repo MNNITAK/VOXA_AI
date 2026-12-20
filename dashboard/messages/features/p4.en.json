@@ -21,12 +21,19 @@
   },
   "source": { "call": "From a call", "dashboard": "From the dashboard" },
   "reportAt": "Report at {time}",
-  "onlyFound": "Found out only. Nothing was sent or changed.",
+  "nothingSent": "Nothing was sent or changed.",
   "stop": "Stop",
   "allow": "Yes, do this",
   "dismiss": "Not needed",
   "youSaid": "You said: “{words}”",
-  "group": { "done": "Done", "needsYou": "Needs you", "failed": "Not done", "waiting": "To do" },
+  "group": {
+    "sent": "Sent or created",
+    "unknown": "May have gone through",
+    "waiting": "Prepared, waiting for your yes",
+    "looked_up": "Looked up",
+    "not_done": "Not done",
+    "to_do": "Still to do"
+  },
   "why": {
     "ask": "It needs your yes to do this:",
     "question": "It has a question. Answer it in a new list.",

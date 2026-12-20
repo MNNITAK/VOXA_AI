@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from control_plane.db.models import Event
 from control_plane.events.types import EventType
+from control_plane.personal.overnight.outcomes import language_of, say
 from core.briefs.contract import PERSONAL_KINDS
 from core.config.settings import get_settings
 
@@ -115,12 +116,11 @@ def _cap(p: dict[str, Any], _tz: str | None) -> Notice:
 
 
 def _report(p: dict[str, Any], _tz: str | None) -> Notice:
-    parts = []
-    for key, title in (("done", "Done"), ("needs_you", "Needs you"), ("failed", "Not done")):
-        if items := [str(item)[:120] for item in p.get(key) or []]:
-            parts.append("\n".join([f"{title}:", *(f"- {item}" for item in items)]))
-    parts.append("The answers, and anything that needs your yes, are on the Overnight page of the dashboard.")
-    return Notice("What your assistant did for you", "\n\n".join(parts))
+    title, where = {
+        "en": ("Your overnight list", "The answers, and what needs your yes, are on the Overnight page of the dashboard."),
+        "hi": ("आपके रात के काम", "जवाब, और जिनमें आपकी हाँ चाहिए, डैशबोर्ड के “रात के काम” पेज पर हैं।"),
+    }[language_of(p.get("language"))]
+    return Notice(title, "\n\n".join(filter(None, [say(p, p.get("language")), where])))
 
 
 def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:

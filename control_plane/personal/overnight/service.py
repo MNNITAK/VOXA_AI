@@ -7,7 +7,6 @@ described it. Each function runs in the caller's workspace scope and transaction
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -18,17 +17,20 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from control_plane.connectors.base import RiskTier
 from control_plane.connectors.deferred import Action, action_hash
-from control_plane.db.models import DeferredBatch, DeferredTaskRun, Task, UserProfile
+from control_plane.db.models import DeferredBatch, DeferredTaskRun, Task, ToolAudit, UserProfile
 from control_plane.events import outbox
 from control_plane.events.types import EventType
 from control_plane.jobs import queue
 from control_plane.personal import tasks
+from control_plane.personal.overnight.outcomes import Outcome, grouped, language_of, say
 from control_plane.personal.overnight.schemas import ListOut, StepOut
 from control_plane.personal.schemas import TaskCreate
 from control_plane.tenancy.queries import NotFound, require_scoped
 from core.config.enums import Speaker
 from core.config.settings import get_settings
+from core.nlp import affirm
 from core.utils.clock import Clock, system_clock
 
 RUN_JOB = "overnight.run"
@@ -161,7 +163,7 @@ def _view(batch: DeferredBatch, steps: list[DeferredTaskRun]) -> ListOut:
         start_at=batch.start_at, report_at=batch.report_at, report_ready_at=batch.report_ready_at,
         steps=[
             StepOut(
-                id=s.id, title=s.title, permission=s.permission, status=s.status, why=s.error,
+                id=s.id, title=s.title, permission=s.permission, status=s.status, outcome=outcome(s), why=s.error,
                 text=(s.result or {}).get("text"), readback=s.readback,
                 action_hash=_hash(s) if _askable(batch, s) else None,
                 allowed=s.allowed_at is not None, finished_at=s.finished_at,
@@ -259,18 +261,46 @@ async def dismiss(
 # -- what the runner writes ----------------------------------------------------
 
 
+async def _recorded(session: AsyncSession, step: DeferredTaskRun) -> str | None:
+    """What the audit says this item did: the only source of "sent" and "looked up"."""
+    query = select(ToolAudit.tier).where(ToolAudit.run_id == step.id, ToolAudit.decision == "executed")
+    tiers = set((await session.execute(query)).scalars())
+    if step.spent_at is not None and tiers - {RiskTier.READ}:
+        return "sent"
+    return "looked_up" if RiskTier.READ in tiers else None
+
+
+def outcome(step: DeferredTaskRun) -> Outcome:
+    if step.status in ("pending", "running"):
+        return "to_do"
+    did = (step.result or {}).get("did")
+    if step.status == "done" and did in ("sent", "looked_up"):
+        return did
+    if step.error == "unknown":
+        return "unknown"
+    return "waiting" if step.status == "needs_input" and step.action and step.spent_at is None else "not_done"
+
+
 async def settle(
     session: AsyncSession, step_id: str, status: str, *, why: Why | None = None, text: str | None = None,
     action: Action | None = None, clock: Clock = system_clock,
 ) -> None:
-    """What became of an item. ``action``: what the assistant suggests instead, to be allowed."""
+    """What became of an item. ``done`` stands only with a recorded success.
+    ``action``: what the assistant suggests instead, to be allowed.
+    """
     step = await require_scoped(session, DeferredTaskRun, step_id, for_update=True)
+    did = await _recorded(session, step)
+    if why == "unknown" and did == "sent":  # stopped between the provider's answer and this row
+        status, why = "done", None
+    elif status == "done" and did is None:
+        status, why = "needs_input", "question" if text else "no_answer"
     step.status, step.error, step.finished_at = status, why, clock.now()
-    step.result = {"text": text.replace("\x00", "")[:4_000]} if text else None
+    step.result = {"text": text.replace("\x00", "")[:4_000] if text else None, "did": did}
     if action is not None:
         step.action = {"tool": action.tool, "args": action.args, "reads": action.reads}
         step.readback, step.allowed_at = action.readback, None
-    if status == "done" and step.task_id:
+    # Something was looked up for "Email Ravi", but nobody has mailed Ravi: that task stays open.
+    if status == "done" and did == "sent" and step.task_id:
         batch = await require_scoped(session, DeferredBatch, step.batch_id)
         task = await session.get(Task, step.task_id)
         if task is not None and task.status == "open":  # the user may have deleted it
@@ -294,31 +324,35 @@ async def report(session: AsyncSession, batch: DeferredBatch, clock: Clock = sys
     if batch.report_ready_at is not None:
         return
     steps = await steps_of(session, batch.id)
-    group = {"done": "done", "needs_input": "needs_you"}
-    found: dict[str, list[str]] = {"done": [], "needs_you": [], "failed": []}
-    for step in steps:
-        found[group.get(step.status, "failed")].append(step.title)
+    found = grouped((outcome(step), step.title) for step in steps)
+    language = await session.scalar(select(UserProfile.language).where(UserProfile.user_id == batch.user_id))
     batch.report, batch.report_ready_at = found, clock.now()
     await session.flush()
     await outbox.emit(
         session, EventType.DEFERRED_REPORT_READY, subject_type="deferred_batch", subject_id=batch.id,
         # The user's own words only. What was found stays on the page.
-        payload={"batch_id": batch.id, **{k: [t[:120] for t in v] for k, v in found.items()}},
+        payload={"batch_id": batch.id, "language": language_of(language), **found},
     )
 
 
-_WORD = re.compile(r"\w+")
+async def latest(session: AsyncSession, *, user_id: str, language: str) -> str | None:
+    """The newest list as the notice puts it, for the assistant to say. None without one."""
+    query = select(DeferredBatch).where(DeferredBatch.user_id == user_id, DeferredBatch.start_at.is_not(None))
+    batch = (await session.execute(query.order_by(DeferredBatch.start_at.desc()).limit(1))).scalar_one_or_none()
+    if batch is None:
+        return None
+    return say(grouped((outcome(s), s.title) for s in await steps_of(session, batch.id)), language)
 
 
 def was_said(quote: str, transcript: list[dict[str, Any]]) -> bool:
-    """Are these the caller's words? Speech and model spell a little differently,
-    so most of them have to be there, close together."""
-    wanted = _WORD.findall(quote.casefold())
-    turns = [str(t.get("text") or "").casefold() for t in transcript if t.get("speaker") == Speaker.USER]
+    """Are these the caller's words? Speech and model spell a little differently
+    and may use different scripts, so most of them have to be there, close together."""
+    wanted = affirm.sounds(quote)
+    turns = [affirm.sounds(str(t.get("text") or "")) for t in transcript if t.get("speaker") == Speaker.USER]
     if not wanted:
         return False
     for first in range(len(turns)):
-        near = set(_WORD.findall(" ".join(turns[first : first + 3])))
+        near = {word for turn in turns[first : first + 3] for word in turn}
         if sum(word in near for word in wanted) >= 0.75 * len(wanted):
             return True
     return False

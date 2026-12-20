@@ -947,6 +947,7 @@ The landing page states **"+91 numbers only in this beta"** (finding 19).
 - `connectors/deferred.py` is the executor's way in by `run_id`: same accounts, tool policies, argument checks, limits and audit. Only `deferrable` tools. `read` runs by itself; every other tier runs only with an unused yes to the same action, which is spent (`spent_at`) in the commit before the provider is contacted.
 - An item without an exact action is looked into with the metered LLM, max 6 steps. If it asks for more than a lookup, that becomes a suggestion for the user, so text it has read can at worst make a bad suggestion.
 - Job `overnight.run` (slow runner) begins 10 minutes after a call and not before it has ended; items that need no model go first. After a restart a spent item without a result is reported as "may have gone through".
+- Reports (page, notice, `overnight.report` in a call) group items by `outcomes.py`, from the `tool_audit` rows of the item: "sent or created" needs an `executed` row and a spent yes. Only such an item completes its task.
 - It ends at `OVERNIGHT_RUN_USD` per list, `OVERNIGHT_DAILY_USD` per workspace, the kill switch, "Stop", or the report.
 - Job `overnight.report` closes the list at the end of quiet hours, or 7:00, and emits `deferred.report_ready`: dashboard, Telegram, email. No calls in this version.
 

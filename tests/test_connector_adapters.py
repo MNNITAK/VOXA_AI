@@ -132,7 +132,7 @@ def test_every_write_reads_back_every_argument(tool: ConnectorTool):
         does = Action("email.send", {}, reads=False, readback="Send it to a@example.com.")
         found = [Item("mail Ravi", "go ahead", does)]
         spoken = tool.readback_at({}, CallFacts(datetime.now(timezone.utc), "Asia/Kolkata", "en", found=found))
-        assert "Send it to a@example.com. You said: go ahead." in spoken
+        assert "You said: go ahead. So Send it to a@example.com." in spoken
         return
     if "when" in args:
         args["when"] = "tomorrow at 7 pm"

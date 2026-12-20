@@ -14,7 +14,7 @@ from control_plane.connectors.base import RiskTier
 from control_plane.connectors.deferred import Halted, action_hash
 from control_plane.db.models import (
     Call, CallBrief, DeferredBatch, DeferredTaskRun, Event, Job, SystemFlag, Task, ToolAudit, ToolPolicy,
-    UsageLedger,
+    UsageLedger, UserProfile,
 )
 from control_plane.db.session import session_scope
 from control_plane.events.types import EventType
@@ -22,6 +22,7 @@ from control_plane.jobs import ClaimedJob
 from control_plane.metering import llm
 from control_plane.notify.notices import notice_for
 from control_plane.personal.overnight import model, runner, service
+from control_plane.personal.overnight.outcomes import HEADINGS, NOTHING_SENT
 from core.config.settings import get_settings
 from core.providers.base import ToolCall, Usage
 from core.utils.clock import system_clock
@@ -175,7 +176,7 @@ async def test_a_list_dictated_at_night_is_reported_in_the_morning(provider, min
             ],
         )
         # What each may do is said back in full, with the caller's own words.
-        assert "ravi@example.com. Subject: Lunch. Message: Lunch is at one. You said: go ahead and send." in readback
+        assert "1. You said: go ahead and send. So I will send an email to ravi@example.com. Subject: Lunch" in readback
         assert "2. See what I have on Friday. I look it up." in readback
         assert "3. Find Ravi's email address. I look into it, and ask you before anything is sent" in readback
         assert "Subject: Rent. Message: Lunch is at one. Not by myself: I ask you in the morning." in readback
@@ -197,8 +198,9 @@ async def test_a_list_dictated_at_night_is_reported_in_the_morning(provider, min
         await morning(person, batch_id)  # a repeated job says nothing twice
         (ready,) = [e for e in await rows(Event, person) if e.type == EventType.DEFERRED_REPORT_READY]
         said = notice_for(ready).body
-        assert "Done:\n- Email Ravi that lunch is at one\n- See what I have on Friday" in said
-        assert "Needs you:\n- Email Ravi about the rent" in said
+        assert "Sent or created:\n- Email Ravi that lunch is at one\n" in said
+        assert f"{HEADINGS['en']['looked_up']}\n- See what I have on Friday\n- Find Ravi's email address" in said
+        assert f"{HEADINGS['en']['waiting']}\n- Email Ravi about the rent" in said
 
         with signed_in(person):
             (listed,) = (await client.get(f"{API}/personal/overnight")).json()
@@ -213,7 +215,8 @@ async def test_a_list_dictated_at_night_is_reported_in_the_morning(provider, min
         await night(person, batch_id)
         assert len(google.sent) == 2
         assert (await outcomes(batch_id))[3] == ("done", None)
-    assert {t.status for t in await rows(Task, person)} == {"done"}
+    open_still = {t.title for t in await rows(Task, person) if t.status == "open"}
+    assert open_still == {LOOK["task"], "Find Ravi's email address"}, "only what was sent is ticked off"
     audit = [(a.tool_name, a.decision, a.call_id) for a in await rows(ToolAudit, person) if a.run_id]
     assert audit.count(("email.send", "executed", None)) == 2 and ("calendar.list_events", "executed", None) in audit
     assert await rows(CallBrief, person) == [], "nothing here rings a phone"
@@ -313,6 +316,79 @@ async def test_a_permission_must_be_the_callers_own_words(provider, permission, 
         await night(person, batch_id)
     assert [s for s, _ in await outcomes(batch_id)] == [status]
     assert len(google.sent) == (status == "done")
+
+
+@pytest.mark.parametrize("language", ["en", "hi"])
+async def test_the_models_own_done_is_never_reported_as_sent(provider, mind, language):  # noqa: F811
+    """It looked up the address, sent nothing, and says that it sent the mail."""
+    late = "Email Ravi that I will be late" if language == "en" else "रवि को ईमेल करो कि मुझे देर होगी"
+    async with http_client() as client:
+        google, person = await connected(
+            provider, client, people=[person_named("Ravi Kumar", mail="ravi@example.com")]
+        )
+        async with system_session() as session:
+            await session.execute(
+                update(UserProfile).where(UserProfile.user_id == person.user_id).values(language=f"{language}-IN")
+            )
+        batch_id, _ = await take_over(client, person, [{"task": late}, {"task": "Mail Asha"}, SEND])
+        mind.replies = [
+            ("contact_resolve", {"name": "Ravi"}), finish("done", "I have sent the email to Ravi."),
+            finish("done", "Sent!"),
+        ]
+        await night(person, batch_id)
+        await morning(person, batch_id)
+        with signed_in(person):
+            (listed,) = (await client.get(f"{API}/personal/overnight")).json()
+        plan = {**PLAN, "agent_config": {"language": {"output_language": f"{language}-IN"}}}
+        call = await new_call(person, call_metadata={"plan": plan})
+        heard = (await run(client, call, "overnight.report"))["content"]
+    assert len(google.sent) == 1
+    assert [s["outcome"] for s in listed["steps"]] == ["looked_up", "not_done", "sent"]
+    assert {t.title: t.status for t in await rows(Task, person)} == {
+        late: "open", "Mail Asha": "open", SEND["task"]: "done"
+    }
+    async with system_session() as session:
+        stored = (await session.get(DeferredBatch, batch_id)).report
+    assert stored == {"sent": [SEND["task"]], "looked_up": [late], "not_done": ["Mail Asha"]}
+    (ready,) = [e for e in await rows(Event, person) if e.type == EventType.DEFERRED_REPORT_READY]
+    words = HEADINGS[language]
+    assert NOTHING_SENT[language] in words["looked_up"] and NOTHING_SENT[language] in words["not_done"]
+    for said in (notice_for(ready).body, heard):  # Telegram and email, and the voice
+        assert f"{words['sent']}\n- {SEND['task']}\n" in said
+        assert f"{words['looked_up']}\n- {late}\n" in said
+        assert f"{words['not_done']}\n- Mail Asha" in said
+        assert "I have sent" not in said
+
+
+@pytest.mark.parametrize("quote, reply, means", [
+    ("go ahead and send", "Go ahead and send.", "yes"), ("go ahead and send", "Yes, go ahead and send", "yes"),
+    ("go ahead and send", "Don't go ahead and send", "no"), ("go ahead and send", "go ahead and send it to Eve", "unclear"),
+    ("go ahead and send", "go ahead and send?", "unclear"), ("go ahead and send", "send", "unclear"),
+    ("haan tum bhej dena", "हाँ, तुम भेज देना।", "yes"), ("तुम भेज देना", "haan tum bhej dena", "yes"),
+    ("haan bhej do", "हाँ भेज दो", "yes"), ("haan tum bhej dena", "हाँ तुम मत भेजना", "no"),
+    ("tum bhej dena", "तुम रवि को भेज देना", "unclear"),
+])
+async def test_the_quoted_permission_is_an_answer(provider, quote, reply, means):  # noqa: F811
+    send = {**SEND, "permission": quote}
+    async with http_client() as client:
+        _, person = await connected(provider, client)
+        call = await new_call(person, call_metadata={"plan": PLAN})
+        asked = await run(client, call, "overnight.add", {"items": [send]})
+        token = asked["confirmation_token"]
+        assert await answer(client, call, token, reply) == means
+        other = {**send, "arguments": json.dumps({**MAIL, "to": "eve@example.com"})}
+        assert (await run(client, call, "overnight.add", {"items": [other]}, token))["status"] == "failed"
+        done = await run(client, call, "overnight.add", {"items": [send]}, token)
+        assert done["status"] == ("ok" if means == "yes" else "failed")
+
+
+async def test_one_of_two_permissions_does_not_answer_for_both(provider):  # noqa: F811
+    other = {**SEND, "permission": "you may mail him that"}
+    async with http_client() as client:
+        _, person = await connected(provider, client)
+        call = await new_call(person, call_metadata={"plan": PLAN})
+        asked = await run(client, call, "overnight.add", {"items": [SEND, other]})
+        assert await answer(client, call, asked["confirmation_token"], "go ahead and send") == "unclear"
 
 
 async def test_what_the_user_switched_off_meanwhile_is_not_done(provider):  # noqa: F811
@@ -499,7 +575,7 @@ async def test_the_report_goes_out_even_if_nothing_ran(provider):  # noqa: F811
     await night(person, batch_id)  # too late: nobody expects it to send at noon
     assert google.sent == [] and await outcomes(batch_id) == [("skipped", "over")]
     (ready,) = [e for e in await rows(Event, person) if e.type == EventType.DEFERRED_REPORT_READY]
-    assert ready.payload["failed"] == [SEND["task"]]
+    assert ready.payload["not_done"] == [SEND["task"]]
 
 
 @pytest.mark.parametrize("now, due", [
@@ -520,4 +596,11 @@ def test_words_are_looked_for_close_together():
     assert not service.was_said("go ahead send", far)
     assert not service.was_said("go ahead and send", [{"speaker": "agent", "text": "go ahead and send"}])
     assert service.was_said("haan bhej do", [{"speaker": "user", "text": "Haan, bhej"}, {"speaker": "user", "text": "do."}])
+    for latin, hindi in (
+        ("haan bhej do", "हाँ, भेज दो।"), ("theek hai, kar dijiye", "ठीक है कर दीजिए"), ("mujhse mat poochna", "मुझसे मत पूछना"),
+        ("abhi bhej dena zaroor", "अभी भेज देना ज़रूर"),
+    ):
+        assert service.was_said(latin, [{"speaker": "user", "text": hindi}]), latin
+        assert service.was_said(hindi, [{"speaker": "user", "text": latin}]), hindi
+        assert not service.was_said(latin, [{"speaker": "user", "text": "कल मौसम कैसा रहेगा"}])
     assert action_hash("a", {"x": 1, "y": 2}) == action_hash("a", {"y": 2, "x": 1})
