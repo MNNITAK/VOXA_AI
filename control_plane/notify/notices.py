@@ -127,10 +127,17 @@ def _brief_failed(p: dict[str, Any], tz: str | None) -> Notice | None:
         return None
     what = "wake-up call" if kind == "wakeup" else "reminder call"
     when = _when(p.get("run_at"), tz)
-    reason = str(p.get("failure_reason") or "unknown").replace("_", " ").lower()
-    return Notice(
-        f"Your {what} did not happen", f"Your {what}{f' of {when}' if when else ''} could not be made: {reason}."
-    )
+    code = str(p.get("failure_reason") or "unknown")
+    of = f"Your {what}{f' of {when}' if when else ''}"
+    tries = p.get("attempts_made")
+    rang_late = code == "MISSED" and type(tries) is int and tries > 0  # no time for another try
+    if rang_late or code in ("MAX_ATTEMPTS", "NO_ANSWER", "BUSY", "DECLINED"):
+        rang = f"rang {tries} times" if type(tries) is int and tries > 1 else "rang"
+        return Notice(f"You missed your {what}", f"{of} {rang}, but nobody picked up.")
+    reason = {
+        "MISSED": "our system was late, and it does not ring more than 15 minutes after its time",
+    }.get(code, code.replace("_", " ").lower())
+    return Notice(f"Your {what} did not happen", f"{of} could not be made: {reason}.")
 
 
 def _claim(p: dict[str, Any], tz: str | None) -> Notice:

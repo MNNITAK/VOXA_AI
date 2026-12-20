@@ -2,33 +2,39 @@
 
 P3 owns this file. A reminder *is* a :class:`~control_plane.db.models.CallBrief`
 of kind ``reminder`` or ``wakeup``; there is no second table and no second way to
-dial. Retries until answered, snoozing and escalation are P5's.
+dial. A wake-up rings again until somebody answers it; a snooze is one more brief.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import service as briefs
-from control_plane.db.models import CallBrief, UserPhone, UserProfile, Workspace
+from control_plane.briefs.evaluate import REMINDER_ANSWER, load_spec
+from control_plane.briefs.wording import REMINDER_FACT
+from control_plane.db.models import Call, CallBrief, Task, UserPhone, UserProfile, Workspace
 from control_plane.personal import tasks, words
 from control_plane.tenancy.queries import NotFound, require_scoped
 from core.briefs.contract import (
     PERSONAL_KINDS,
     TERMINAL_BRIEF_STATUSES,
+    BriefConstraints,
     BriefContext,
     BriefCreate,
     BriefSchedule,
     BriefStatus,
     BriefTarget,
+    RetryPolicy,
 )
 from core.briefs.schedule import next_occurrence
 from core.config.settings import get_settings
+from core.nlp.timeparse import spoken
 from core.utils.clock import Clock, system_clock
 
 
@@ -54,16 +60,29 @@ class ReminderOut(BaseModel):
     text: str
     run_at: datetime | None
     recurrence: str | None
+    #: A brief's. ``failed`` also when the phone was picked up but nobody woke up.
     status: str
     phone_label: str
+    #: What they said to it on the phone.
+    answer: Literal["done", "snoozed"] | None = None
 
 
 #: Reminders that are still to come, per person.
 MAX_UPCOMING = 200
 #: How late a confirmed reminder may be made: "in two minutes", answered after three.
 _ANSWER_TIME = timedelta(minutes=5)
-#: Where the user's own words are kept, and what the assistant is told they are.
-_FACT = "what to remind them of"
+#: All tries fit into the quarter of an hour after which a wake-up is missed (§5.3).
+#: ``no_response``: picked up, but nobody answered the question. ``voicemail`` talks too.
+RETRIES = {
+    "wakeup": RetryPolicy(
+        max=3, backoff_s=[180], only_if=["no_answer", "busy", "unknown", "no_response", "voicemail"]
+    ),
+    "reminder": RetryPolicy(max=2, backoff_s=[300], only_if=["no_answer", "busy", "unknown"]),
+}
+MAX_SNOOZES = 3
+#: A try books its whole length in the day's budget (§6.7), so a short one leaves room for the others.
+MAX_CALL_S = 120
+SNOOZE_MINUTES = {"wakeup": 5, "reminder": 10}
 _WAKE_WORDS = frozenset(
     "wake wakeup wake-up waking up alarm call jagana jagane uthana uthane जगाना जगाने उठाना उठाने अलार्म".split()
 )
@@ -111,12 +130,15 @@ async def create(
         kind=reminder.kind,
         target=BriefTarget(phone=phone.e164, name=profile.display_name, language=profile.language),
         objective=objective,
-        context=BriefContext(facts={_FACT: reminder.text} if reminder.text else {}),
+        context=BriefContext(facts={REMINDER_FACT: reminder.text} if reminder.text else {}),
         schedule=BriefSchedule(
             run_at=run_at,
             timezone=timezone or await zone_of(session, profile),
             recurrence=reminder.recurrence,
+            retries=RETRIES[reminder.kind],
         ),
+        # They asked for it themselves.
+        constraints=BriefConstraints(disclose_ai=False, max_duration_s=MAX_CALL_S),
         idempotency_key=f"reminder:{action_id}" if action_id else None,
     )
     try:
@@ -197,6 +219,7 @@ async def _shown(
 ) -> list[ReminderOut]:
     phones = await session.execute(select(UserPhone.e164, UserPhone.label).where(UserPhone.user_id == user_id))
     labels = {number: label for number, label in phones}
+    answers = await _answers(session, [brief.id for brief in briefs_ if brief.status == BriefStatus.DONE])
     shown = []
     for brief in briefs_:
         run_at = brief.run_at
@@ -207,12 +230,22 @@ async def _shown(
             ReminderOut(
                 id=brief.id, kind=brief.kind,
                 # One that was made as a brief, not here, has only its objective.
-                text=facts.get(_FACT, "" if brief.kind == "wakeup" else brief.spec.get("objective", "")),
-                run_at=run_at, recurrence=brief.recurrence, status=brief.status,
+                text=facts.get(REMINDER_FACT, "" if brief.kind == "wakeup" else brief.spec.get("objective", "")),
+                run_at=run_at, recurrence=brief.recurrence,
+                status="failed" if brief.status == BriefStatus.DONE and brief.failure_reason else brief.status, answer=answers.get(brief.id),
                 phone_label=labels.get(brief.target_phone) or brief.target_phone,
             )
         )
     return shown
+
+
+async def _answers(session: AsyncSession, brief_ids: list[str]) -> dict[str, str]:
+    if not brief_ids:
+        return {}
+    calls = await session.execute(
+        select(Call.brief_id, Call.call_metadata).where(Call.brief_id.in_(brief_ids)).order_by(Call.created_at)
+    )
+    return {brief_id: data[REMINDER_ANSWER] for brief_id, data in calls if (data or {}).get(REMINDER_ANSWER)}
 
 
 def find(which: str, known: list[tuple[str, ReminderOut]]) -> tuple[list[tuple[str, ReminderOut]], bool]:
@@ -244,3 +277,81 @@ async def cancel(session: AsyncSession, reminder_id: str, *, user_id: str, clock
         await briefs.cancel(session, brief.id, clock=clock)
     except briefs.Conflict as exc:
         raise ValueError("This reminder is already over.") from exc
+
+
+# -- during the call ----------------------------------------------------------
+
+
+async def _ringing(session: AsyncSession, call_id: str) -> tuple[Call, CallBrief]:
+    """The reminder call in progress and its brief, locked in the order of ``briefs.lifecycle``."""
+    call = await require_scoped(session, Call, call_id, for_update=True)
+    brief = await require_scoped(session, CallBrief, call.brief_id, for_update=True) if call.brief_id else None
+    if brief is None or brief.kind not in PERSONAL_KINDS or brief.requested_purpose != "personal_self":
+        raise ValueError("This is not a reminder call.")
+    if call.ended_at is not None or brief.status not in (BriefStatus.DIALING, BriefStatus.IN_PROGRESS):
+        raise ValueError("This call is over.")
+    return call, brief
+
+
+async def _snoozed(session: AsyncSession, brief: CallBrief) -> tuple[int, str, CallBrief | None]:
+    """How often it was put off before this call, the key of the next snooze, and that brief if it exists."""
+    # ``snooze:{first brief}:{n}``: each snooze is a new brief, so the key counts them.
+    parts = (brief.idempotency_key or "").split(":")
+    first, made = (parts[1], int(parts[2])) if parts[0] == "snooze" else (brief.id, 0)
+    key = f"snooze:{first}:{made + 1}"
+    query = select(CallBrief).where(CallBrief.idempotency_key == key)
+    return made, key, (await session.execute(query)).scalar_one_or_none()
+
+
+async def snooze(
+    session: AsyncSession, call_id: str, minutes: int | None = None, *, clock: Clock = system_clock
+) -> str:
+    """One more call in ``minutes``, as a brief of its own. Its time, to be said.
+
+    Asked twice in one call, the last time counts. Raises ``ValueError`` with a
+    sentence to say.
+    """
+    call, brief = await _ringing(session, call_id)
+    spec = load_spec(brief)
+    if spec is None:
+        raise ValueError("This reminder cannot be read.")
+    made, key, earlier = await _snoozed(session, brief)
+    if made >= MAX_SNOOZES:
+        raise ValueError(f"It has been put off {MAX_SNOOZES} times, which is the most.")
+    now = clock.now()
+    run_at = now + timedelta(minutes=minutes or SNOOZE_MINUTES[brief.kind])
+    try:
+        if earlier is not None:
+            schedule = {**earlier.spec["schedule"], "run_at": run_at}
+            await briefs.update(session, earlier.id, {"schedule": schedule}, version=earlier.version, clock=clock)
+        else:
+            again = briefs.follow_up_spec(spec, {}, parent_id=brief.id, key=key, run_at=run_at)
+            await briefs.create(
+                session, again, user_id=brief.user_id, created_by="tool:personal", schedule=True, clock=clock,
+                system_key=True,
+            )
+    except briefs.Conflict as exc:
+        raise ValueError("The next call is under way already.") from exc
+    call.call_metadata = {**(call.call_metadata or {}), REMINDER_ANSWER: "snoozed"}
+    zone = ZoneInfo(brief.tz or get_settings().default_timezone)
+    plan = call.call_metadata.get("plan") or {}
+    language = ((plan.get("agent_config") or {}).get("language") or {}).get("output_language") or "en"
+    return spoken(run_at.astimezone(zone), language=str(language))
+
+
+async def mark_done(session: AsyncSession, call_id: str, *, clock: Clock = system_clock) -> None:
+    """They did it, or are up. Takes back a snooze of this call and finishes the task it is about."""
+    call, brief = await _ringing(session, call_id)
+    *_, again = await _snoozed(session, brief)
+    if again is not None and again.status == BriefStatus.SCHEDULED:
+        await cancel(session, again.id, user_id=brief.user_id, clock=clock)
+    call.call_metadata = {**(call.call_metadata or {}), REMINDER_ANSWER: "done"}
+    # The task names the brief that was made for it, not its occurrences and snoozes.
+    family = [i for i in (brief.id, brief.parent_brief_id, brief.root_brief_id) if i]
+    found = await session.execute(
+        select(Task.id).where(
+            Task.user_id == brief.user_id, Task.status == "open", Task.remind_brief_id.in_(family)
+        )
+    )
+    for task_id in found.scalars().all():
+        await tasks.complete(session, task_id, user_id=brief.user_id, clock=clock)

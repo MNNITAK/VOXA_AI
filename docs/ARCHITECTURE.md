@@ -474,7 +474,7 @@ The worker independently reports `call_started` (answered) or `not_answered{reas
 | `dispatching` / `dispatched` | No SIP was requested. Delete the room (idempotent; this kills the waiting worker job) → `abandoned` → reschedule. |
 | `sip_requested` / later, no outcome | Wait for the worker report (`call_started` / `not_answered` / `call_ended` / heartbeat). With nothing after 10 min → state `unknown`: it **counts as an attempt** and the brief follows `only_if` (`unknown` is included by default only for `wakeup` and `reminder`, where a second ring to yourself beats a missed alarm). |
 | Worker died mid-call | Heartbeat older than 90 s and LiveKit reports the room gone → finalise `final_source='reconciled'`, `worker_lost`. |
-| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. Each retry of a personal kind has the same 15 min, and is not made when hours or the window would move it. |
+| Scheduler down | Past-due briefs run within the grace period (15 min for personal kinds, 6 h otherwise). Beyond that → `failed(MISSED)` + notify. For a personal kind all retries share those 15 min, counted from the first planned time, and none is made when hours or the window would move it. |
 
 Rule: **a missing room never proves "not dialed".** Only the journal state decides.
 
@@ -1199,7 +1199,7 @@ A schema may change while its feature is being built; its file says who owns it.
 - `take_line()` (§5.2) is now behind F3's `costguard.admit()`. New ways into a call use that, and every phone plan goes through `services/plans.with_call_rules()`.
 - **Connector tools run only in calls.** The executor takes a call and its token; P4's overnight runs need a second way in with the same policy and audit.
 - **Gmail drafts and reading need restricted scopes**, for which Google wants a security assessment. Only `email.send` works without one; `email.draft` waits behind `GMAIL_READ` together with the summaries.
-- `snooze` (P5) is not among the builtins. B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7).
+- B6's page shows its own lists, not every brief. There are no pages yet for webhooks or notices, though their APIs are done (B7).
 - `leads` may hold two rows for a contact: a real one and a self-demo one. 0017 makes leads unscored and `parked`, so nobody already in the database is called because of it.
 - `/account/*` and the missing parts of `/me`, `/admin` and `/internal` still answer 501. They have no owner in wave 2.
 

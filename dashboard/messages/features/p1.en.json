@@ -109,5 +109,35 @@
     "wasReset": "PIN removed.",
     "require": "Ask for the PIN when I call in",
     "requireHint": "Keep this on. Without it, anyone who fakes your number can hear your notes."
+  },
+  "today": {
+    "title": "Today",
+    "description": "Your reminders, tasks and calls of the day.",
+    "reminders": "Reminders",
+    "noReminders": "No reminder calls today.",
+    "tasks": "Tasks",
+    "noTasks": "Nothing is due today.",
+    "more": "{count, plural, one {# more open task} other {# more open tasks}}",
+    "calls": "Calls",
+    "noCalls": "No calls today.",
+    "all": "See all",
+    "browserCall": "Browser call",
+    "outbound": "Call made",
+    "inbound": "Call received",
+    "status": {
+      "scheduled": "Planned",
+      "queued": "Waiting",
+      "dialing": "Calling",
+      "ringing": "Ringing",
+      "in_progress": "On the call",
+      "completed": "Finished",
+      "no_answer": "No answer",
+      "busy": "Busy",
+      "failed": "Failed",
+      "canceled": "Cancelled",
+      "declined": "Declined",
+      "transferred": "Transferred",
+      "other": "Over"
+    }
   }
 }

@@ -57,6 +57,18 @@ Newest first.
   flag are one thing (migration 0031); a blocked contact changes stage only once calls are allowed.
 - dashboard: call now, schedule, pause and the follow-up rules on the lead page, in English and Hindi.
 
+### Added (P5 reminders and wake-ups)
+- A wake-up call rings up to four times, three minutes apart, until somebody answers
+  it. "Hmm" is not an answer: the assistant asks, and rings again after a murmur.
+- In a reminder or wake-up call, "5 minute aur" sets one more call (`snooze`, three times
+  at most) and "ho gaya" marks the reminder and its task as done (`reminder_done`). The
+  next call is a brief, so the scheduler places it and the compliance gate decides.
+- The owner is told when a wake-up call was missed, was picked up but not answered, or
+  rang late, also when the last call was a voicemail or could not be judged. No try is
+  made more than 15 minutes after the first planned time. By default tries are 5 minutes apart.
+- "5 minute aur" and "ho gaya" count even if the worker is lost before its report.
+- Today page: reminders, tasks and calls of the day, in English and Hindi.
+
 ### Added (P1, P3 personal assistant)
 - Notes, tasks, the user's profile, phones and PIN under `/personal`, with pages in
   English and Hindi. Notes and tasks are found by word. A number that another
@@ -195,7 +207,7 @@ Newest first.
 - Every dial of the scheduler (briefs, retries, recurrence, refused wake-ups, run-now) passes
   the real gate. It puts a call off for limits and calling hours; an opt-out ends the brief.
 - A brief that limits have put off for 8 days fails instead of being asked about for ever.
-- No try of a wake-up or a reminder rings more than 15 minutes after it was due. One that calling
+- No try of a wake-up or a reminder rings more than 15 minutes after the first was due. One that calling
   hours or its window would move ends as `MISSED`, and its owner is told.
 - `brief_attempts.refused_at` alone says that a dial rang nobody.
 

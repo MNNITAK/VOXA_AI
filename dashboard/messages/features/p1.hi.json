@@ -109,5 +109,35 @@
     "wasReset": "PIN हट गया।",
     "require": "मेरे कॉल करने पर PIN पूछें",
     "requireHint": "इसे चालू रखें। नहीं तो आपका नंबर नकली बनाकर कोई भी आपके नोट्स सुन सकता है।"
+  },
+  "today": {
+    "title": "आज",
+    "description": "आज के रिमाइंडर, काम और कॉल।",
+    "reminders": "रिमाइंडर",
+    "noReminders": "आज कोई रिमाइंडर कॉल नहीं है।",
+    "tasks": "काम",
+    "noTasks": "आज के लिए कोई काम बाकी नहीं है।",
+    "more": "{count, plural, one {# और काम बाकी} other {# और काम बाकी}}",
+    "calls": "कॉल",
+    "noCalls": "आज कोई कॉल नहीं हुई।",
+    "all": "सब देखें",
+    "browserCall": "ब्राउज़र कॉल",
+    "outbound": "की गई कॉल",
+    "inbound": "आई हुई कॉल",
+    "status": {
+      "scheduled": "तय है",
+      "queued": "इंतज़ार में",
+      "dialing": "कॉल लग रही है",
+      "ringing": "घंटी बज रही है",
+      "in_progress": "कॉल चल रही है",
+      "completed": "पूरी हुई",
+      "no_answer": "जवाब नहीं मिला",
+      "busy": "व्यस्त",
+      "failed": "नहीं हो पाई",
+      "canceled": "रद्द",
+      "declined": "काट दी गई",
+      "transferred": "ट्रांसफ़र हुई",
+      "other": "खत्म"
+    }
   }
 }

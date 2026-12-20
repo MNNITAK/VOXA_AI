@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from control_plane.briefs import completion
+from control_plane.briefs.evaluate import REMINDER_ANSWER, is_awake
 from control_plane.db.models import BriefAttempt, Call, CallBrief
 from control_plane.events.types import EventType
 from core.briefs.contract import (
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 UNKNOWN_OUTCOME = "unknown_outcome"
 #: The compliance gate refused the dial.
 BLOCKED = "blocked"
+
+#: A wake-up whose last call was picked up, but not answered. The brief is ``done``.
+NOT_AWAKE = "NOT_AWAKE"
 
 #: Attempts that never reached the phone do not count as attempts. This many of
 #: them mean that something is broken.
@@ -93,7 +97,10 @@ def retry_policy(brief: CallBrief) -> RetryPolicy:
     policy = schedule_of(brief).retries
     if brief.kind in PERSONAL_KINDS and policy.only_if == RetryPolicy().only_if:
         # Nobody chose: ringing yourself twice beats a missed alarm (§5.3).
-        policy = policy.model_copy(update={"only_if": default_retry_policy(brief.kind).only_if})
+        default = default_retry_policy(brief.kind)
+        policy = policy.model_copy(update={"only_if": default.only_if})
+        if policy.backoff_s == RetryPolicy().backoff_s:  # its first step alone is the whole grace
+            policy = policy.model_copy(update={"backoff_s": default.backoff_s})
     return policy.model_copy(update={"max": brief.retry_max})
 
 
@@ -149,23 +156,24 @@ async def _again(
     session: AsyncSession, brief: CallBrief, at: datetime, *, now: datetime, since: datetime | None = None
 ) -> None:
     """Schedule another try. One of a wake-up or a reminder may be neither moved nor
-    later than its grace, which counts from ``since``: the moment this try was due."""
+    later than its grace. That counts from the moment the first try was due, which
+    ``deferred_since`` keeps from one to the next; ``since`` is for a row without it."""
     from control_plane.briefs.occurrences import catch_up  # it builds on this module
 
     await catch_up(session, brief)
     personal = brief.kind in PERSONAL_KINDS
-    since = since or at
+    since = brief.deferred_since or since or at
     wanted = max(at, now)
     at = in_hours(brief, wanted)
     if personal and (at != wanted or at - since > timedelta(seconds=PERSONAL_GRACE_S)):
         if brief.status == BriefStatus.IN_PROGRESS:
-            _done(brief, now)  # somebody, or a machine, did pick up
+            await _picked_up(session, brief, now)  # somebody, or a machine
         else:
             await fail(session, brief, "MISSED", now=now)
         return
     if has_lapsed(brief, at):
         if brief.status == BriefStatus.IN_PROGRESS:
-            _done(brief, now)  # they did pick up
+            await _picked_up(session, brief, now)
         else:
             await fail(session, brief, "EXPIRED", now=now)
         return
@@ -173,6 +181,15 @@ async def _again(
     brief.next_attempt_at, brief.deferred_since, brief.failing_since = at, since if personal else None, None
     logger.info("brief %s: next attempt at %s", brief.id, at.isoformat())
     await announce(session, EventType.BRIEF_SCHEDULED, brief, now=now, next_attempt_at=at.isoformat())
+
+
+async def _picked_up(session: AsyncSession, brief: CallBrief, now: datetime, *, at: datetime | None = None) -> None:
+    """No more tries, though the last call was not answered as it should. Who asked to
+    be woken hears that it may not have worked."""
+    if brief.kind == "wakeup":
+        brief.failure_reason = NOT_AWAKE
+        await completion.tell_not_awake(session, brief, now=now)
+    _done(brief, at or now)
 
 
 def _done(brief: CallBrief, at: datetime | None) -> None:
@@ -185,6 +202,12 @@ def _done(brief: CallBrief, at: datetime | None) -> None:
 # --------------------------------------------------------------------------- #
 #  After an attempt
 # --------------------------------------------------------------------------- #
+
+
+def _has_said(call: Call) -> bool:
+    """Whether they asked for a later call, or said that it is done. That was stored at
+    once, so it counts even if the worker was lost before its report."""
+    return REMINDER_ANSWER in (call.call_metadata or {})
 
 
 def _heard(call: Call) -> bool:
@@ -249,7 +272,7 @@ async def _decide(
         brief.completed_at = call.ended_at
         brief.next_attempt_at = None
         await announce(session, EventType.BRIEF_CANCELLED, brief, now=now)
-    elif answered and not (call.answered_at is None and not _heard(call)):
+    elif _has_said(call) or (answered and not (call.answered_at is None and not _heard(call))):
         await _after_answer(session, call, attempt, brief, now)
     else:
         await _after_no_answer(session, call, attempt, brief, now)
@@ -261,21 +284,27 @@ async def _after_answer(
     if brief.status != BriefStatus.IN_PROGRESS:
         _move(brief, BriefEvent.ANSWERED)
         brief.next_attempt_at = None
-    if attempt is None or brief.created_by == LAUNCHED:
+    if attempt is None or brief.created_by == LAUNCHED or _has_said(call):
         return _done(brief, call.ended_at)
 
     policy = retry_policy(brief)
     if "answered" not in schedule_of(brief).stop_conditions:
         outcome: RetryOn | None = None
-        if not _heard(call):
+        # A phone can be picked up in one's sleep.
+        asleep = brief.kind == "wakeup" and not is_awake(call)
+        if asleep or not _heard(call):
             outcome = "no_response"
         elif "voicemail" in policy.only_if:
             if call.analysis_status == AnalysisStatus.PENDING:
                 return None  # only the analysis can tell; it calls settle_analysed()
             outcome = "voicemail" if call.outcome == CallOutcome.VOICEMAIL else None
+            # Without an analysis it may have been a machine. Not rung again: it may as well not.
+            asleep = brief.kind == "wakeup" and call.analysis_status != AnalysisStatus.DONE
         if outcome and should_retry(outcome, policy, brief.attempts_made):
             over = min(call.ended_at or now, now) if brief.kind in PERSONAL_KINDS else now
             return await _again(session, brief, over + retry_delay(policy, brief.attempts_made), now=now)
+        if asleep or (outcome == "voicemail" and brief.kind == "wakeup"):
+            return await _picked_up(session, brief, now, at=call.ended_at)
     _done(brief, call.ended_at)
 
 

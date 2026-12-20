@@ -42,7 +42,7 @@ from core.providers.registry import (
     EnvCredentialResolver,
 )
 from core.utils.logging import configure_logging
-from worker import compliance, connector_tools, scripted
+from worker import compliance, connector_tools, reminders, scripted
 from worker.bridge import ControlPlaneClient, ControlPlaneError
 from worker.delivery import Delivery, start_drainer
 from worker.heartbeat import start_heartbeat
@@ -291,6 +291,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     keypad = connector_tools.install(
         session, ctx.room, client, plan, call_token, lambda: transport.participant_identity
     )
+    for name, handler in reminders.handlers(client, plan, call_token).items():
+        session.tools.register(name, handler)
     compliance.install(session, transport, client, plan, call_token)
     guards.install(session, plan.guards)
 
