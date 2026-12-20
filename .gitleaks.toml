@@ -25,6 +25,8 @@ regexes = [
   # Made-up Razorpay key ids in earlier versions of a connector test.
   '''^rzp_live_abcdef12$''',
   '''^rzp_(live|test)_platform1$''',
+  # The key a fake Azure server refuses, in tests/test_azure_llm.py.
+  '''^wrong-key-123$''',
   # Counting string used as a fake webhook secret.
   '''^0123456789abcdef$''',
 ]
