@@ -20,6 +20,7 @@ Newest first.
   pieces) become `•••• 1111`, and a PIN, OTP or CVV read out where one is mentioned is hidden whole:
   in the transcript, events, live monitor, results, notices and the model's prompt. Calls stored
   before this are not changed.
+  The same goes for what a tool stores: call backs, tasks, notes and bookings.
 - api: `/intent-batches`. `/campaigns` no longer lists or changes these lists.
 - dashboard: Scheduled calls, in English and Hindi, with the reason why a call was refused or put off.
 

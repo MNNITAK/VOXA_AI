@@ -50,6 +50,7 @@ from core.config.enums import CallStatus, Principal
 from core.config.schemas import AgentConfig
 from core.config.settings import get_settings
 from core.nlp.affirm import Answer, classify
+from core.nlp.cards import mask_value
 from core.utils.clock import Clock, system_clock
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,7 @@ async def execute(
     clock: Clock = system_clock,
 ) -> Outcome:
     call = await live_call(call_id, call_token)
+    args = mask_value(args)  # tools store what was said: tasks, notes, bookings
     with with_scope(call.workspace_id, user_id=call.principal_user_id):
         async with session_scope() as session:
             decided = await _decide(session, call, tool_name, args, confirmation_token, clock)

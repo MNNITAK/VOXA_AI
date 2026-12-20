@@ -20,8 +20,8 @@ from core.config.enums import AnalysisStatus, CallOutcome, CaptureType
 from core.config.schemas import AgentConfig, CaptureField
 from core.engine.analysis import coerce_captures
 from core.engine.guards import PriceLine
-from core.nlp.cards import mask, mask_value
 from core.nlp.awake import answered
+from core.nlp.cards import mask, mask_value
 
 #: Captured fields that hold the agreed price. Asked for as the first of these.
 PRICE_FIELDS = ("final_price", "agreed_price", "price", "final_offer")
