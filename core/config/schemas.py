@@ -547,24 +547,21 @@ def with_stt_backup(config: AgentConfig) -> AgentConfig:
 
 
 def default_llm_chain() -> ProviderChain:
-    """Groq: Qwen 3.8 with reasoning off, gpt-oss-20b behind it.
+    """GPT-5.4 mini on Azure, Groq's Qwen 3.8 behind it.
 
-    Reasoning is switched off (Qwen) or kept low (gpt-oss) because on a call
-    every token of hidden thinking is silence the caller sits through.
+    GPT-5.4 mini called every tool right in ``bench/llm_compare.py`` and never
+    made up a detail; Qwen is quicker but on Groq's free plan runs out of tokens
+    within a few calls. Reasoning stays off: on a call every token of hidden
+    thinking is silence the caller sits through (Azure sends "none" by default).
     """
     return ProviderChain(
         links=[
+            ProviderLink(provider=LLMProviderId.AZURE, model="gpt-5.4-mini", timeout_ms=3_500),
             ProviderLink(
                 provider=LLMProviderId.GROQ,
                 model="qwen/qwen3.8-27b",
                 timeout_ms=3_500,
                 options={"extra_body": {"reasoning_effort": "none"}},
-            ),
-            ProviderLink(
-                provider=LLMProviderId.GROQ,
-                model="openai/gpt-oss-20b",
-                timeout_ms=4_000,
-                options={"extra_body": {"reasoning_effort": "low"}},
             ),
         ]
     )

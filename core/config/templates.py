@@ -83,17 +83,12 @@ _INDIAN_STACK: dict[str, Any] = {
     "tts": {"links": [{"provider": "sarvam", "model": "bulbul:v4-flash", "timeout_ms": 6_000}]},
     "llm": {
         "links": [
+            {"provider": "azure", "model": "gpt-5.4-mini", "timeout_ms": 3_500},
             {
                 "provider": "groq",
                 "model": "qwen/qwen3.8-27b",
                 "timeout_ms": 3_500,
                 "options": {"extra_body": {"reasoning_effort": "none"}},
-            },
-            {
-                "provider": "groq",
-                "model": "openai/gpt-oss-20b",
-                "timeout_ms": 4_000,
-                "options": {"extra_body": {"reasoning_effort": "low"}},
             },
         ]
     },
