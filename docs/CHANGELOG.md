@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+### Changed (models)
+- New agents and assistants use GPT-5.4 mini on Azure first and Groq's Qwen as the backup. Groq's free plan ran out within a few calls, and the caller then heard nothing.
+
 ### Changed (privacy)
 - The privacy page says exactly what Voxa uses from Google, that it is not sold or used to train AI, and that it follows Google's Limited Use rules.
 
