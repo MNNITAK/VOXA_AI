@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+### Changed (privacy)
+- The privacy page says exactly what Voxa uses from Google, that it is not sold or used to train AI, and that it follows Google's Limited Use rules.
+
 ### Changed (README)
 - The README is a short product page with pictures of the site. The technical overview moved to `docs/TECHNICAL.md`.
 

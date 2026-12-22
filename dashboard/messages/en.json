@@ -369,7 +369,10 @@
           "title": "Connected accounts",
           "points": [
             "If you connect an account, such as Google Calendar, Contacts, Gmail or Sheets, Voxa uses it only for the actions you allow.",
-            "The access is stored encrypted. Disconnecting deletes it here. To withdraw Google's permission as well, remove Voxa in your Google account under third-party access."
+            "The access is stored encrypted. Disconnecting deletes it here. To withdraw Google's permission as well, remove Voxa in your Google account under third-party access.",
+            "From Google, Voxa uses only what an action you ask for needs: your calendar events to tell you what is coming up and to add an event, a contact's name, number and email address to find who you mean, permission to send an email you have said yes to, and the spreadsheets Voxa creates. It cannot read your inbox or your other files.",
+            "During a call, that information is passed to the speech and language services that run the conversation, only to carry out your request. It is not sold, not used for advertising, not shown to other users, and not used to train AI models.",
+            "Voxa's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements (developers.google.com/terms/api-services-user-data-policy)."
           ]
         },
         {
