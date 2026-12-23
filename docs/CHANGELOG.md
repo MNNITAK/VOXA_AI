@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+### Changed (Android app look)
+- Inside the app the site is light and Material 3 styled; the website stays dark. Top app bar with the page name and a back arrow, Material navigation bar with active pills, pill buttons with press feedback, outlined fields, rounded cards, tables shown as list rows, dialogs and the "More" menu as bottom sheets, snackbars above the tabs, light status and navigation bars, light launch and offline screens (APK 1.0.3).
+- Fixed on phones, in the app and the browser: long call summaries pushed the Today page wider than the screen.
+
 ### Added (Android app)
 - `mobile/`: the Voxa Android app, the live site in a Capacitor shell, with its own icon, dark launch screen, microphone permission and an offline screen.
 - In the app the website draws bottom tabs, honours the back button, vibrates on taps, keeps clear of the notch and stops text selection and zoom (`html.in-app`). Browsers see no change.

@@ -449,6 +449,7 @@
       "title": "Talk to Voxa",
       "body": "Over the internet, no phone call needed. Tap the circle and say what you need.",
       "noAssistant": "Your assistant is not set up yet."
-    }
+    },
+    "back": "Back"
   }
 }
