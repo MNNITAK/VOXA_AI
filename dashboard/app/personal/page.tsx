@@ -78,7 +78,7 @@ export default function TodayPage() {
       <div className="mb-5">
         <AssistantPanel />
       </div>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
         <Section
           title={t("reminders")}
           icon={<BellRing className="h-4 w-4" />}

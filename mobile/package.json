@@ -5,7 +5,7 @@
   "description": "The Voxa Android app: voxa.voidcraft.work in a Capacitor shell.",
   "scripts": {
     "sync": "cap sync android",
-    "icons": "capacitor-assets generate --android --iconBackgroundColor '#ffb52e' --splashBackgroundColor '#08090c'",
+    "icons": "capacitor-assets generate --android --iconBackgroundColor '#ffb52e' --splashBackgroundColor '#f4f8f7'",
     "apk": "cap sync android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {

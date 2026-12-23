@@ -26,8 +26,9 @@ export function NativeBridge() {
     document.documentElement.classList.add("in-app");
     const cleanups: Array<() => void> = [];
 
-    void call("StatusBar", "setStyle", { style: "DARK" });
-    void call("StatusBar", "setBackgroundColor", { color: "#0d0f14" });
+    // Light bars with dark icons, as the app is light (globals.css, html.in-app).
+    void call("StatusBar", "setStyle", { style: "LIGHT" });
+    void call("StatusBar", "setBackgroundColor", { color: "#f4f8f7" });
     void call("SplashScreen", "hide", { fadeOutDuration: 200 });
 
     /** `voxa://signin?ticket=…&state=…`, from the sign-in tab in Chrome. */
@@ -72,6 +73,10 @@ export function NativeBridge() {
     };
     document.addEventListener("click", onTap, { capture: true });
     cleanups.push(() => document.removeEventListener("click", onTap, { capture: true }));
+
+    const onScroll = () => document.documentElement.classList.toggle("scrolled", window.scrollY > 4);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    cleanups.push(() => window.removeEventListener("scroll", onScroll));
 
     const update = () => setOffline(!navigator.onLine);
     update();

@@ -27,7 +27,7 @@ export async function generateViewport(): Promise<Viewport> {
   return {
     width: "device-width",
     initialScale: 1,
-    themeColor: "#08090c",
+    themeColor: app ? "#f4f8f7" : "#08090c",
     // An app does not zoom; a website must stay zoomable.
     ...(app ? { maximumScale: 1, userScalable: false, viewportFit: "cover" as const } : {}),
   };

@@ -46,7 +46,7 @@ export function CallPanel({
 
       {phase === "idle" && (
         <p className="max-w-xs text-center text-sm text-[var(--text-dim)]">
-          Your browser will ask for the microphone. Speak naturally — you can
+          You may be asked for the microphone. Speak naturally — you can
           interrupt at any time.
         </p>
       )}

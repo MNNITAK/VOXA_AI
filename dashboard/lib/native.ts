@@ -76,7 +76,7 @@ export function tap(style: "LIGHT" | "MEDIUM" | "HEAVY" = "LIGHT"): void {
 /** Opens a page in a Chrome tab over the app; in a browser, in a new tab. */
 export async function openInBrowser(url: string): Promise<void> {
   if (plugin("Browser")) {
-    await call("Browser", "open", { url, toolbarColor: "#08090c" });
+    await call("Browser", "open", { url, toolbarColor: "#f4f8f7" });
     return;
   }
   window.open(url, "_blank", "noopener");

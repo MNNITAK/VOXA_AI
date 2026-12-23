@@ -4,6 +4,9 @@ Newest first.
 
 ## Unreleased
 
+### Changed (Android app look)
+- Inside the app the site is light and Material 3 styled; the website stays dark. Top app bar with the page name and a back arrow, Material navigation bar with active pills, pill buttons with press feedback, outlined fields, rounded cards, tables shown as list rows, dialogs and the "More" menu as bottom sheets, snackbars above the tabs, light status and navigation bars, light launch and offline screens (APK 1.0.3).
+- Fixed on phones, in the app and the browser: long call summaries pushed the Today page wider than the screen.
 ### Changed (models)
 - New agents and assistants use GPT-5.4 mini on Azure first and Groq's Qwen as the backup. Groq's free plan ran out within a few calls, and the caller then heard nothing.
 
