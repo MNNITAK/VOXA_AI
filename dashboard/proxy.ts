@@ -12,6 +12,8 @@ const PUBLIC_PAGES = [
   /^\/(sign-in|sign-up|legal|api\/public)(\/|$)/,
   // Landing and sign-up steps of the funnel. The later steps build an agent.
   /^\/start(\/signup)?$/,
+  // The Android app's welcome screen and its sign-in through Chrome.
+  /^\/app(\/sign-in|\/ticket)?$/,
 ];
 
 export default clerkMiddleware(

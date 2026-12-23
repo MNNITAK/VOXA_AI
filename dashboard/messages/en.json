@@ -421,5 +421,34 @@
     "crashBody": "Try again, or go back to the home page.",
     "adminTitle": "For administrators",
     "adminBody": "This page is for the people who run Voxa. Nothing here is needed to use your workspace."
+  },
+  "app": {
+    "title": "Your assistant is a phone call away",
+    "body": "Reminders, wake-up calls, notes and your list. Talk in Hindi, English or a mix.",
+    "google": "Continue with Google",
+    "opening": "Opening Google…",
+    "agree": "By continuing you agree to the <terms>terms</terms> and the <privacy>privacy policy</privacy>.",
+    "startInApp": "Start the sign-in from the Voxa app.",
+    "returning": "Signed in. Going back to the Voxa app…",
+    "openApp": "Open the Voxa app",
+    "handoffFailed": "That did not work.",
+    "retry": "Try again",
+    "signingIn": "Signing you in…",
+    "ticketFailed": "Sign-in did not finish.",
+    "offlineTitle": "You're offline",
+    "offlineBody": "Voxa needs the internet. Your reminders still ring by phone.",
+    "tabs": {
+      "label": "Main",
+      "today": "Today",
+      "reminders": "Reminders",
+      "talk": "Talk",
+      "calls": "Calls",
+      "more": "More"
+    },
+    "talk": {
+      "title": "Talk to Voxa",
+      "body": "Over the internet, no phone call needed. Tap the circle and say what you need.",
+      "noAssistant": "Your assistant is not set up yet."
+    }
   }
 }
