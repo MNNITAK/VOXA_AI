@@ -127,7 +127,7 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
       )}
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 pt-14 outline-none lg:pl-64 lg:pt-0">
-        <div key={pathname} className="page mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
           {isAdminPath(pathname) ? <AdminOnly>{children}</AdminOnly> : children}
         </div>
       </main>

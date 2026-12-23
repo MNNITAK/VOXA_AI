@@ -85,6 +85,23 @@ export function takeSignInState(state: string | null): boolean {
   }
 }
 
+const TICKET_KEY = "voxa.signin.ticket";
+
+/** Keeps a ticket that came with the right state, for `/app/ticket` to take once. */
+export function keepTicket(ticket: string): void {
+  sessionStorage.setItem(TICKET_KEY, ticket);
+}
+
+/**
+ * The ticket `keepTicket` kept, once. A link to `/app/ticket` from elsewhere
+ * finds nothing here, so it cannot sign anybody in to another account.
+ */
+export function takeTicket(): string | null {
+  const ticket = sessionStorage.getItem(TICKET_KEY);
+  sessionStorage.removeItem(TICKET_KEY);
+  return ticket;
+}
+
 /** The link Chrome follows to give the ticket to this app, and to no other. */
 export function handOffUrl(ticket: string, state: string): string {
   const query = new URLSearchParams({ ticket, state }).toString();

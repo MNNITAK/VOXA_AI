@@ -2,8 +2,8 @@
 
 /**
  * Inside the Android app: turns the one-time ticket from Chrome into a session.
- * The ticket arrives in the fragment, which is never sent to a server or logged.
- * `NativeBridge` only sends the app here after checking the sign-in state.
+ * Only a ticket that `NativeBridge` kept after checking the sign-in state is
+ * used; nothing in the address can sign anybody in.
  */
 
 import { useAuth, useSignIn } from "@clerk/nextjs";
@@ -11,6 +11,8 @@ import { AudioLines } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+
+import { inApp, takeTicket } from "@/lib/native";
 
 export default function AppTicketPage() {
   const t = useTranslations("app");
@@ -23,9 +25,7 @@ export default function AppTicketPage() {
   useEffect(() => {
     if (!isLoaded || started.current) return;
     started.current = true;
-    const ticket = new URLSearchParams(window.location.hash.slice(1)).get("t");
-    // Out of the address bar and the history at once.
-    history.replaceState(null, "", "/app/ticket");
+    const ticket = inApp() ? takeTicket() : null;
     if (isSignedIn) {
       router.replace("/personal");
       return;

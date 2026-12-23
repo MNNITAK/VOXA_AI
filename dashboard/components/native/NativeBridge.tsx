@@ -11,7 +11,10 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { inApp, plugin, takeSignInState, tap } from "@/lib/native";
+import { inApp, keepTicket, plugin, takeSignInState, tap } from "@/lib/native";
+
+/** The launch link stays the same for the app's whole life; it is used once. */
+const LAUNCH_SEEN = "voxa.launch.seen";
 
 type Listener = { remove: () => void | Promise<void> };
 type AppPlugin = {
@@ -54,11 +57,19 @@ export function NativeBridge() {
         router.replace("/app");
         return;
       }
-      router.replace(`/app/ticket#t=${encodeURIComponent(ticket)}`);
+      keepTicket(ticket);
+      router.replace("/app/ticket");
     };
 
     if (app) {
-      app.getLaunchUrl().then((launch) => openLink(launch?.url)).catch(() => {});
+      app
+        .getLaunchUrl()
+        .then((launch) => {
+          if (!launch?.url || sessionStorage.getItem(LAUNCH_SEEN) === launch.url) return;
+          sessionStorage.setItem(LAUNCH_SEEN, launch.url);
+          openLink(launch.url);
+        })
+        .catch(() => {});
       app
         .addListener("appUrlOpen", ((data: { url: string }) => openLink(data.url)) as (d: never) => void)
         .then((l) => cleanups.push(() => void l.remove()));
