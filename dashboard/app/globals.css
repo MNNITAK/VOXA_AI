@@ -269,6 +269,8 @@ body:has(.front) {
   --text-muted: #c9dfdd;
   --text-dim: #9fc2c0;
   --focus: #ffb52e;
+  --sun: #ffb52e;
+  --sun-ink: #2b1c00;
   color: var(--text);
 }
 
