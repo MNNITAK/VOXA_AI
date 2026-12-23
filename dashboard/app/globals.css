@@ -300,3 +300,122 @@ body:has(.front) {
 .ringing {
   animation: ringing 2.2s ease-in-out infinite;
 }
+
+/* ------------------------------------------------------------------------- *
+ * Inside the Android app (`html.in-app`, see components/native/). Nothing here
+ * applies to the website in a browser.
+ * ------------------------------------------------------------------------- */
+.app-tabbar {
+  display: none;
+}
+
+html.in-app {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+html.in-app body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+/* Where people type or copy, text stays selectable. */
+html.in-app :is(input, textarea, [contenteditable="true"], pre, code, .selectable) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+html.in-app ::-webkit-scrollbar {
+  display: none;
+}
+html.in-app :is(button, a, [role="button"]) {
+  touch-action: manipulation;
+}
+html.in-app :is(button, [role="button"]):active:not(:disabled) {
+  transform: scale(0.97);
+  transition: transform 80ms ease-out;
+}
+
+/* Around the notch and the gesture bar. */
+html.in-app header.fixed {
+  padding-top: env(safe-area-inset-top);
+  height: calc(3.5rem + env(safe-area-inset-top));
+}
+html.in-app main#content {
+  padding-top: calc(3.5rem + env(safe-area-inset-top));
+  padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 1024px) {
+  html.in-app main#content {
+    padding-top: 0;
+  }
+}
+
+/* Pages slide in a little, as screens do in apps. */
+html.in-app main#content > .page {
+  animation: app-page-in 180ms ease-out both;
+}
+@keyframes app-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.in-app main#content > .page {
+    animation: none;
+  }
+}
+
+html.in-app .app-tabbar {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 45;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: end;
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border);
+}
+@media (min-width: 1024px) {
+  html.in-app .app-tabbar {
+    display: none;
+  }
+}
+.app-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-height: 52px;
+  justify-content: flex-end;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+.app-tab.is-active,
+.app-tab[aria-current="page"] {
+  color: var(--text);
+}
+.app-tab.is-active svg {
+  color: var(--accent);
+}
+.app-tab-main {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-top: -18px;
+  border-radius: 9999px;
+  background: #ffb52e;
+  color: #2b1c00;
+  box-shadow: 0 6px 18px rgb(255 181 46 / 0.3);
+}
+.app-tab-main.is-active {
+  outline: 3px solid color-mix(in srgb, #ffb52e 35%, transparent);
+}

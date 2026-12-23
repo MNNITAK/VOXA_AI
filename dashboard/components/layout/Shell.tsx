@@ -13,6 +13,7 @@ import { SignInButton, Show, UserButton } from "@clerk/nextjs";
 import { SignupRefused, isSignupRefusal } from "@/components/auth/SignupRefused";
 import { LanguageSwitch } from "@/components/layout/LanguageSwitch";
 import { NAV_ICONS } from "@/components/layout/nav-icons";
+import { TabBar } from "@/components/native/TabBar";
 import { Badge, ButtonLink, Card, Dot, ErrorState, Skeleton, cx } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/hooks";
@@ -27,7 +28,7 @@ import { warningTexts } from "@/lib/warnings";
  * open to signed-out visitors, and an agent demo is not the place for somebody's
  * internal navigation.
  */
-const BARE_PREFIXES = ["/try", "/start", "/sign-in", "/sign-up", "/legal"];
+const BARE_PREFIXES = ["/try", "/start", "/sign-in", "/sign-up", "/legal", "/app"];
 
 export function Shell({ children, signIn }: { children: ReactNode; signIn: boolean }) {
   const pathname = usePathname();
@@ -126,10 +127,11 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
       )}
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 pt-14 outline-none lg:pl-64 lg:pt-0">
-        <div className="mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
+        <div key={pathname} className="page mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
           {isAdminPath(pathname) ? <AdminOnly>{children}</AdminOnly> : children}
         </div>
       </main>
+      <TabBar onMore={() => setMenuPath(pathname)} />
     </div>
   );
 }
