@@ -9,7 +9,7 @@ const config: CapacitorConfig = {
   appId: "work.voidcraft.voxa",
   appName: "Voxa",
   webDir: "www",
-  backgroundColor: "#08090c",
+  backgroundColor: "#f4f8f7",
   server: {
     url: "https://voxa.voidcraft.work/app",
     androidScheme: "https",
@@ -28,11 +28,11 @@ const config: CapacitorConfig = {
   plugins: {
     SplashScreen: {
       launchAutoHide: false,
-      backgroundColor: "#08090c",
+      backgroundColor: "#f4f8f7",
       showSpinner: false,
       androidScaleType: "CENTER_CROP",
     },
-    StatusBar: { style: "DARK", backgroundColor: "#0d0f14", overlaysWebView: false },
+    StatusBar: { style: "LIGHT", backgroundColor: "#f4f8f7", overlaysWebView: false },
     Keyboard: { resize: "native" as never },
   },
 };

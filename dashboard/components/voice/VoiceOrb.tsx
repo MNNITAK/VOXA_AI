@@ -57,7 +57,8 @@ export function VoiceOrb({
         disabled={!clickable}
         aria-label={clickable ? "Start call" : COPY[phase]}
         className={cx(
-          "relative grid h-56 w-56 place-items-center rounded-full transition-transform duration-300",
+          "voice-orb relative grid h-56 w-56 place-items-center rounded-full transition-transform duration-300",
+          live ? "is-live" : "is-idle",
           clickable && "cursor-pointer hover:scale-[1.03] active:scale-[0.99]",
           !clickable && "cursor-default",
         )}
@@ -90,7 +91,7 @@ export function VoiceOrb({
         <span
           aria-hidden
           className={cx(
-            "absolute inset-12 rounded-full transition-colors duration-300",
+            "orb-core absolute inset-12 rounded-full transition-colors duration-300",
             live
               ? "bg-[var(--accent)]/18 ring-1 ring-[var(--accent)]/50"
               : "bg-[var(--surface-3)] ring-1 ring-[var(--border-strong)]",
@@ -110,7 +111,7 @@ export function VoiceOrb({
           )}
         />
 
-        <span className="relative text-sm font-medium tracking-wide text-[var(--text-muted)]">
+        <span className="orb-label relative text-sm font-medium tracking-wide text-[var(--text-muted)]">
           {phase === "idle" ? "Talk" : ""}
         </span>
       </button>

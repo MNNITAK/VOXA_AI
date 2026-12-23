@@ -42,7 +42,7 @@ export function Card({
   return (
     <div
       className={cx(
-        "min-w-0 rounded-xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
+        "ui-card min-w-0 rounded-xl border bg-[var(--surface-1)] shadow-[0_1px_2px_rgba(0,0,0,0.35)]",
         padded && "p-5",
         className,
       )}
@@ -110,7 +110,7 @@ type Size = "sm" | "md";
 
 const buttonClass = (variant: Variant, size: Size, className?: string) =>
   cx(
-    "inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium whitespace-nowrap",
+    `ui-btn ui-btn-${variant} inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium whitespace-nowrap`,
     "transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed",
     size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
     VARIANTS[variant],
@@ -203,7 +203,8 @@ export function Badge({
   return (
     <span
       className={cx(
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+        "ui-badge inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+        `ui-tone-${tone}`,
         TONES[tone],
         className,
       )}
@@ -236,7 +237,7 @@ export function Dot({ tone = "neutral", pulse }: { tone?: Tone; pulse?: boolean 
 /* ------------------------------------------------------------------ */
 
 const FIELD =
-  "w-full rounded-lg border bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--text)] " +
+  "ui-field w-full rounded-lg border bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--text)] " +
   "transition-colors placeholder:text-[var(--text-dim)] " +
   "focus:border-[var(--accent)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]";
 
@@ -540,7 +541,7 @@ export function Tabs({
   onChange: (id: string) => void;
 }) {
   return (
-    <div className="flex gap-1 overflow-x-auto border-b pb-px">
+    <div className="ui-tabs flex gap-1 overflow-x-auto border-b pb-px">
       {tabs.map((tab) => (
         <button
           key={tab.id}
@@ -592,8 +593,8 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+    <div className="ui-modal-wrap fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="ui-scrim absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
       <div
         ref={ref}
         role="dialog"
@@ -601,7 +602,7 @@ export function Modal({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cx(
-          "fade-up relative w-full rounded-xl border bg-[var(--surface-1)] shadow-2xl",
+          "ui-modal fade-up relative w-full rounded-xl border bg-[var(--surface-1)] shadow-2xl",
           width,
         )}
       >
@@ -651,13 +652,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         role="status"
         aria-live="polite"
-        className="pointer-events-none fixed bottom-5 right-0 z-[60] sm:right-5 flex w-full max-w-full flex-col gap-2 px-4 sm:max-w-sm sm:px-0"
+        className="ui-toasts pointer-events-none fixed bottom-5 right-0 z-[60] sm:right-5 flex w-full max-w-full flex-col gap-2 px-4 sm:max-w-sm sm:px-0"
       >
         {toasts.map((toast) => (
           <div
             key={toast.id}
             className={cx(
-              "fade-up pointer-events-auto rounded-lg border px-4 py-2.5 text-sm shadow-lg backdrop-blur",
+              "ui-toast fade-up pointer-events-auto rounded-lg border px-4 py-2.5 text-sm shadow-lg backdrop-blur",
               TONES[toast.tone],
             )}
           >

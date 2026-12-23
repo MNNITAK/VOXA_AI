@@ -2,7 +2,7 @@
 
 /** Application shell: navigation, language, live-call count and account menu. */
 
-import { AudioLines, ChevronRight, House, Menu, X } from "lucide-react";
+import { ArrowLeft, AudioLines, ChevronRight, House, Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -77,8 +77,11 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
         {menu}
       </aside>
 
-      <header className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b bg-[var(--surface-1)] px-4 lg:hidden">
-        <Brand />
+      <header className="app-topbar fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b bg-[var(--surface-1)] px-4 lg:hidden">
+        <span className="web-only min-w-0">
+          <Brand />
+        </span>
+        <AppBarTitle pathname={pathname} />
         {liveCalls > 0 && (
           <Badge tone="ok" className="ml-auto">
             <Dot tone="ok" pulse /> {t("live", { count: liveCalls })}
@@ -90,7 +93,7 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
           aria-label={t("openMenu")}
           aria-expanded={menuOpen}
           className={cx(
-            "-mr-2 grid h-10 w-10 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)]",
+            "web-only -mr-2 grid h-10 w-10 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-2)]",
             !liveCalls && "ml-auto",
           )}
         >
@@ -99,8 +102,8 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
       </header>
 
       {menuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-black/70" onClick={closeMenu} />
+        <div className="app-menu-wrap fixed inset-0 z-50 lg:hidden">
+          <div className="ui-scrim absolute inset-0 bg-black/70" onClick={closeMenu} />
           <div
             ref={drawer}
             role="dialog"
@@ -108,7 +111,7 @@ function Frame({ children, signIn }: { children: ReactNode; signIn: boolean }) {
             aria-label={t("menu")}
             tabIndex={-1}
             onClick={(event) => (event.target as Element).closest("a") && closeMenu()}
-            className="absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l bg-[var(--surface-1)] shadow-2xl"
+            className="app-menu absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l bg-[var(--surface-1)] shadow-2xl"
           >
             <div className="flex h-14 items-center justify-between border-b px-4">
               <span className="text-sm font-semibold">{t("menu")}</span>
@@ -389,6 +392,34 @@ function HealthSummary() {
 
 /* ------------------------------------------------------------------ */
 
+/** Pages that sit on a bottom tab: no back arrow there. */
+const TAB_ROOTS = ["/personal", "/personal/reminders", "/personal/talk", "/calls"];
+
+/**
+ * The app's top bar: the page's name, with a back arrow below the tabs. Hidden
+ * on the website, which shows the brand and the menu button instead.
+ */
+function AppBarTitle({ pathname }: { pathname: string }) {
+  const t = useTranslations();
+  const item = activeItem(pathname);
+  const title = pathname === "/personal/talk" ? t("app.talk.title") : item ? t(`nav.items.${item.id}`) : "Voxa";
+  return (
+    <span className="app-only min-w-0 flex-1 items-center gap-1">
+      {!TAB_ROOTS.includes(pathname) && (
+        <button
+          type="button"
+          onClick={() => history.back()}
+          aria-label={t("app.back")}
+          className="-ml-2 grid h-12 w-12 shrink-0 place-items-center rounded-full"
+        >
+          <ArrowLeft aria-hidden className="h-6 w-6" />
+        </button>
+      )}
+      <span className="truncate text-[22px] leading-7">{title}</span>
+    </span>
+  );
+}
+
 export function PageHeader({
   title,
   description,
@@ -399,10 +430,10 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+    <div className="page-header mb-6 flex flex-wrap items-start justify-between gap-4">
       <title>{`${title} · Voxa AI`}</title>
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        <h1 className="page-title text-xl font-semibold tracking-tight">{title}</h1>
         {description && (
           <p className="mt-1 max-w-2xl text-sm text-[var(--text-muted)] leading-relaxed">
             {description}

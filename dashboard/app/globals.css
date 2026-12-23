@@ -304,24 +304,70 @@ body:has(.front) {
 }
 
 /* ------------------------------------------------------------------------- *
- * Inside the Android app (`html.in-app`, see components/native/). Nothing here
- * applies to the website in a browser.
+ * Inside the Android app (`html.in-app`, see components/native/): a light,
+ * Material 3 look. The website keeps its dark theme; nothing here applies in a
+ * browser. Colours follow Material 3's teal baseline around Voxa's teal.
  * ------------------------------------------------------------------------- */
-.app-tabbar {
+.app-tabbar,
+.app-only {
   display: none;
 }
 
 html.in-app {
+  color-scheme: light;
+  --bg: #f4f8f7;
+  --surface-1: #ffffff;
+  --surface-2: #eaf1f0;
+  --surface-3: #dde7e6;
+  --border: #dbe4e3;
+  --border-strong: #bfc9c8;
+  --text: #171d1d;
+  --text-muted: #3f4948;
+  --text-dim: #6f7979;
+  --accent: #006a68;
+  --accent-hover: #005150;
+  --accent-soft: #c6e9e6;
+  --on-accent-soft: #00201f;
+  --focus: #006a68;
+  --ok: #1e6b3a;
+  --ok-soft: #d4f0db;
+  --warn: #8a4d00;
+  --warn-soft: #ffe0bc;
+  --danger: #ba1a1a;
+  --danger-soft: #ffdad6;
+  --info: #00629d;
+  --info-soft: #d1e4ff;
+  --sun: #ffb52e;
+  --sun-ink: #2b1c00;
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.06), 0 1px 3px 1px rgb(0 0 0 / 0.04);
+  --elev-2: 0 1px 2px rgb(0 0 0 / 0.08), 0 2px 6px 2px rgb(0 0 0 / 0.06);
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
+  background: var(--bg);
 }
 html.in-app body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: Roboto, "Google Sans", var(--font-sans);
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
   overscroll-behavior: none;
+  overflow-x: hidden;
 }
-/* Where people type or copy, text stays selectable. */
+/* The dark brand classes turn light in the app too. */
+html.in-app :is(.night, .dawn) {
+  color-scheme: light;
+  --text: #171d1d;
+  --text-muted: #3f4948;
+  --text-dim: #6f7979;
+  --surface-2: #eaf1f0;
+  --surface-3: #dde7e6;
+  --border: #dbe4e3;
+  --border-strong: #bfc9c8;
+  background: var(--bg) !important;
+  color: var(--text);
+}
 html.in-app :is(input, textarea, [contenteditable="true"], pre, code, .selectable) {
   -webkit-user-select: text;
   user-select: text;
@@ -329,22 +375,33 @@ html.in-app :is(input, textarea, [contenteditable="true"], pre, code, .selectabl
 html.in-app ::-webkit-scrollbar {
   display: none;
 }
+html.in-app .web-only {
+  display: none !important;
+}
+html.in-app .app-only {
+  display: flex;
+}
 html.in-app :is(button, a, [role="button"]) {
   touch-action: manipulation;
 }
-html.in-app :is(button, [role="button"]):active:not(:disabled) {
-  transform: scale(0.97);
-  transition: transform 80ms ease-out;
+html.in-app a:hover {
+  text-decoration: none;
 }
 
-/* Around the notch and the gesture bar. */
-html.in-app header.fixed {
-  padding-top: env(safe-area-inset-top);
-  height: calc(3.5rem + env(safe-area-inset-top));
+/* Top app bar, clear of the status bar. */
+html.in-app header.app-topbar {
+  height: calc(64px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 16px 0;
+  background: var(--bg);
+  border: 0;
+  transition: background-color 150ms, box-shadow 150ms;
 }
 html.in-app main#content {
-  padding-top: calc(3.5rem + env(safe-area-inset-top));
-  padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  padding-top: calc(64px + env(safe-area-inset-top));
+  padding-bottom: calc(80px + env(safe-area-inset-bottom));
+}
+html.in-app main#content > div {
+  padding: 4px 16px 24px;
 }
 @media (min-width: 1024px) {
   html.in-app main#content {
@@ -352,17 +409,265 @@ html.in-app main#content {
   }
 }
 
+/* Lifts the top bar once the page scrolls under it (NativeBridge sets the class). */
+html.in-app.scrolled header.app-topbar {
+  background: #e6efee;
+}
+/* Grid columns may not grow past the screen with long, unbroken text. */
+html.in-app main#content :is(.grid, .flex) > * {
+  min-width: 0;
+}
+
+/* The top bar names the page, so the page's own title stays out. */
+html.in-app .page-header {
+  margin-bottom: 16px;
+  gap: 12px;
+}
+html.in-app .page-header .page-title {
+  display: none;
+}
+html.in-app .page-header p {
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-top: 0;
+}
+html.in-app .page-header > div:last-child:not(:first-of-type) {
+  width: 100%;
+}
+
+/* Cards: rounded, borderless, lifted a little off the background. */
+html.in-app .ui-card {
+  border: 0;
+  border-radius: 20px;
+  box-shadow: var(--elev-1);
+  background: var(--surface-1);
+}
+html.in-app .ui-card .ui-card {
+  box-shadow: none;
+  background: var(--surface-2);
+  border-radius: 16px;
+}
+
+/* Buttons: pills, 40dp high, Material colours. */
+html.in-app .ui-btn {
+  min-height: 40px;
+  border-radius: 9999px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  border-width: 0;
+  box-shadow: none;
+  position: relative;
+  overflow: hidden;
+}
+html.in-app .ui-btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+html.in-app .ui-btn-secondary {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+html.in-app .ui-btn-ghost {
+  background: transparent;
+  color: var(--accent);
+  padding: 0 12px;
+}
+html.in-app .ui-btn-danger {
+  background: var(--danger-soft);
+  color: #410002;
+}
+html.in-app .ui-btn-success {
+  background: var(--ok-soft);
+  color: #00210c;
+}
+/* Press feedback in place of hover, as on Android. */
+html.in-app :is(.ui-btn, .app-tab, .app-menu a, .app-topbar button, [role="tab"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 150ms;
+  pointer-events: none;
+}
+html.in-app :is(.ui-btn, .app-menu a, .app-topbar button, [role="tab"]) {
+  position: relative;
+}
+html.in-app :is(.ui-btn, .app-menu a, .app-topbar button, [role="tab"]):active::after {
+  opacity: 0.12;
+}
+
+/* Text fields: outlined, 12dp corners, 48dp high. */
+html.in-app .ui-field {
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-1);
+  font-size: 16px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  padding-right: 14px;
+}
+html.in-app textarea.ui-field {
+  min-height: 96px;
+}
+html.in-app .ui-field:focus {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Status chips. */
+html.in-app .ui-badge {
+  border: 0;
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+html.in-app .ui-tone-neutral { background: var(--surface-3); color: var(--text-muted); }
+html.in-app .ui-tone-ok { background: var(--ok-soft); color: var(--ok); }
+html.in-app .ui-tone-warn { background: var(--warn-soft); color: var(--warn); }
+html.in-app .ui-tone-danger { background: var(--danger-soft); color: var(--danger); }
+html.in-app .ui-tone-info { background: var(--info-soft); color: var(--info); }
+html.in-app .ui-tone-accent { background: var(--accent-soft); color: var(--on-accent-soft); }
+
+/* Tabs inside a page: full-width, Material underline. */
+html.in-app .ui-tabs {
+  border-color: var(--border);
+}
+html.in-app .ui-tabs [role="tab"],
+html.in-app .ui-tabs button {
+  flex: 1;
+  justify-content: center;
+  min-height: 48px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* Tables become lists: one row per item, cells wrap as chips and lines. */
+html.in-app table {
+  display: block;
+  width: 100%;
+}
+html.in-app thead {
+  display: none;
+}
+html.in-app tbody {
+  display: block;
+}
+html.in-app tbody tr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+html.in-app tbody tr:last-child {
+  border-bottom: 0;
+}
+html.in-app tbody td {
+  display: block;
+  padding: 0 !important;
+  border: 0 !important;
+  font-size: 14px;
+  max-width: 100%;
+}
+html.in-app tbody tr:active {
+  background: var(--surface-2);
+}
+html.in-app .overflow-x-auto:has(> table) {
+  overflow: visible;
+}
+
+/* Dialogs become bottom sheets. */
+html.in-app .ui-modal-wrap {
+  align-items: flex-end;
+  padding: 0;
+}
+html.in-app .ui-scrim {
+  background: rgb(0 0 0 / 0.32);
+  backdrop-filter: none;
+}
+html.in-app .ui-modal {
+  max-width: none;
+  border: 0;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: app-sheet-up 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html.in-app .ui-modal > div:first-child {
+  border: 0;
+  padding-top: 22px;
+}
+html.in-app .ui-modal > div:first-child h2 {
+  font-size: 22px;
+  font-weight: 400;
+}
+html.in-app .ui-modal > div:last-child {
+  border: 0;
+}
+
+/* The "More" menu: a bottom sheet with a drag handle. */
+html.in-app .app-menu {
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: 86vh;
+  border: 0;
+  border-radius: 28px 28px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow-y: auto;
+  animation: app-sheet-up 240ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html.in-app .app-menu::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 4px;
+  margin: 12px auto 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+html.in-app .app-menu > div:first-of-type {
+  border: 0;
+}
+html.in-app .app-menu a {
+  min-height: 52px;
+  border-radius: 9999px;
+  font-size: 15px;
+}
+@keyframes app-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+
+/* Snackbars, above the navigation bar. */
+html.in-app .ui-toasts {
+  bottom: calc(92px + env(safe-area-inset-bottom));
+}
+html.in-app .ui-toast {
+  border: 0;
+  border-radius: 8px;
+  background: #2b3231;
+  color: #ecf2f1;
+  box-shadow: var(--elev-2);
+  padding: 14px 16px;
+  backdrop-filter: none;
+}
+
+/* Bottom navigation bar. */
 html.in-app .app-tabbar {
   position: fixed;
   inset: auto 0 0 0;
   z-index: 45;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  align-items: end;
-  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
-  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
-  backdrop-filter: blur(14px);
-  border-top: 1px solid var(--border);
+  height: calc(80px + env(safe-area-inset-bottom));
+  padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
+  background: #e6efee;
 }
 @media (min-width: 1024px) {
   html.in-app .app-tabbar {
@@ -370,34 +675,72 @@ html.in-app .app-tabbar {
   }
 }
 .app-tab {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  min-height: 52px;
-  justify-content: flex-end;
-  font-size: 11px;
+  gap: 4px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--text-dim);
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
 }
-.app-tab.is-active,
-.app-tab[aria-current="page"] {
-  color: var(--text);
+.app-tab::after {
+  display: none;
 }
-.app-tab.is-active svg {
-  color: var(--accent);
-}
-.app-tab-main {
+.app-tab-pill {
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
-  margin-top: -18px;
-  border-radius: 9999px;
-  background: #ffb52e;
-  color: #2b1c00;
-  box-shadow: 0 6px 18px rgb(255 181 46 / 0.3);
+  width: 64px;
+  height: 32px;
+  border-radius: 16px;
+  transition: background-color 200ms;
 }
-.app-tab-main.is-active {
-  outline: 3px solid color-mix(in srgb, #ffb52e 35%, transparent);
+.app-tab.is-active {
+  color: var(--text);
+  font-weight: 700;
+}
+.app-tab.is-active .app-tab-pill {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.app-tab:active .app-tab-pill {
+  background: var(--surface-3);
+}
+
+/* Empty and error states read as content, not boxes. */
+html.in-app .ui-card :is(svg.text-\[var\(--danger\)\]) {
+  color: var(--danger);
+}
+
+/* Talk: a filled, tappable circle in the app's colours. */
+html.in-app .talk-title {
+  display: none;
+}
+html.in-app .voice-orb.is-idle .orb-core {
+  background: var(--accent);
+  box-shadow: 0 6px 20px rgb(0 106 104 / 0.35);
+  --tw-ring-color: transparent;
+}
+html.in-app .voice-orb.is-idle .orb-label {
+  color: #fff;
+  font-size: 16px;
+}
+html.in-app .voice-orb.is-live .orb-core {
+  background: var(--accent-soft);
+}
+
+/* Checkboxes, radios and sliders in the app's colour, at a touch size. */
+html.in-app :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--accent);
+  width: 20px;
+  height: 20px;
+}
+/* Native controls draw light in the app, whatever an ancestor asks for. */
+html.in-app body,
+html.in-app body * {
+  color-scheme: light;
+}
+html.in-app input[type="range"] {
+  accent-color: var(--accent);
 }

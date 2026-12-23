@@ -15,7 +15,7 @@ import { cx } from "@/components/ui";
 const TABS = [
   { id: "today", href: "/personal", icon: House, exact: true },
   { id: "reminders", href: "/personal/reminders", icon: Bell },
-  { id: "talk", href: "/personal/talk", icon: AudioLines, main: true },
+  { id: "talk", href: "/personal/talk", icon: AudioLines },
   { id: "calls", href: "/calls", icon: PhoneCall },
 ] as const;
 
@@ -28,16 +28,6 @@ export function TabBar({ onMore }: { onMore: () => void }) {
       {TABS.map((tab) => {
         const active = "exact" in tab ? pathname === tab.href : pathname.startsWith(tab.href);
         const Icon = tab.icon;
-        if ("main" in tab) {
-          return (
-            <Link key={tab.id} href={tab.href} aria-current={active ? "page" : undefined} className="app-tab">
-              <span className={cx("app-tab-main", active && "is-active")}>
-                <Icon aria-hidden className="h-6 w-6" />
-              </span>
-              <span>{t(tab.id)}</span>
-            </Link>
-          );
-        }
         return (
           <Link
             key={tab.id}
@@ -45,13 +35,17 @@ export function TabBar({ onMore }: { onMore: () => void }) {
             aria-current={active ? "page" : undefined}
             className={cx("app-tab", active && "is-active")}
           >
-            <Icon aria-hidden className="h-[22px] w-[22px]" />
+            <span className="app-tab-pill">
+              <Icon aria-hidden className="h-6 w-6" strokeWidth={active ? 2.2 : 1.8} />
+            </span>
             <span>{t(tab.id)}</span>
           </Link>
         );
       })}
       <button type="button" onClick={onMore} className="app-tab">
-        <Menu aria-hidden className="h-[22px] w-[22px]" />
+        <span className="app-tab-pill">
+          <Menu aria-hidden className="h-6 w-6" strokeWidth={1.8} />
+        </span>
         <span>{t("more")}</span>
       </button>
     </nav>

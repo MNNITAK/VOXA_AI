@@ -38,7 +38,7 @@ export function AppWelcome() {
         <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[var(--sun)] text-[var(--sun-ink)]">
           <AudioLines aria-hidden className="h-6 w-6" />
         </span>
-        <span className="text-2xl font-bold tracking-tight">Voxa</span>
+        <span className="text-2xl font-medium tracking-tight">Voxa</span>
       </div>
 
       <div className="relative mt-auto">
@@ -49,9 +49,11 @@ export function AppWelcome() {
           type="button"
           onClick={signIn}
           disabled={opening}
-          className="mt-8 flex min-h-14 w-full items-center justify-center gap-3 rounded-full bg-white px-6 text-base font-semibold text-[#14272a] shadow-lg transition-transform active:scale-[0.98] disabled:opacity-70"
+          className="mt-8 flex min-h-14 w-full items-center justify-center gap-3 rounded-full bg-[var(--accent)] px-6 text-base font-medium text-white transition-transform active:scale-[0.98] disabled:opacity-70"
         >
-          <GoogleMark />
+          <span className="grid h-7 w-7 place-items-center rounded-full bg-white">
+            <GoogleMark />
+          </span>
           {opening ? t("opening") : t("google")}
         </button>
         <p className="mt-4 text-center text-xs leading-relaxed text-[var(--text-dim)]">
