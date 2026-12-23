@@ -11,6 +11,7 @@ Newest first.
 - `mobile/`: the Voxa Android app, the live site in a Capacitor shell, with its own icon, dark launch screen, microphone permission and an offline screen.
 - In the app the website draws bottom tabs, honours the back button, vibrates on taps, keeps clear of the notch and stops text selection and zoom (`html.in-app`). Browsers see no change.
 - Sign-in from the app goes through Chrome, because Google refuses sign-in inside apps: `/app/sign-in` hands a one-time, two-minute Clerk ticket to the app package only (`/api/app/handoff`), and the app checks the random state it started with and only then lets `/app/ticket` use the ticket; a link to `/app/ticket` alone signs nobody in.
+- Fixed: inside the app every page showed "This page couldn't load". The back-button listener the app injects returns `{ remove }`, not a promise, and calling `.then` on it crashed the whole page. Every app call now goes through `call`/`listen` in `dashboard/lib/native.ts`, which never throw.
 - `/personal/talk`: talk to your own assistant over the internet, with its personal tools, without a phone call.
 
 ### Changed (privacy)

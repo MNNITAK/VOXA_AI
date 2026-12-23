@@ -11,17 +11,10 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { inApp, keepTicket, plugin, takeSignInState, tap } from "@/lib/native";
+import { call, inApp, keepTicket, listen, plugin, takeSignInState, tap } from "@/lib/native";
 
 /** The launch link stays the same for the app's whole life; it is used once. */
 const LAUNCH_SEEN = "voxa.launch.seen";
-
-type Listener = { remove: () => void | Promise<void> };
-type AppPlugin = {
-  addListener: (event: string, handler: (data: never) => void) => Promise<Listener>;
-  getLaunchUrl: () => Promise<{ url?: string } | undefined>;
-  minimizeApp: () => Promise<void>;
-};
 
 export function NativeBridge() {
   const router = useRouter();
@@ -33,26 +26,16 @@ export function NativeBridge() {
     document.documentElement.classList.add("in-app");
     const cleanups: Array<() => void> = [];
 
-    plugin<{ setStyle: (o: { style: string }) => Promise<void>; setBackgroundColor: (o: { color: string }) => Promise<void> }>(
-      "StatusBar",
-    )
-      ?.setStyle({ style: "DARK" })
-      .catch(() => {});
-    plugin<{ setBackgroundColor: (o: { color: string }) => Promise<void> }>("StatusBar")
-      ?.setBackgroundColor({ color: "#0d0f14" })
-      .catch(() => {});
-    plugin<{ hide: (o?: { fadeOutDuration?: number }) => Promise<void> }>("SplashScreen")
-      ?.hide({ fadeOutDuration: 200 })
-      .catch(() => {});
-
-    const app = plugin<AppPlugin>("App");
+    void call("StatusBar", "setStyle", { style: "DARK" });
+    void call("StatusBar", "setBackgroundColor", { color: "#0d0f14" });
+    void call("SplashScreen", "hide", { fadeOutDuration: 200 });
 
     /** `voxa://signin?ticket=…&state=…`, from the sign-in tab in Chrome. */
     const openLink = (url?: string) => {
       if (!url?.startsWith("voxa://signin")) return;
       const params = new URL(url.replace("voxa://", "https://app.invalid/")).searchParams;
       const ticket = params.get("ticket");
-      plugin<{ close: () => Promise<void> }>("Browser")?.close().catch(() => {});
+      void call("Browser", "close");
       if (!ticket || !takeSignInState(params.get("state"))) {
         router.replace("/app");
         return;
@@ -61,29 +44,25 @@ export function NativeBridge() {
       router.replace("/app/ticket");
     };
 
-    if (app) {
-      app
-        .getLaunchUrl()
-        .then((launch) => {
-          if (!launch?.url || sessionStorage.getItem(LAUNCH_SEEN) === launch.url) return;
-          sessionStorage.setItem(LAUNCH_SEEN, launch.url);
-          openLink(launch.url);
-        })
-        .catch(() => {});
-      app
-        .addListener("appUrlOpen", ((data: { url: string }) => openLink(data.url)) as (d: never) => void)
-        .then((l) => cleanups.push(() => void l.remove()));
-      app
-        .addListener("backButton", ((data: { canGoBack: boolean }) => {
+    if (plugin("App")) {
+      void call<{ url?: string }>("App", "getLaunchUrl").then((launch) => {
+        if (!launch?.url || sessionStorage.getItem(LAUNCH_SEEN) === launch.url) return;
+        sessionStorage.setItem(LAUNCH_SEEN, launch.url);
+        openLink(launch.url);
+      });
+      const listening = [
+        listen("App", "appUrlOpen", ((data: { url: string }) => openLink(data.url)) as (d: never) => void),
+        listen("App", "backButton", ((data: { canGoBack: boolean }) => {
           // Open dialogs close on Escape; the back button should do the same.
           if (document.querySelector("[aria-modal='true']")) {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
             return;
           }
           if (data.canGoBack && window.location.pathname !== "/personal") history.back();
-          else app.minimizeApp().catch(() => {});
-        }) as (d: never) => void)
-        .then((l) => cleanups.push(() => void l.remove()));
+          else void call("App", "minimizeApp");
+        }) as (d: never) => void),
+      ];
+      cleanups.push(() => listening.forEach((stop) => void stop.then((fn) => fn())));
     }
 
     // A light tap for every button and link, as apps do.
