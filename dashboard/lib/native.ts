@@ -37,20 +37,46 @@ export function plugin<T>(name: string): T | undefined {
   return capacitor()?.Plugins?.[name] as T | undefined;
 }
 
-type Haptics = { impact: (options: { style: "LIGHT" | "MEDIUM" | "HEAVY" }) => Promise<void> };
+/**
+ * Calls a method of an app plugin. Never throws: what the app injects differs
+ * from the npm packages (some methods return plain values, not promises), and a
+ * plugin must never take a page down. Resolves to undefined on any failure.
+ */
+export function call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T | undefined> {
+  try {
+    const target = plugin<Record<string, unknown>>(name);
+    const fn = target?.[method];
+    if (typeof fn !== "function") return Promise.resolve(undefined);
+    return Promise.resolve(fn.apply(target, args) as T).catch(() => undefined);
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+
+/**
+ * Listens to an app event; returns how to stop. The injected `addListener`
+ * returns `{ remove }` directly, the npm one a promise of it: both work here.
+ */
+export async function listen(name: string, event: string, handler: (data: never) => void): Promise<() => void> {
+  const handle = (await call<{ remove?: () => unknown }>(name, "addListener", event, handler)) ?? undefined;
+  return () => {
+    try {
+      void Promise.resolve(handle?.remove?.()).catch(() => {});
+    } catch {
+      /* already gone */
+    }
+  };
+}
 
 /** A short tap of the vibration motor. Silent where there is none. */
 export function tap(style: "LIGHT" | "MEDIUM" | "HEAVY" = "LIGHT"): void {
-  plugin<Haptics>("Haptics")?.impact({ style }).catch(() => {});
+  void call("Haptics", "impact", { style });
 }
-
-type Browser = { open: (options: { url: string; toolbarColor?: string }) => Promise<void> };
 
 /** Opens a page in a Chrome tab over the app; in a browser, in a new tab. */
 export async function openInBrowser(url: string): Promise<void> {
-  const browser = plugin<Browser>("Browser");
-  if (browser) {
-    await browser.open({ url, toolbarColor: "#08090c" });
+  if (plugin("Browser")) {
+    await call("Browser", "open", { url, toolbarColor: "#08090c" });
     return;
   }
   window.open(url, "_blank", "noopener");
