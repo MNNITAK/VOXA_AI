@@ -4,7 +4,7 @@
 
 import { ArrowLeft, AudioLines, ChevronRight, House, Menu, X } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useState, type ReactNode } from "react";
 
@@ -401,6 +401,7 @@ const TAB_ROOTS = ["/personal", "/personal/reminders", "/personal/talk", "/calls
  */
 function AppBarTitle({ pathname }: { pathname: string }) {
   const t = useTranslations();
+  const router = useRouter();
   const item = activeItem(pathname);
   const title = pathname === "/personal/talk" ? t("app.talk.title") : item ? t(`nav.items.${item.id}`) : "Voxa";
   return (
@@ -408,7 +409,7 @@ function AppBarTitle({ pathname }: { pathname: string }) {
       {!TAB_ROOTS.includes(pathname) && (
         <button
           type="button"
-          onClick={() => history.back()}
+          onClick={() => (history.length > 1 ? history.back() : router.push(item?.href ?? "/personal"))}
           aria-label={t("app.back")}
           className="-ml-2 grid h-12 w-12 shrink-0 place-items-center rounded-full"
         >
@@ -429,11 +430,15 @@ export function PageHeader({
   description?: string;
   actions?: ReactNode;
 }) {
+  // In the app the top bar already names a section's main page; a detail page
+  // (one call, one lead) keeps its own title, which says which one it is.
+  const pathname = usePathname();
+  const isNavRoot = pathname === "/personal/talk" || activeItem(pathname)?.href === pathname;
   return (
     <div className="page-header mb-6 flex flex-wrap items-start justify-between gap-4">
       <title>{`${title} · Voxa AI`}</title>
       <div className="min-w-0">
-        <h1 className="page-title text-xl font-semibold tracking-tight">{title}</h1>
+        <h1 className={cx(isNavRoot && "page-title", "text-xl font-semibold tracking-tight")}>{title}</h1>
         {description && (
           <p className="mt-1 max-w-2xl text-sm text-[var(--text-muted)] leading-relaxed">
             {description}

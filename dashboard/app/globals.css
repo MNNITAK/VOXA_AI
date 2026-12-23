@@ -414,7 +414,7 @@ html.in-app.scrolled header.app-topbar {
   background: #e6efee;
 }
 /* Grid columns may not grow past the screen with long, unbroken text. */
-html.in-app main#content :is(.grid, .flex) > * {
+html.in-app main#content .grid > * {
   min-width: 0;
 }
 
@@ -461,6 +461,10 @@ html.in-app .ui-btn {
   position: relative;
   overflow: hidden;
 }
+html.in-app .ui-btn.px-2\.5 {
+  min-height: 36px;
+  padding: 0 12px;
+}
 html.in-app .ui-btn-primary {
   background: var(--accent);
   color: #fff;
@@ -483,7 +487,7 @@ html.in-app .ui-btn-success {
   color: #00210c;
 }
 /* Press feedback in place of hover, as on Android. */
-html.in-app :is(.ui-btn, .app-tab, .app-menu a, .app-topbar button, [role="tab"])::after {
+html.in-app :is(.ui-btn, .app-menu a, .app-topbar button, [role="tab"])::after {
   content: "";
   position: absolute;
   inset: 0;
